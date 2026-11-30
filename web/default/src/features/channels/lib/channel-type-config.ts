@@ -175,7 +175,8 @@ export const CHANNEL_TYPE_CONFIGS: Record<number, ChannelTypeConfig> = {
     hints: {
       baseUrl: 'Default: https://opencode.ai/inference',
       key: 'Optional: the OpenCode free tier does not use a key',
-      models: 'big-pickle or any model ending with -free, e.g. glm-5.3-flash-free',
+      models:
+        'big-pickle or any model ending with -free, e.g. glm-5.3-flash-free. The System One model jev-1.13-free is served through /v1/systemone',
     },
   },
   62: {
@@ -200,7 +201,7 @@ export const CHANNEL_TYPE_CONFIGS: Record<number, ChannelTypeConfig> = {
       models:
         'Fetch the model list from upstream or enter OpenCode Go model IDs',
       other:
-        'OpenCode Go subscription gateway. Supports Chat Completions, Responses and Anthropic Messages through one base URL.',
+        'OpenCode Go subscription gateway. Supports Chat Completions, Responses and Anthropic Messages through one base URL, and System One (Jev) through /v1/systemone.',
     },
   },
   64: {

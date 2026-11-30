@@ -46,6 +46,7 @@ var ModelList = []string{
 	"flint-40b-free",
 	"nemotron-3.5-super-vl-free",
 	"nemotron-3.5-lightning-free",
+	"jev-1.13-free",
 }
 
 // NOTE: The free tier serves big-pickle and every model whose id ends with -free.

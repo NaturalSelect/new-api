@@ -80,7 +80,7 @@ func TypeSafeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *t
 // OpenCode channel gets the client's request, a Gemini channel gets it converted to a Decisions request.
 func systemOneRequestBody(c *gin.Context, info *relaycommon.RelayInfo, request *dto.TypeSafeRequest) (io.Reader, io.Closer, *types.NewAPIError) {
 	switch info.ApiType {
-	case constant.APITypeTypeSafe, constant.APITypeOpenCode:
+	case constant.APITypeTypeSafe, constant.APITypeOpenCode, constant.APITypeOpenCodeFree:
 		body, closer, err := typeSafeRequestBody(c, info, request)
 		if err != nil {
 			return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())

@@ -57,6 +57,7 @@ func TestGetRequestURL(t *testing.T) {
 		{name: "claude converted to responses", format: types.RelayFormatClaude, mode: relayconstant.RelayModeResponses, baseURL: "https://opencode.ai/inference/go", want: "https://opencode.ai/inference/go/openai/v1/responses"},
 		{name: "trailing slash", format: types.RelayFormatOpenAI, mode: relayconstant.RelayModeChatCompletions, baseURL: "https://opencode.ai/inference/go/", want: "https://opencode.ai/inference/go/openai/v1/chat/completions"},
 		{name: "system one", format: types.RelayFormatTypeSafe, mode: relayconstant.RelayModeTypeSafeSystemOne, baseURL: "https://opencode.ai/inference", want: "https://opencode.ai/inference/systemone/v1/systemone"},
+		{name: "system one on go", format: types.RelayFormatTypeSafe, mode: relayconstant.RelayModeTypeSafeSystemOne, baseURL: "https://opencode.ai/inference/go", want: "https://opencode.ai/inference/go/systemone/v1/systemone"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

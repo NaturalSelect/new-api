@@ -6,9 +6,13 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 )
 
-// IsOpenCodeSystemOneModel reports whether Zen serves the model on its System One endpoint instead of a chat API.
-func IsOpenCodeSystemOneModel(modelName string) bool {
-	return strings.HasPrefix(modelName, "jev") || strings.Contains(modelName, "-decision")
+// OpenCodeChannelServesSystemOne reports whether an OpenCode channel serves the model on its System One endpoint instead of a chat API.
+func OpenCodeChannelServesSystemOne(channelType int, modelName string) bool {
+	switch channelType {
+	case constant.ChannelTypeOpenCodeFree, constant.ChannelTypeOpenCodeGo, constant.ChannelTypeOpenCodeZen:
+		return strings.HasPrefix(modelName, "jev") || strings.Contains(modelName, "-decision")
+	}
+	return false
 }
 
 // GetEndpointTypesByChannelType 获取渠道最优先端点类型（所有的渠道都支持 OpenAI 端点）
@@ -58,10 +62,15 @@ func GetEndpointTypesByChannelType(channelType int, modelName string) []constant
 		endpointTypes = []constant.EndpointType{constant.EndpointTypeOpenAIVideo}
 	case constant.ChannelTypeTypeSafe:
 		endpointTypes = []constant.EndpointType{constant.EndpointTypeTypeSafe}
-	case constant.ChannelTypeOpenCodeGo, constant.ChannelTypeOpenCodeZen:
-		// NOTE: Only Zen serves System One models, and they have no chat endpoint.
-		if channelType == constant.ChannelTypeOpenCodeZen && IsOpenCodeSystemOneModel(modelName) {
+	case constant.ChannelTypeOpenCodeFree, constant.ChannelTypeOpenCodeGo, constant.ChannelTypeOpenCodeZen:
+		// NOTE: System One models have no chat endpoint.
+		if OpenCodeChannelServesSystemOne(channelType, modelName) {
 			endpointTypes = []constant.EndpointType{constant.EndpointTypeTypeSafe}
+			break
+		}
+		// NOTE: The free tier only speaks Chat Completions.
+		if channelType == constant.ChannelTypeOpenCodeFree {
+			endpointTypes = []constant.EndpointType{constant.EndpointTypeOpenAI}
 			break
 		}
 		endpointTypes = []constant.EndpointType{constant.EndpointTypeOpenAI, constant.EndpointTypeOpenAIResponse, constant.EndpointTypeAnthropic}

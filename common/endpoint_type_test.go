@@ -29,7 +29,10 @@ func TestGetEndpointTypesByChannelTypeGeminiSpecialModels(t *testing.T) {
 		{name: "opencode zen jev model", channelType: constant.ChannelTypeOpenCodeZen, modelName: "jev-1.13", want: []constant.EndpointType{constant.EndpointTypeTypeSafe}},
 		{name: "opencode zen free jev model", channelType: constant.ChannelTypeOpenCodeZen, modelName: "jev-1.13-free", want: []constant.EndpointType{constant.EndpointTypeTypeSafe}},
 		{name: "opencode zen decision models", channelType: constant.ChannelTypeOpenCodeZen, modelName: "gpt-6-luna-decision", want: []constant.EndpointType{constant.EndpointTypeTypeSafe}},
-		{name: "opencode go keeps the chat endpoints for jev", channelType: constant.ChannelTypeOpenCodeGo, modelName: "jev-1.13", want: []constant.EndpointType{constant.EndpointTypeOpenAI, constant.EndpointTypeOpenAIResponse, constant.EndpointTypeAnthropic}},
+		{name: "opencode go jev model", channelType: constant.ChannelTypeOpenCodeGo, modelName: "jev-1.14", want: []constant.EndpointType{constant.EndpointTypeTypeSafe}},
+		{name: "opencode go decision models", channelType: constant.ChannelTypeOpenCodeGo, modelName: "gemini-decision-1", want: []constant.EndpointType{constant.EndpointTypeTypeSafe}},
+		{name: "opencode free serves the chat endpoint only", channelType: constant.ChannelTypeOpenCodeFree, modelName: "big-pickle", want: []constant.EndpointType{constant.EndpointTypeOpenAI}},
+		{name: "opencode free jev model", channelType: constant.ChannelTypeOpenCodeFree, modelName: "jev-1.13-free", want: []constant.EndpointType{constant.EndpointTypeTypeSafe}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

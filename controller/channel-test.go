@@ -61,7 +61,7 @@ func normalizeChannelTestEndpoint(channel *model.Channel, modelName, endpointTyp
 	if channel != nil && channel.Type == constant.ChannelTypeTypeSafe {
 		return string(constant.EndpointTypeTypeSafe)
 	}
-	if channel != nil && channel.Type == constant.ChannelTypeOpenCodeZen && common.IsOpenCodeSystemOneModel(modelName) {
+	if channel != nil && common.OpenCodeChannelServesSystemOne(channel.Type, modelName) {
 		return string(constant.EndpointTypeTypeSafe)
 	}
 	if channel != nil && channel.Type == constant.ChannelTypeGemini && strings.HasPrefix(modelName, "gemini-decision") {

@@ -10,8 +10,11 @@ import (
 
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relay/channel"
+	"github.com/QuantumNous/new-api/relay/channel/opencode"
 	"github.com/QuantumNous/new-api/relay/channel/openai"
+	"github.com/QuantumNous/new-api/relay/channel/typesafe"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
 
@@ -28,15 +31,28 @@ func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
 	a.clientStream = info.IsStream
 }
 
+func isSystemOne(info *relaycommon.RelayInfo) bool {
+	return info.RelayMode == relayconstant.RelayModeTypeSafeSystemOne
+}
+
 func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
+	if isSystemOne(info) {
+		return (&opencode.Adaptor{}).GetRequestURL(info)
+	}
 	return strings.TrimRight(info.ChannelBaseUrl, "/") + chatCompletionsPath, nil
 }
 
 func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *relaycommon.RelayInfo) error {
+	if isSystemOne(info) {
+		if err := (&typesafe.Adaptor{}).SetupRequestHeader(c, req, info); err != nil {
+			return err
+		}
+	} else {
+		req.Set("Accept", "text/event-stream")
+		req.Set("Content-Type", "application/json")
+	}
 	// NOTE: Sessions are per channel key so several keys of one channel look like separate OpenCode clients.
 	sessionID := sessions.get(fmt.Sprintf("%d:%d", info.ChannelId, info.ChannelMultiKeyIndex))
-	req.Set("Accept", "text/event-stream")
-	req.Set("Content-Type", "application/json")
 	req.Set("Authorization", "Bearer "+upstreamToken)
 	req.Set("User-Agent", upstreamUserAgent)
 	req.Set("x-opencode-client", "cli")
@@ -101,6 +117,9 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 }
 
 func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (usage any, err *types.NewAPIError) {
+	if isSystemOne(info) {
+		return (&typesafe.Adaptor{}).DoResponse(c, resp, info)
+	}
 	if a.plan == nil {
 		return nil, types.NewError(errors.New("opencode free channel: request was not converted"), types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}

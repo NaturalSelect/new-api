@@ -16,6 +16,11 @@ var ModelList = withCompactModelSuffix(baseModelList)
 
 const ChannelName = "codex"
 
+const (
+	defaultOpenAIBeta   = "responses=experimental"
+	responsesSocketBeta = "responses_websockets=2026-02-06"
+)
+
 func withCompactModelSuffix(models []string) []string {
 	out := make([]string, 0, len(models)*2)
 	out = append(out, models...)

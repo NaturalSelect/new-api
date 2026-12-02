@@ -173,6 +173,9 @@ type RelayInfo struct {
 	// *bytes.Reader/Buffer/strings.Reader). 0 means "let net/http decide".
 	UpstreamRequestBodySize int64
 
+	// UpstreamSocketHandshake is true only while the headers of an upstream Responses WebSocket handshake are built.
+	UpstreamSocketHandshake bool
+
 	PriceData types.PriceData
 
 	// TieredBillingSnapshot is a frozen snapshot of tiered billing rules

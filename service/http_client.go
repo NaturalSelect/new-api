@@ -12,8 +12,11 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
+	"github.com/gorilla/websocket"
 	"golang.org/x/net/proxy"
 )
+
+const webSocketHandshakeTimeout = 10 * time.Second
 
 var (
 	httpClient      *http.Client
@@ -166,4 +169,34 @@ func NewProxyHttpClient(proxyURL string) (*http.Client, error) {
 	default:
 		return nil, fmt.Errorf("unsupported proxy scheme: %s, must be http, https, socks5 or socks5h", parsedURL.Scheme)
 	}
+}
+
+// NewProxyWebSocketDialer creates a WebSocket dialer that goes through proxyURL, or through the
+// environment proxy settings when proxyURL is empty.
+func NewProxyWebSocketDialer(proxyURL string) (*websocket.Dialer, error) {
+	dialer := &websocket.Dialer{
+		Proxy:            http.ProxyFromEnvironment,
+		HandshakeTimeout: webSocketHandshakeTimeout,
+	}
+	if common.TLSInsecureSkipVerify {
+		dialer.TLSClientConfig = common.InsecureTLSConfig
+	}
+	if proxyURL == "" {
+		return dialer, nil
+	}
+
+	parsedURL, err := url.Parse(proxyURL)
+	if err != nil {
+		return nil, err
+	}
+	switch parsedURL.Scheme {
+	case "http", "socks5":
+	case "socks5h":
+		// NOTE: The websocket dialer only knows "socks5", which already resolves hostnames through the proxy.
+		parsedURL.Scheme = "socks5"
+	default:
+		return nil, fmt.Errorf("unsupported websocket proxy scheme: %s, must be http, socks5 or socks5h", parsedURL.Scheme)
+	}
+	dialer.Proxy = http.ProxyURL(parsedURL)
+	return dialer, nil
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -110,7 +111,10 @@ func Distribute() func(c *gin.Context) {
 					}
 				}
 
-				if preferredChannelID, found := service.GetPreferredChannelByAffinity(c, modelRequest.Model, usingGroup); found {
+				preferredChannelID, affinityFound := service.GetPreferredChannelByAffinity(c, modelRequest.Model, usingGroup)
+				// NOTE: A Responses WebSocket session keeps using the channel of its upstream connection, ahead of channel affinity.
+				channel, selectGroup = pinnedResponsesSocketChannel(c, modelRequest.Model, usingGroup)
+				if channel == nil && affinityFound {
 					preferred, err := model.CacheGetChannel(preferredChannelID)
 					if err == nil && preferred != nil {
 						if preferred.Status != common.ChannelStatusEnabled {
@@ -118,22 +122,10 @@ func Distribute() func(c *gin.Context) {
 								abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorAffinityChannelDisabled))
 								return
 							}
-						} else if usingGroup == "auto" {
-							userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
-							autoGroups := service.GetUserAutoGroup(userGroup)
-							for _, g := range autoGroups {
-								if model.IsChannelEnabledForGroupModel(g, modelRequest.Model, preferred.Id) {
-									selectGroup = g
-									common.SetContextKey(c, constant.ContextKeyAutoGroup, g)
-									channel = preferred
-									service.MarkChannelAffinityUsed(c, g, preferred.Id)
-									break
-								}
-							}
-						} else if model.IsChannelEnabledForGroupModel(usingGroup, modelRequest.Model, preferred.Id) {
+						} else if group, ok := selectGroupForChannel(c, preferred.Id, modelRequest.Model, usingGroup); ok {
 							channel = preferred
-							selectGroup = usingGroup
-							service.MarkChannelAffinityUsed(c, usingGroup, preferred.Id)
+							selectGroup = group
+							service.MarkChannelAffinityUsed(c, group, preferred.Id)
 						}
 					}
 				}
@@ -173,6 +165,44 @@ func Distribute() func(c *gin.Context) {
 			service.RecordChannelAffinity(c, channel.Id)
 		}
 	}
+}
+
+// selectGroupForChannel returns the group through which channelID serves modelName.
+// For the "auto" group it picks the first auto group that does and records it in the context.
+func selectGroupForChannel(c *gin.Context, channelID int, modelName, usingGroup string) (string, bool) {
+	if usingGroup != "auto" {
+		return usingGroup, model.IsChannelEnabledForGroupModel(usingGroup, modelName, channelID)
+	}
+	userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
+	for _, g := range service.GetUserAutoGroup(userGroup) {
+		if model.IsChannelEnabledForGroupModel(g, modelName, channelID) {
+			common.SetContextKey(c, constant.ContextKeyAutoGroup, g)
+			return g, true
+		}
+	}
+	return "", false
+}
+
+// pinnedResponsesSocketChannel returns the channel of the live upstream WebSocket of the current
+// Responses WebSocket turn, when it is enabled and serves the model.
+func pinnedResponsesSocketChannel(c *gin.Context, modelName, usingGroup string) (*model.Channel, string) {
+	turn := relaycommon.GetResponsesSocketTurn(c.Request.Context())
+	if turn == nil {
+		return nil, ""
+	}
+	channelID, ok := turn.Upstream.GetPinnedChannelID()
+	if !ok {
+		return nil, ""
+	}
+	pinned, err := model.CacheGetChannel(channelID)
+	if err != nil || pinned == nil || pinned.Status != common.ChannelStatusEnabled {
+		return nil, ""
+	}
+	group, ok := selectGroupForChannel(c, channelID, modelName, usingGroup)
+	if !ok {
+		return nil, ""
+	}
+	return pinned, group
 }
 
 // isEasterEggRequest 判断请求是否命中彩蛋模型配置：模型名匹配且请求路径属于

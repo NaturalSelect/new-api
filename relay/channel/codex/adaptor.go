@@ -172,7 +172,11 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *rel
 	req.Set("chatgpt-account-id", accountID)
 
 	if req.Get("OpenAI-Beta") == "" {
-		req.Set("OpenAI-Beta", "responses=experimental")
+		beta := defaultOpenAIBeta
+		if info.UpstreamSocketHandshake {
+			beta = responsesSocketBeta
+		}
+		req.Set("OpenAI-Beta", beta)
 	}
 	if req.Get("originator") == "" {
 		req.Set("originator", "codex_cli_rs")

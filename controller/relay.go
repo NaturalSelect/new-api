@@ -311,6 +311,18 @@ var upgrader = websocket.Upgrader{
 	},
 }
 
+// RelayResponsesSocket serves the Responses API over WebSocket. turnHandler is the engine that
+// handles the POST /v1/responses request each response.create frame is turned into.
+func RelayResponsesSocket(c *gin.Context, turnHandler http.Handler) {
+	ws, err := upgrader.Upgrade(c.Writer, c.Request, nil)
+	if err != nil {
+		// NOTE: Upgrade has already written the HTTP error response.
+		return
+	}
+	defer ws.Close()
+	relay.ServeResponsesSocket(c, ws, turnHandler)
+}
+
 func addUsedChannel(c *gin.Context, channelId int) {
 	useChannel := c.GetStringSlice("use_channel")
 	useChannel = append(useChannel, fmt.Sprintf("%d", channelId))

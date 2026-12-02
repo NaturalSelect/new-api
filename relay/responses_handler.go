@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	appconstant "github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/relay/channel"
 	openaichannel "github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -122,23 +124,19 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		requestBody = body
 	}
 
-	var httpResp *http.Response
-	resp, err := adaptor.DoRequest(c, info, requestBody)
-	if err != nil {
-		return types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+	resp, apiErr := sendResponsesRequest(c, info, adaptor, requestBody)
+	if apiErr != nil {
+		return apiErr
 	}
 
 	statusCodeMappingStr := c.GetString("status_code_mapping")
 
-	if resp != nil {
-		httpResp = resp.(*http.Response)
-
-		if httpResp.StatusCode != http.StatusOK {
-			newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
-			// reset status code 重置状态码
-			service.ResetStatusCode(newAPIError, statusCodeMappingStr)
-			return newAPIError
-		}
+	httpResp := resp
+	if httpResp != nil && httpResp.StatusCode != http.StatusOK {
+		newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
+		// reset status code 重置状态码
+		service.ResetStatusCode(newAPIError, statusCodeMappingStr)
+		return newAPIError
 	}
 
 	usage, newAPIError := adaptor.DoResponse(c, httpResp, info)
@@ -172,4 +170,51 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		service.PostTextConsumeQuota(c, info, usageDto, nil)
 	}
 	return nil
+}
+
+// sendResponsesRequest sends the converted request upstream. Turns of a Responses WebSocket session use the
+// session's upstream WebSocket when the channel supports it and fall back to HTTP otherwise.
+func sendResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor channel.Adaptor, requestBody io.Reader) (*http.Response, *types.NewAPIError) {
+	if turn := relaycommon.GetResponsesSocketTurn(c.Request.Context()); turn != nil {
+		if supportsResponsesSocket(info) {
+			resp, served, err := channel.DoResponsesSocketRequest(adaptor, c, info, turn, requestBody)
+			if served {
+				if err != nil {
+					return nil, types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+				}
+				return resp, nil
+			}
+		}
+		// NOTE: Over HTTP a warmup turn would generate a full response and be billed for it.
+		if turn.IsWarmup() {
+			return nil, types.NewErrorWithStatusCode(
+				errors.New("generate=false requires a channel with an upstream WebSocket"),
+				types.ErrorCodeInvalidRequest,
+				http.StatusBadRequest,
+				types.ErrOptionWithSkipRetry(),
+			)
+		}
+	}
+
+	resp, err := adaptor.DoRequest(c, info, requestBody)
+	if err != nil {
+		return nil, types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+	}
+	if resp == nil {
+		return nil, nil
+	}
+	return resp.(*http.Response), nil
+}
+
+func supportsResponsesSocket(info *relaycommon.RelayInfo) bool {
+	if !info.IsStream || info.RelayMode != relayconstant.RelayModeResponses {
+		return false
+	}
+	switch info.ApiType {
+	case appconstant.APITypeCodex:
+		return true
+	case appconstant.APITypeOpenAI:
+		return !openaichannel.ShouldServeResponsesViaChat(info)
+	}
+	return false
 }

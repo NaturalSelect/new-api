@@ -83,6 +83,15 @@ func SetRelayRouter(router *gin.Engine) {
 			controller.Relay(c, types.RelayFormatOpenAIRealtime)
 		})
 	}
+	// NOTE: The model is only known from the first frame, so the handshake skips channel selection and
+	// rate limits; each frame is replayed through the full POST /v1/responses chain via the router.
+	responsesSocketRouter := router.Group("/v1")
+	responsesSocketRouter.Use(middleware.RouteTag("relay"))
+	responsesSocketRouter.Use(middleware.SystemPerformanceCheck())
+	responsesSocketRouter.Use(middleware.TokenAuth())
+	responsesSocketRouter.GET("/responses", func(c *gin.Context) {
+		controller.RelayResponsesSocket(c, router)
+	})
 	{
 		//http router
 		httpRouter := relayV1Router.Group("")

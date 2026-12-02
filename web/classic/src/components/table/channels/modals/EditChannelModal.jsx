@@ -196,7 +196,7 @@ const EditChannelModal = (props) => {
     force_format: false,
     disable_chat_completions: false,
     system_one_noul_jev_form: true,
-    responses_websocket_enabled: true,
+    responses_websocket_enabled: false,
     thinking_to_content: false,
     proxy: '',
     pass_through_body_enabled: false,
@@ -524,7 +524,7 @@ const EditChannelModal = (props) => {
     force_format: false,
     disable_chat_completions: false,
     system_one_noul_jev_form: true,
-    responses_websocket_enabled: true,
+    responses_websocket_enabled: false,
     thinking_to_content: false,
     proxy: '',
     pass_through_body_enabled: false,
@@ -881,7 +881,7 @@ const EditChannelModal = (props) => {
           data.system_one_noul_jev_form =
             parsedSettings.system_one_noul_jev_form !== false;
           data.responses_websocket_enabled =
-            parsedSettings.responses_websocket_enabled !== false;
+            parsedSettings.responses_websocket_enabled || false;
           data.thinking_to_content =
             parsedSettings.thinking_to_content || false;
           data.proxy = parsedSettings.proxy || '';
@@ -899,7 +899,7 @@ const EditChannelModal = (props) => {
           data.force_format = false;
           data.disable_chat_completions = false;
           data.system_one_noul_jev_form = true;
-          data.responses_websocket_enabled = true;
+          data.responses_websocket_enabled = false;
           data.thinking_to_content = false;
           data.proxy = '';
           data.pass_through_body_enabled = false;
@@ -912,7 +912,7 @@ const EditChannelModal = (props) => {
         data.force_format = false;
         data.disable_chat_completions = false;
         data.system_one_noul_jev_form = true;
-        data.responses_websocket_enabled = true;
+        data.responses_websocket_enabled = false;
         data.thinking_to_content = false;
         data.proxy = '';
         data.pass_through_body_enabled = false;
@@ -1077,7 +1077,7 @@ const EditChannelModal = (props) => {
         data.force_format ||
         data.disable_chat_completions ||
         data.system_one_noul_jev_form === false ||
-        data.responses_websocket_enabled === false ||
+        data.responses_websocket_enabled ||
         data.request_compression_algorithm ||
         data.claude_beta_query ||
         data.system_prompt_override;
@@ -1424,7 +1424,7 @@ const EditChannelModal = (props) => {
       force_format: false,
       disable_chat_completions: false,
       system_one_noul_jev_form: true,
-      responses_websocket_enabled: true,
+      responses_websocket_enabled: false,
       thinking_to_content: false,
       proxy: '',
       pass_through_body_enabled: false,
@@ -1804,7 +1804,7 @@ const EditChannelModal = (props) => {
       disable_chat_completions: localInputs.disable_chat_completions || false,
       system_one_noul_jev_form: localInputs.system_one_noul_jev_form !== false,
       responses_websocket_enabled:
-        localInputs.responses_websocket_enabled !== false,
+        localInputs.responses_websocket_enabled || false,
       thinking_to_content: localInputs.thinking_to_content || false,
       proxy: localInputs.proxy || '',
       pass_through_body_enabled: localInputs.pass_through_body_enabled || false,

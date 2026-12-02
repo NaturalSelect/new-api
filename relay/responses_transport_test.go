@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/QuantumNous/new-api/common"
 	appconstant "github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -53,7 +53,7 @@ func newTransportTestContext(turn *relaycommon.ResponsesSocketTurn) *gin.Context
 
 func newTransportTestInfo(apiType int) *relaycommon.RelayInfo {
 	return &relaycommon.RelayInfo{
-		ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 3, ApiKey: "sk-test", ApiType: apiType},
+		ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 3, ApiKey: "sk-test", ApiType: apiType, ChannelSetting: dto.ChannelSettings{ResponsesWebSocketEnabled: true}},
 		RelayMode:   relayconstant.RelayModeResponses,
 		IsStream:    true,
 	}
@@ -133,7 +133,7 @@ func TestSendResponsesRequestUsesHTTPWhenChannelDisablesUpstreamSocket(t *testin
 		adaptor := &fakeTransportAdaptor{url: newSocketUpstreamURL(t), httpPayload: &http.Response{StatusCode: http.StatusOK}}
 		turn := &relaycommon.ResponsesSocketTurn{Upstream: relaycommon.NewResponsesUpstreamSocket()}
 		info := newTransportTestInfo(apiType)
-		info.ChannelSetting.ResponsesWebSocketEnabled = common.GetPointer(false)
+		info.ChannelSetting.ResponsesWebSocketEnabled = false
 
 		resp, apiErr := sendResponsesRequest(newTransportTestContext(turn), info, adaptor, strings.NewReader(`{}`))
 
@@ -152,7 +152,7 @@ func TestSendResponsesRequestRejectsWarmupWhenChannelDisablesUpstreamSocket(t *t
 	turn := &relaycommon.ResponsesSocketTurn{Generate: &generate, Upstream: relaycommon.NewResponsesUpstreamSocket()}
 	defer turn.Upstream.Close()
 	info := newTransportTestInfo(appconstant.APITypeOpenAI)
-	info.ChannelSetting.ResponsesWebSocketEnabled = common.GetPointer(false)
+	info.ChannelSetting.ResponsesWebSocketEnabled = false
 
 	resp, apiErr := sendResponsesRequest(newTransportTestContext(turn), info, adaptor, strings.NewReader(`{}`))
 

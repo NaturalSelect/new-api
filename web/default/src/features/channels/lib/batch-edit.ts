@@ -109,7 +109,7 @@ export const DEFAULT_BATCH_EDIT_VALUES: BatchEditValues = {
   systemPromptOverride: false,
   thinkingToContent: false,
   passThroughBody: false,
-  responsesWebSocketEnabled: true,
+  responsesWebSocketEnabled: false,
   requestCompressionAlgorithm: '',
   requestCompressionLevel: undefined,
   forceFormat: false,

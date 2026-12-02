@@ -231,7 +231,7 @@ function hasAdvancedSettingsValues(values: ChannelFormValues): boolean {
     values.retry_on_429 ||
     values.disable_chat_completions ||
     values.system_one_noul_jev_form === false ||
-    values.responses_websocket_enabled === false ||
+    values.responses_websocket_enabled ||
     values.claude_beta_query ||
     Boolean(values.claude_code_disguise_mode) ||
     values.codex_disguise ||

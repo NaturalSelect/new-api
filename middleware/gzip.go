@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/andybalholm/brotli"
 	"github.com/gin-gonic/gin"
@@ -88,7 +89,8 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 		maxBytes := int64(maxMB) << 20
 
 		body := c.Request.Body
-		if newDecoder, ok := requestBodyDecoders[c.GetHeader("Content-Encoding")]; ok {
+		encoding := c.GetHeader("Content-Encoding")
+		if newDecoder, ok := requestBodyDecoders[encoding]; ok {
 			decoded, err := newDecoder(body)
 			if err != nil {
 				_ = body.Close()
@@ -97,6 +99,7 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 			}
 			body = decoded
 			c.Request.Header.Del("Content-Encoding")
+			common.SetContextKey(c, constant.ContextKeyRequestContentEncoding, encoding)
 		}
 		// The limit applies to the decompressed size, which also bounds compression bombs.
 		c.Request.Body = http.MaxBytesReader(c.Writer, body, maxBytes)

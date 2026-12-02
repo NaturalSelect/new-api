@@ -854,6 +854,15 @@ export function DetailsDialog(props: DetailsDialogProps) {
               />
             )}
 
+            {/* Inbound request compression */}
+            {other?.request_compression && (
+              <DetailRow
+                label={t('Request compression')}
+                value={other.request_compression}
+                mono
+              />
+            )}
+
             {/* System prompt override */}
             {other?.is_system_prompt_overwritten && (
               <DetailRow

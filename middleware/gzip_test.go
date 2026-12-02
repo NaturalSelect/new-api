@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/requestcompression"
 	"github.com/andybalholm/brotli"
@@ -98,6 +99,51 @@ func TestDecompressRequestMiddlewareDecodesSupportedEncodings(t *testing.T) {
 			require.Empty(t, seenEncoding)
 		})
 	}
+}
+
+func TestDecompressRequestMiddlewareRecordsInboundEncoding(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	payload := []byte(`{"a":1}`)
+
+	serve := func(encoding string, body []byte) (status int, recorded string) {
+		engine := gin.New()
+		engine.Use(DecompressRequestMiddleware())
+		engine.POST("/echo", func(c *gin.Context) {
+			recorded = common.GetContextKeyString(c, constant.ContextKeyRequestContentEncoding)
+			c.Status(http.StatusOK)
+		})
+		req := httptest.NewRequest(http.MethodPost, "/echo", bytes.NewReader(body))
+		if encoding != "" {
+			req.Header.Set("Content-Encoding", encoding)
+		}
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		return rec.Code, recorded
+	}
+
+	for _, encoding := range requestcompression.Algorithms {
+		t.Run(encoding, func(t *testing.T) {
+			status, recorded := serve(encoding, compressRequestBody(t, encoding, payload))
+			require.Equal(t, http.StatusOK, status)
+			require.Equal(t, encoding, recorded)
+		})
+	}
+
+	t.Run("plain body records nothing", func(t *testing.T) {
+		status, recorded := serve("", payload)
+		require.Equal(t, http.StatusOK, status)
+		require.Empty(t, recorded)
+	})
+	t.Run("unsupported encoding records nothing", func(t *testing.T) {
+		status, recorded := serve("identity", payload)
+		require.Equal(t, http.StatusOK, status)
+		require.Empty(t, recorded)
+	})
+	t.Run("rejected body records nothing", func(t *testing.T) {
+		status, recorded := serve("gzip", []byte("not compressed"))
+		require.Equal(t, http.StatusBadRequest, status)
+		require.Empty(t, recorded)
+	})
 }
 
 func TestDecompressRequestMiddlewareDecodesUpstreamCompressionOutput(t *testing.T) {

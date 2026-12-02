@@ -545,6 +545,12 @@ export const useLogsData = () => {
           value: other.request_path,
         });
       }
+      if (other?.request_compression) {
+        expandDataLocal.push({
+          key: t('请求压缩'),
+          value: other.request_compression,
+        });
+      }
       if (isAdminUser && other?.stream_status) {
         const ss = other.stream_status;
         const isOk = ss.status === 'ok';

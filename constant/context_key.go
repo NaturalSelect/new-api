@@ -84,6 +84,10 @@ const (
 	// It is absent whenever capture is disabled, so readers must treat a missing key as "off".
 	ContextKeyTrafficCapture ContextKey = "traffic_capture"
 
+	// ContextKeyRequestContentEncoding stores the Content-Encoding the client compressed its request body with.
+	// It is set only after the body was successfully wrapped by a decoder, so it is always a supported algorithm.
+	ContextKeyRequestContentEncoding ContextKey = "request_content_encoding"
+
 	// ContextKeyTypeSafeUpstreamError holds the raw TypeSafe error body ({"detail": ...}) of the
 	// latest failed attempt so the relay error renderer can return it to the client verbatim.
 	ContextKeyTypeSafeUpstreamError ContextKey = "typesafe_upstream_error"

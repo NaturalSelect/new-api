@@ -75,6 +75,7 @@ export type BatchEditValues = {
   systemPromptOverride: boolean
   thinkingToContent: boolean
   passThroughBody: boolean
+  responsesWebSocketEnabled: boolean
   requestCompressionAlgorithm: RequestCompressionAlgorithm | ''
   requestCompressionLevel?: number
   forceFormat: boolean
@@ -108,6 +109,7 @@ export const DEFAULT_BATCH_EDIT_VALUES: BatchEditValues = {
   systemPromptOverride: false,
   thinkingToContent: false,
   passThroughBody: false,
+  responsesWebSocketEnabled: true,
   requestCompressionAlgorithm: '',
   requestCompressionLevel: undefined,
   forceFormat: false,
@@ -142,6 +144,7 @@ export const ALL_BATCH_FIELDS_OFF: BatchEditEnabled = {
   systemPromptOverride: false,
   thinkingToContent: false,
   passThroughBody: false,
+  responsesWebSocket: false,
   requestCompression: false,
   forceFormat: false,
   codexDisguise: false,
@@ -292,6 +295,9 @@ export function buildBatchEditParams(
   }
   if (on('passThroughBody')) {
     params.pass_through_body_enabled = values.passThroughBody
+  }
+  if (on('responsesWebSocket')) {
+    params.responses_websocket_enabled = values.responsesWebSocketEnabled
   }
   if (on('requestCompression')) {
     if (

@@ -102,6 +102,18 @@ func TestBuildChannelBatchEditParams_AcceptsBoundariesAndZeroValues(t *testing.T
 	assert.Equal(t, "", *params.ParamOverride)
 }
 
+func TestBuildChannelBatchEditParams_ResponsesWebSocketEnabled(t *testing.T) {
+	off := false
+	params, err := buildChannelBatchEditParams(&ChannelBatchEdit{ResponsesWebSocketEnabled: &off})
+	require.NoError(t, err)
+	require.NotNil(t, params.ResponsesWebSocketEnabled)
+	assert.False(t, *params.ResponsesWebSocketEnabled)
+
+	params, err = buildChannelBatchEditParams(&ChannelBatchEdit{})
+	require.NoError(t, err)
+	assert.Nil(t, params.ResponsesWebSocketEnabled)
+}
+
 func TestBuildChannelBatchEditParams_RequestCompression(t *testing.T) {
 	t.Run("boundary level is kept", func(t *testing.T) {
 		params, err := buildChannelBatchEditParams(&ChannelBatchEdit{

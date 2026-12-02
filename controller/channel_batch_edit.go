@@ -41,6 +41,8 @@ type ChannelBatchEdit struct {
 	PassThroughBodyEnabled *bool   `json:"pass_through_body_enabled"`
 	ForceFormat            *bool   `json:"force_format"`
 
+	ResponsesWebSocketEnabled *bool `json:"responses_websocket_enabled"`
+
 	RequestCompressionAlgorithm *string `json:"request_compression_algorithm"`
 	RequestCompressionLevel     *int    `json:"request_compression_level"`
 
@@ -140,26 +142,27 @@ func isValidBatchModelsMode(mode string) bool {
 // buildChannelBatchEditParams validates req and converts it into model parameters.
 func buildChannelBatchEditParams(req *ChannelBatchEdit) (model.ChannelBatchEditParams, error) {
 	params := model.ChannelBatchEditParams{
-		ModelsMode:              req.ModelsMode,
-		Priority:                req.Priority,
-		Weight:                  req.Weight,
-		AutoBan:                 req.AutoBan,
-		AutoBanOptimistic:       req.AutoBanOptimistic,
-		AutoUnbanByBalance:      req.AutoUnbanByBalance,
-		Proxy:                   req.Proxy,
-		SystemPrompt:            req.SystemPrompt,
-		SystemPromptOverride:    req.SystemPromptOverride,
-		RetryOn429:              req.RetryOn429,
-		ThinkingToContent:       req.ThinkingToContent,
-		PassThroughBodyEnabled:  req.PassThroughBodyEnabled,
-		ForceFormat:             req.ForceFormat,
-		CodexDisguise:           req.CodexDisguise,
-		ClaudeCodeDisguiseMode:  req.ClaudeCodeDisguiseMode,
-		ClaudeBetaQuery:         req.ClaudeBetaQuery,
-		AutoCacheControl:        req.AutoCacheControl,
-		UpstreamCheckEnabled:    req.UpstreamModelUpdateCheckEnabled,
-		UpstreamAutoSyncEnabled: req.UpstreamModelUpdateAutoSync,
-		IgnoredModelsMode:       req.IgnoredModelsMode,
+		ModelsMode:                req.ModelsMode,
+		Priority:                  req.Priority,
+		Weight:                    req.Weight,
+		AutoBan:                   req.AutoBan,
+		AutoBanOptimistic:         req.AutoBanOptimistic,
+		AutoUnbanByBalance:        req.AutoUnbanByBalance,
+		Proxy:                     req.Proxy,
+		SystemPrompt:              req.SystemPrompt,
+		SystemPromptOverride:      req.SystemPromptOverride,
+		RetryOn429:                req.RetryOn429,
+		ThinkingToContent:         req.ThinkingToContent,
+		PassThroughBodyEnabled:    req.PassThroughBodyEnabled,
+		ForceFormat:               req.ForceFormat,
+		ResponsesWebSocketEnabled: req.ResponsesWebSocketEnabled,
+		CodexDisguise:             req.CodexDisguise,
+		ClaudeCodeDisguiseMode:    req.ClaudeCodeDisguiseMode,
+		ClaudeBetaQuery:           req.ClaudeBetaQuery,
+		AutoCacheControl:          req.AutoCacheControl,
+		UpstreamCheckEnabled:      req.UpstreamModelUpdateCheckEnabled,
+		UpstreamAutoSyncEnabled:   req.UpstreamModelUpdateAutoSync,
+		IgnoredModelsMode:         req.IgnoredModelsMode,
 	}
 
 	if !isValidBatchModelsMode(req.ModelsMode) {

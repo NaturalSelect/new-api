@@ -252,6 +252,25 @@ func TestBatchEditChannels_RequestCompressionIsPatchedAsAUnit(t *testing.T) {
 	assert.NotContains(t, got, "request_compression_level")
 }
 
+func TestBatchEditChannels_ResponsesWebSocketEnabledIsPatched(t *testing.T) {
+	truncateTables(t)
+	c1 := insertBatchEditChannelOfType(t, "c1", 1, `{"proxy":"keep"}`, `{}`)
+	c2 := insertBatchEditChannelOfType(t, "c2", 57, ``, `{}`)
+
+	_, err := BatchEditChannels([]int{c1.Id, c2.Id}, ChannelBatchEditParams{ResponsesWebSocketEnabled: boolPtr(false)})
+	require.NoError(t, err)
+	for _, id := range []int{c1.Id, c2.Id} {
+		got := decodeJSONObject(t, *reloadChannel(t, id).Setting)
+		assert.Equal(t, false, got["responses_websocket_enabled"])
+	}
+	assert.Equal(t, "keep", decodeJSONObject(t, *reloadChannel(t, c1.Id).Setting)["proxy"])
+
+	_, err = BatchEditChannels([]int{c1.Id}, ChannelBatchEditParams{ResponsesWebSocketEnabled: boolPtr(true)})
+	require.NoError(t, err)
+	assert.Equal(t, true, decodeJSONObject(t, *reloadChannel(t, c1.Id).Setting)["responses_websocket_enabled"])
+	assert.Equal(t, false, decodeJSONObject(t, *reloadChannel(t, c2.Id).Setting)["responses_websocket_enabled"])
+}
+
 func TestBatchEditChannels_SettingZeroValuesAreWritten(t *testing.T) {
 	truncateTables(t)
 	c1 := insertBatchEditChannelOfType(t, "c1", 1, `{"retry_on_429":5,"thinking_to_content":true}`, `{}`)

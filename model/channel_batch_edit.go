@@ -57,6 +57,8 @@ type ChannelBatchEditParams struct {
 	PassThroughBodyEnabled *bool
 	ForceFormat            *bool
 
+	ResponsesWebSocketEnabled *bool
+
 	// NOTE: Algorithm and level are patched as a unit; a nil level resets to the algorithm default.
 	RequestCompressionAlgorithm *string
 	RequestCompressionLevel     *int
@@ -75,7 +77,7 @@ type ChannelBatchEditParams struct {
 func (p *ChannelBatchEditParams) hasSettingChanges() bool {
 	return p.Proxy != nil || p.SystemPrompt != nil || p.SystemPromptOverride != nil ||
 		p.RetryOn429 != nil || p.ThinkingToContent != nil || p.PassThroughBodyEnabled != nil ||
-		p.ForceFormat != nil || p.RequestCompressionAlgorithm != nil
+		p.ForceFormat != nil || p.ResponsesWebSocketEnabled != nil || p.RequestCompressionAlgorithm != nil
 }
 
 func (p *ChannelBatchEditParams) hasOtherSettingsChanges() bool {
@@ -200,6 +202,9 @@ func applySettingPatch(obj map[string]any, p *ChannelBatchEditParams) {
 	}
 	if p.ForceFormat != nil {
 		obj["force_format"] = *p.ForceFormat
+	}
+	if p.ResponsesWebSocketEnabled != nil {
+		obj["responses_websocket_enabled"] = *p.ResponsesWebSocketEnabled
 	}
 	if p.RequestCompressionAlgorithm != nil {
 		delete(obj, "request_compression_algorithm")

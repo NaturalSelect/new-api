@@ -96,6 +96,7 @@ const TAB_FIELDS: Record<TabKey, BatchEditFieldKey[]> = {
     'systemPromptOverride',
     'thinkingToContent',
     'passThroughBody',
+    'responsesWebSocket',
     'requestCompression',
   ],
   specific: [
@@ -582,6 +583,22 @@ export function BatchEditChannelsDialog({
                 onChange={(v) => setValue('passThroughBody', v)}
                 disabled={isSaving}
               />
+            )}
+            {row(
+              'responsesWebSocket',
+              t('Responses WebSocket upstream'),
+              <>
+                <SwitchValue
+                  checked={values.responsesWebSocketEnabled}
+                  onChange={(v) => setValue('responsesWebSocketEnabled', v)}
+                  disabled={isSaving}
+                />
+                {hint(
+                  t(
+                    'Use an upstream WebSocket for /v1/responses WebSocket sessions. When off, requests go over HTTP and generate=false warmups are rejected (OpenAI-compatible and Codex channels only)'
+                  )
+                )}
+              </>
             )}
             {row(
               'requestCompression',

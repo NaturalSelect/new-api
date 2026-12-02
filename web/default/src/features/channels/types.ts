@@ -336,6 +336,7 @@ export interface BatchEditChannelsParams {
   retry_on_429?: number
   thinking_to_content?: boolean
   pass_through_body_enabled?: boolean
+  responses_websocket_enabled?: boolean
   request_compression_algorithm?: string
   request_compression_level?: number
   force_format?: boolean
@@ -368,6 +369,7 @@ export type BatchEditFieldKey =
   | 'systemPromptOverride'
   | 'thinkingToContent'
   | 'passThroughBody'
+  | 'responsesWebSocket'
   | 'requestCompression'
   | 'forceFormat'
   | 'codexDisguise'

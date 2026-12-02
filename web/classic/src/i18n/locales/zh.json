@@ -2595,6 +2595,8 @@
     "保存签到设置": "保存签到设置",
     "ChatCompletions→Responses 兼容配置（Beta）": "ChatCompletions→Responses 兼容配置（Beta）",
     "上游请求压缩": "上游请求压缩",
+    "Responses WebSocket 上游": "Responses WebSocket 上游",
+    "开启后，通过 WebSocket 调用 /v1/responses 时，该渠道优先使用上游 WebSocket；关闭则改走 HTTP，且不支持 generate=false 预热。仅对 OpenAI 兼容渠道与 Codex 渠道生效": "开启后，通过 WebSocket 调用 /v1/responses 时，该渠道优先使用上游 WebSocket；关闭则改走 HTTP，且不支持 generate=false 预热。仅对 OpenAI 兼容渠道与 Codex 渠道生效",
     "不压缩": "不压缩",
     "压缩发送给上游的请求体（Content-Encoding）。级别范围：gzip 1-9，deflate 1-9，br 0-11，zstd 1-4，snappy 不支持级别；级别留空则使用算法默认级别。上游必须支持接收压缩的请求体，否则请求会失败": "压缩发送给上游的请求体（Content-Encoding）。级别范围：gzip 1-9，deflate 1-9，br 0-11，zstd 1-4，snappy 不支持级别；级别留空则使用算法默认级别。上游必须支持接收压缩的请求体，否则请求会失败",
     "压缩级别": "压缩级别",

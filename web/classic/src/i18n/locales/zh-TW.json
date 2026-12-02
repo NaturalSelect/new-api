@@ -306,6 +306,8 @@
     "上游倍率同步": "上游倍率同步",
     "上游模型管理": "上游模型管理",
     "上游请求压缩": "上游請求壓縮",
+    "Responses WebSocket 上游": "Responses WebSocket 上游",
+    "开启后，通过 WebSocket 调用 /v1/responses 时，该渠道优先使用上游 WebSocket；关闭则改走 HTTP，且不支持 generate=false 预热。仅对 OpenAI 兼容渠道与 Codex 渠道生效": "開啟後，透過 WebSocket 呼叫 /v1/responses 時，該渠道優先使用上游 WebSocket；關閉則改走 HTTP，且不支援 generate=false 預熱。僅對 OpenAI 相容渠道與 Codex 渠道生效",
     "上游返回": "上游返回",
     "下一个表单块": "下一個表單塊",
     "下一次重置": "下一次重置",

@@ -3799,6 +3799,8 @@
     "0=周日 1=周一 2=周二 3=周三 4=周四 5=周五 6=周六": "0=Sun 1=Mon 2=Tue 3=Wed 4=Thu 5=Fri 6=Sat",
     "1=一月 ... 12=十二月": "1=Jan ... 12=Dec",
     "上游请求压缩": "Upstream request compression",
+    "Responses WebSocket 上游": "Responses WebSocket upstream",
+    "开启后，通过 WebSocket 调用 /v1/responses 时，该渠道优先使用上游 WebSocket；关闭则改走 HTTP，且不支持 generate=false 预热。仅对 OpenAI 兼容渠道与 Codex 渠道生效": "When /v1/responses is called over WebSocket, this channel prefers an upstream WebSocket. When off, it uses HTTP instead and generate=false warmups are not supported. Only effective for OpenAI-compatible and Codex channels",
     "不压缩": "No compression",
     "动态计费": "Dynamic pricing",
     "价格根据用量档位和请求条件动态调整": "Price adjusts dynamically based on usage tiers and request conditions",

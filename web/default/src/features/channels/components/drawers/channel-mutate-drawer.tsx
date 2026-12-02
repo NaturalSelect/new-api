@@ -231,6 +231,7 @@ function hasAdvancedSettingsValues(values: ChannelFormValues): boolean {
     values.retry_on_429 ||
     values.disable_chat_completions ||
     values.system_one_noul_jev_form === false ||
+    values.responses_websocket_enabled === false ||
     values.claude_beta_query ||
     Boolean(values.claude_code_disguise_mode) ||
     values.codex_disguise ||
@@ -3428,6 +3429,31 @@ export function ChannelMutateDrawer({
                                 <FormLabel>{t('Pass Through Body')}</FormLabel>
                                 <FormDescription>
                                   {t('Pass request body directly to upstream')}
+                                </FormDescription>
+                              </div>
+                              <FormControl>
+                                <Switch
+                                  checked={field.value}
+                                  onCheckedChange={field.onChange}
+                                />
+                              </FormControl>
+                            </FormItem>
+                          )}
+                        />
+
+                        <FormField
+                          control={form.control}
+                          name='responses_websocket_enabled'
+                          render={({ field }) => (
+                            <FormItem className='flex items-center justify-between px-4 py-3'>
+                              <div className='space-y-0.5'>
+                                <FormLabel>
+                                  {t('Responses WebSocket upstream')}
+                                </FormLabel>
+                                <FormDescription>
+                                  {t(
+                                    'Use an upstream WebSocket for /v1/responses WebSocket sessions. When off, requests go over HTTP and generate=false warmups are rejected (OpenAI-compatible and Codex channels only)'
+                                  )}
                                 </FormDescription>
                               </div>
                               <FormControl>

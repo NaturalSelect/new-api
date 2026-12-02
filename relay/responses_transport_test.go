@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	appconstant "github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -125,6 +126,40 @@ func TestSendResponsesRequestFallsBackToHTTPWhenUpstreamSocketDialFails(t *testi
 	require.Nil(t, apiErr)
 	require.Same(t, adaptor.httpPayload, resp)
 	require.Equal(t, 1, adaptor.httpCalls)
+}
+
+func TestSendResponsesRequestUsesHTTPWhenChannelDisablesUpstreamSocket(t *testing.T) {
+	for _, apiType := range []int{appconstant.APITypeOpenAI, appconstant.APITypeCodex} {
+		adaptor := &fakeTransportAdaptor{url: newSocketUpstreamURL(t), httpPayload: &http.Response{StatusCode: http.StatusOK}}
+		turn := &relaycommon.ResponsesSocketTurn{Upstream: relaycommon.NewResponsesUpstreamSocket()}
+		info := newTransportTestInfo(apiType)
+		info.ChannelSetting.ResponsesWebSocketEnabled = common.GetPointer(false)
+
+		resp, apiErr := sendResponsesRequest(newTransportTestContext(turn), info, adaptor, strings.NewReader(`{}`))
+
+		require.Nil(t, apiErr)
+		require.Same(t, adaptor.httpPayload, resp)
+		require.Equal(t, 1, adaptor.httpCalls)
+		_, pinned := turn.Upstream.GetPinnedChannelID()
+		require.False(t, pinned)
+		turn.Upstream.Close()
+	}
+}
+
+func TestSendResponsesRequestRejectsWarmupWhenChannelDisablesUpstreamSocket(t *testing.T) {
+	adaptor := &fakeTransportAdaptor{url: newSocketUpstreamURL(t), httpPayload: &http.Response{StatusCode: http.StatusOK}}
+	generate := false
+	turn := &relaycommon.ResponsesSocketTurn{Generate: &generate, Upstream: relaycommon.NewResponsesUpstreamSocket()}
+	defer turn.Upstream.Close()
+	info := newTransportTestInfo(appconstant.APITypeOpenAI)
+	info.ChannelSetting.ResponsesWebSocketEnabled = common.GetPointer(false)
+
+	resp, apiErr := sendResponsesRequest(newTransportTestContext(turn), info, adaptor, strings.NewReader(`{}`))
+
+	require.Nil(t, resp)
+	require.NotNil(t, apiErr)
+	require.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+	require.Zero(t, adaptor.httpCalls)
 }
 
 func TestSendResponsesRequestUsesUpstreamSocketWhenAvailable(t *testing.T) {

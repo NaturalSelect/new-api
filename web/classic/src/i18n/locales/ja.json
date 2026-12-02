@@ -308,6 +308,8 @@
     "上游倍率同步": "アップストリーム倍率同期",
     "上游模型管理": "上流モデル管理",
     "上游请求压缩": "上流リクエスト圧縮",
+    "Responses WebSocket 上游": "Responses WebSocket 上流",
+    "开启后，通过 WebSocket 调用 /v1/responses 时，该渠道优先使用上游 WebSocket；关闭则改走 HTTP，且不支持 generate=false 预热。仅对 OpenAI 兼容渠道与 Codex 渠道生效": "有効にすると、WebSocket 経由で /v1/responses を呼び出す際、このチャネルは上流の WebSocket を優先して使用します。無効にすると HTTP を使用し、generate=false のウォームアップには対応しません。OpenAI 互換チャネルと Codex チャネルでのみ有効です",
     "上游返回": "Upstream response",
     "下一个表单块": "次のフォームブロック",
     "下一次重置": "次回リセット",

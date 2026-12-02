@@ -91,6 +91,7 @@ export interface ChannelSettings {
   retry_on_429?: number
   disable_chat_completions?: boolean
   system_one_noul_jev_form?: boolean
+  responses_websocket_enabled?: boolean
   request_compression_algorithm?: string
   request_compression_level?: number
 }

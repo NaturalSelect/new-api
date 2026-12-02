@@ -17,10 +17,16 @@ type ChannelSettings struct {
 	RequestCompressionLevel     *int   `json:"request_compression_level,omitempty"`     // nil 表示该算法的默认压缩级别
 
 	SystemOneNoulJevForm *bool `json:"system_one_noul_jev_form,omitempty"` // 仅 Gemini 渠道的 System One 请求生效：noul 问题与答案按 jev 形式归一化；nil 视为开启
+
+	ResponsesWebSocketEnabled *bool `json:"responses_websocket_enabled,omitempty"` // 仅 OpenAI / Codex 渠道生效：Responses WebSocket 会话是否使用上游 WebSocket，关闭则走 HTTP；nil 视为开启
 }
 
 func (s ChannelSettings) IsSystemOneNoulJevForm() bool {
 	return s.SystemOneNoulJevForm == nil || *s.SystemOneNoulJevForm
+}
+
+func (s ChannelSettings) IsResponsesWebSocketEnabled() bool {
+	return s.ResponsesWebSocketEnabled == nil || *s.ResponsesWebSocketEnabled
 }
 
 type VertexKeyType string

@@ -37,6 +37,34 @@ func TestIsSystemOneNoulJevForm(t *testing.T) {
 	})
 }
 
+func TestIsResponsesWebSocketEnabled(t *testing.T) {
+	t.Run("unset is enabled", func(t *testing.T) {
+		assert.True(t, ChannelSettings{}.IsResponsesWebSocketEnabled())
+	})
+
+	t.Run("explicit true is enabled", func(t *testing.T) {
+		assert.True(t, ChannelSettings{ResponsesWebSocketEnabled: common.GetPointer(true)}.IsResponsesWebSocketEnabled())
+	})
+
+	t.Run("explicit false is disabled", func(t *testing.T) {
+		assert.False(t, ChannelSettings{ResponsesWebSocketEnabled: common.GetPointer(false)}.IsResponsesWebSocketEnabled())
+	})
+
+	t.Run("absent in JSON stays unset", func(t *testing.T) {
+		var s ChannelSettings
+		assert.NoError(t, common.Unmarshal([]byte(`{}`), &s))
+		assert.Nil(t, s.ResponsesWebSocketEnabled)
+		assert.True(t, s.IsResponsesWebSocketEnabled())
+	})
+
+	t.Run("explicit false in JSON is kept", func(t *testing.T) {
+		var s ChannelSettings
+		assert.NoError(t, common.Unmarshal([]byte(`{"responses_websocket_enabled":false}`), &s))
+		assert.NotNil(t, s.ResponsesWebSocketEnabled)
+		assert.False(t, s.IsResponsesWebSocketEnabled())
+	})
+}
+
 // TestEffectiveClaudeCodeDisguiseMode verifies the three-branch fallback logic:
 //   - mode pointer set (even to 0) → use it directly, never fall back to legacy bool
 //   - mode pointer nil + legacy bool true → full disguise

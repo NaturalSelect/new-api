@@ -193,6 +193,7 @@ export const channelFormSchema = z
     retry_on_429: z.number().int().min(0).max(50).optional(),
     disable_chat_completions: z.boolean().optional(),
     system_one_noul_jev_form: z.boolean().optional(),
+    responses_websocket_enabled: z.boolean().optional(),
     request_compression_algorithm: z
       .enum(['', 'gzip', 'deflate', 'br', 'zstd', 'snappy'])
       .optional(),
@@ -336,6 +337,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   retry_on_429: 0,
   disable_chat_completions: false,
   system_one_noul_jev_form: true,
+  responses_websocket_enabled: true,
   request_compression_algorithm: '',
   request_compression_level: undefined,
   // Type-specific settings
@@ -380,6 +382,7 @@ export function transformChannelToFormDefaults(
     retry_on_429: 0,
     disable_chat_completions: false,
     system_one_noul_jev_form: true,
+    responses_websocket_enabled: true,
   }
   let requestCompressionAlgorithm: RequestCompressionAlgorithm | '' = ''
   let requestCompressionLevel: number | undefined
@@ -397,6 +400,8 @@ export function transformChannelToFormDefaults(
         retry_on_429: typeof parsed.retry_on_429 === 'number' ? parsed.retry_on_429 : 0,
         disable_chat_completions: parsed.disable_chat_completions || false,
         system_one_noul_jev_form: parsed.system_one_noul_jev_form !== false,
+        responses_websocket_enabled:
+          parsed.responses_websocket_enabled !== false,
       }
       const compression = REQUEST_COMPRESSION_ALGORITHMS.find(
         (item) => item.value === parsed.request_compression_algorithm
@@ -539,6 +544,7 @@ function buildSettingJSON(formData: ChannelFormValues): string {
     retry_on_429: formData.retry_on_429 ?? 0,
     disable_chat_completions: formData.disable_chat_completions || false,
     system_one_noul_jev_form: formData.system_one_noul_jev_form ?? true,
+    responses_websocket_enabled: formData.responses_websocket_enabled ?? true,
   }
   // NOTE: Omit the keys when off, and the level when empty (algorithm default).
   if (formData.request_compression_algorithm) {

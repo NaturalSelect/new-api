@@ -207,7 +207,7 @@ func sendResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor c
 }
 
 func supportsResponsesSocket(info *relaycommon.RelayInfo) bool {
-	if !info.IsStream || info.RelayMode != relayconstant.RelayModeResponses {
+	if !info.IsStream || info.RelayMode != relayconstant.RelayModeResponses || !info.ChannelSetting.IsResponsesWebSocketEnabled() {
 		return false
 	}
 	switch info.ApiType {

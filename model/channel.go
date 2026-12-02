@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/pkg/requestcompression"
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/samber/lo"
@@ -1042,7 +1043,7 @@ func (channel *Channel) ValidateSettings() error {
 	if channelParams.RetryOn429 < 0 || channelParams.RetryOn429 > dto.MaxRetryOn429 {
 		return fmt.Errorf("retry_on_429 must be between 0 and %d", dto.MaxRetryOn429)
 	}
-	return nil
+	return requestcompression.Validate(channelParams.RequestCompressionAlgorithm, channelParams.RequestCompressionLevel)
 }
 
 func (channel *Channel) GetSetting() dto.ChannelSettings {

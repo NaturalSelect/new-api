@@ -13,6 +13,9 @@ type ChannelSettings struct {
 	RetryOn429             int    `json:"retry_on_429,omitempty"`
 	DisableChatCompletions bool   `json:"disable_chat_completions,omitempty"` // 仅 OpenAI 渠道生效：禁止该渠道处理 Chat Completions 请求
 
+	RequestCompressionAlgorithm string `json:"request_compression_algorithm,omitempty"` // 上游请求体压缩算法（Content-Encoding），空表示不压缩
+	RequestCompressionLevel     *int   `json:"request_compression_level,omitempty"`     // nil 表示该算法的默认压缩级别
+
 	SystemOneNoulJevForm *bool `json:"system_one_noul_jev_form,omitempty"` // 仅 Gemini 渠道的 System One 请求生效：noul 问题与答案按 jev 形式归一化；nil 视为开启
 }
 

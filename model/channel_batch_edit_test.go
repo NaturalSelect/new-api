@@ -220,6 +220,38 @@ func TestBatchEditChannels_SettingMergeKeepsUnrelatedKeys(t *testing.T) {
 	assert.EqualValues(t, 7, got["unknown"])
 }
 
+func TestBatchEditChannels_RequestCompressionIsPatchedAsAUnit(t *testing.T) {
+	truncateTables(t)
+	c1 := insertBatchEditChannelOfType(t, "c1", 1, `{"proxy":"keep","request_compression_algorithm":"gzip","request_compression_level":9}`, `{}`)
+	c2 := insertBatchEditChannelOfType(t, "c2", 1, ``, `{}`)
+
+	_, err := BatchEditChannels([]int{c1.Id, c2.Id}, ChannelBatchEditParams{
+		RequestCompressionAlgorithm: strPtr("zstd"),
+		RequestCompressionLevel:     intPtr(2),
+	})
+	require.NoError(t, err)
+	for _, id := range []int{c1.Id, c2.Id} {
+		got := decodeJSONObject(t, *reloadChannel(t, id).Setting)
+		assert.Equal(t, "zstd", got["request_compression_algorithm"])
+		assert.EqualValues(t, 2, got["request_compression_level"])
+	}
+	assert.Equal(t, "keep", decodeJSONObject(t, *reloadChannel(t, c1.Id).Setting)["proxy"])
+
+	// Setting only the algorithm drops the stale level.
+	_, err = BatchEditChannels([]int{c1.Id}, ChannelBatchEditParams{RequestCompressionAlgorithm: strPtr("snappy")})
+	require.NoError(t, err)
+	got := decodeJSONObject(t, *reloadChannel(t, c1.Id).Setting)
+	assert.Equal(t, "snappy", got["request_compression_algorithm"])
+	assert.NotContains(t, got, "request_compression_level")
+
+	// An empty algorithm turns compression off and clears the level too.
+	_, err = BatchEditChannels([]int{c2.Id}, ChannelBatchEditParams{RequestCompressionAlgorithm: strPtr("")})
+	require.NoError(t, err)
+	got = decodeJSONObject(t, *reloadChannel(t, c2.Id).Setting)
+	assert.NotContains(t, got, "request_compression_algorithm")
+	assert.NotContains(t, got, "request_compression_level")
+}
+
 func TestBatchEditChannels_SettingZeroValuesAreWritten(t *testing.T) {
 	truncateTables(t)
 	c1 := insertBatchEditChannelOfType(t, "c1", 1, `{"retry_on_429":5,"thinking_to_content":true}`, `{}`)

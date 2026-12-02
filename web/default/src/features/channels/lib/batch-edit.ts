@@ -23,6 +23,10 @@ import type {
   BatchModelsMode,
 } from '../types'
 import { parseModelsString } from './model-mapping-validation'
+import {
+  isValidRequestCompressionLevel,
+  type RequestCompressionAlgorithm,
+} from './request-compression'
 
 // NOTE: Keep in sync with batchEditFieldTypes in model/channel_batch_edit.go.
 const BATCH_EDIT_FIELD_TYPES: Partial<
@@ -71,6 +75,8 @@ export type BatchEditValues = {
   systemPromptOverride: boolean
   thinkingToContent: boolean
   passThroughBody: boolean
+  requestCompressionAlgorithm: RequestCompressionAlgorithm | ''
+  requestCompressionLevel?: number
   forceFormat: boolean
   codexDisguise: boolean
   claudeDisguiseMode: number
@@ -102,6 +108,8 @@ export const DEFAULT_BATCH_EDIT_VALUES: BatchEditValues = {
   systemPromptOverride: false,
   thinkingToContent: false,
   passThroughBody: false,
+  requestCompressionAlgorithm: '',
+  requestCompressionLevel: undefined,
   forceFormat: false,
   codexDisguise: false,
   claudeDisguiseMode: 0,
@@ -134,6 +142,7 @@ export const ALL_BATCH_FIELDS_OFF: BatchEditEnabled = {
   systemPromptOverride: false,
   thinkingToContent: false,
   passThroughBody: false,
+  requestCompression: false,
   forceFormat: false,
   codexDisguise: false,
   claudeDisguiseMode: false,
@@ -283,6 +292,24 @@ export function buildBatchEditParams(
   }
   if (on('passThroughBody')) {
     params.pass_through_body_enabled = values.passThroughBody
+  }
+  if (on('requestCompression')) {
+    if (
+      !isValidRequestCompressionLevel(
+        values.requestCompressionAlgorithm,
+        values.requestCompressionLevel
+      )
+    ) {
+      return {
+        error: t('Invalid compression level for the selected algorithm'),
+        field: 'requestCompression',
+      }
+    }
+    // NOTE: The backend replaces both keys together; no level means default.
+    params.request_compression_algorithm = values.requestCompressionAlgorithm
+    if (values.requestCompressionLevel !== undefined) {
+      params.request_compression_level = values.requestCompressionLevel
+    }
   }
   if (on('forceFormat')) params.force_format = values.forceFormat
   if (on('codexDisguise')) params.codex_disguise = values.codexDisguise

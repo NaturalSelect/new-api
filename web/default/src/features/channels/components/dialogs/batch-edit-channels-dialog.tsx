@@ -66,6 +66,7 @@ import {
 } from '../../types'
 import { ModelMappingEditor } from '../model-mapping-editor'
 import { NumericSpinnerInput } from '../numeric-spinner-input'
+import { RequestCompressionFields } from '../request-compression-fields'
 
 type BatchEditChannelsDialogProps = {
   open: boolean
@@ -95,6 +96,7 @@ const TAB_FIELDS: Record<TabKey, BatchEditFieldKey[]> = {
     'systemPromptOverride',
     'thinkingToContent',
     'passThroughBody',
+    'requestCompression',
   ],
   specific: [
     'forceFormat',
@@ -580,6 +582,26 @@ export function BatchEditChannelsDialog({
                 onChange={(v) => setValue('passThroughBody', v)}
                 disabled={isSaving}
               />
+            )}
+            {row(
+              'requestCompression',
+              t('Request compression'),
+              <>
+                <RequestCompressionFields
+                  algorithm={values.requestCompressionAlgorithm}
+                  level={values.requestCompressionLevel}
+                  onAlgorithmChange={(v) =>
+                    setValue('requestCompressionAlgorithm', v)
+                  }
+                  onLevelChange={(v) => setValue('requestCompressionLevel', v)}
+                  disabled={isSaving}
+                />
+                {hint(
+                  t(
+                    'Compress the request body sent to upstream with this Content-Encoding. Make sure the upstream accepts it. Not applied to AWS Bedrock SDK mode.'
+                  )
+                )}
+              </>
             )}
           </>
         )

@@ -201,6 +201,8 @@ const EditChannelModal = (props) => {
     pass_through_body_enabled: false,
     system_prompt: '',
     system_prompt_override: false,
+    request_compression_algorithm: '',
+    request_compression_level: '',
     settings: '',
     // 仅 Vertex: 密钥格式（存入 settings.vertex_key_type）
     vertex_key_type: 'json',
@@ -525,6 +527,8 @@ const EditChannelModal = (props) => {
     proxy: '',
     pass_through_body_enabled: false,
     system_prompt: '',
+    request_compression_algorithm: '',
+    request_compression_level: '',
   });
   const showApiConfigCard = true; // 控制是否显示 API 配置卡片
   const getInitValues = () => ({ ...originInputs });
@@ -882,6 +886,10 @@ const EditChannelModal = (props) => {
           data.system_prompt = parsedSettings.system_prompt || '';
           data.system_prompt_override =
             parsedSettings.system_prompt_override || false;
+          data.request_compression_algorithm =
+            parsedSettings.request_compression_algorithm || '';
+          data.request_compression_level =
+            parsedSettings.request_compression_level ?? '';
         } catch (error) {
           console.error('解析渠道设置失败:', error);
           data.force_format = false;
@@ -892,6 +900,8 @@ const EditChannelModal = (props) => {
           data.pass_through_body_enabled = false;
           data.system_prompt = '';
           data.system_prompt_override = false;
+          data.request_compression_algorithm = '';
+          data.request_compression_level = '';
         }
       } else {
         data.force_format = false;
@@ -902,6 +912,8 @@ const EditChannelModal = (props) => {
         data.pass_through_body_enabled = false;
         data.system_prompt = '';
         data.system_prompt_override = false;
+        data.request_compression_algorithm = '';
+        data.request_compression_level = '';
       }
 
       if (data.settings) {
@@ -1013,6 +1025,8 @@ const EditChannelModal = (props) => {
         pass_through_body_enabled: data.pass_through_body_enabled,
         system_prompt: data.system_prompt,
         system_prompt_override: data.system_prompt_override || false,
+        request_compression_algorithm: data.request_compression_algorithm,
+        request_compression_level: data.request_compression_level,
       });
       initialModelsRef.current = (data.models || [])
         .map((model) => (model || '').trim())
@@ -1056,6 +1070,7 @@ const EditChannelModal = (props) => {
         data.force_format ||
         data.disable_chat_completions ||
         data.system_one_noul_jev_form === false ||
+        data.request_compression_algorithm ||
         data.claude_beta_query ||
         data.system_prompt_override;
       if (hasAdvancedValues) {
@@ -1406,6 +1421,8 @@ const EditChannelModal = (props) => {
       pass_through_body_enabled: false,
       system_prompt: '',
       system_prompt_override: false,
+      request_compression_algorithm: '',
+      request_compression_level: '',
     });
     // 重置密钥模式状态
     setKeyMode('append');
@@ -1783,6 +1800,16 @@ const EditChannelModal = (props) => {
       system_prompt: localInputs.system_prompt || '',
       system_prompt_override: localInputs.system_prompt_override || false,
     };
+    // 压缩算法为空则不写入算法与级别
+    if (localInputs.request_compression_algorithm) {
+      channelExtraSettings.request_compression_algorithm =
+        localInputs.request_compression_algorithm;
+      const compressionLevel = localInputs.request_compression_level;
+      if (compressionLevel !== '' && compressionLevel != null) {
+        channelExtraSettings.request_compression_level =
+          Number(compressionLevel);
+      }
+    }
     localInputs.setting = JSON.stringify(channelExtraSettings);
 
     // 处理 settings 字段（包括企业账户设置和字段透传控制）
@@ -1865,6 +1892,8 @@ const EditChannelModal = (props) => {
     delete localInputs.pass_through_body_enabled;
     delete localInputs.system_prompt;
     delete localInputs.system_prompt_override;
+    delete localInputs.request_compression_algorithm;
+    delete localInputs.request_compression_level;
     delete localInputs.is_enterprise_account;
     // 顶层的 vertex_key_type 不应发送给后端
     delete localInputs.vertex_key_type;
@@ -2563,6 +2592,52 @@ const EditChannelModal = (props) => {
 
                   <Form.Switch field='thinking_to_content' label={t('思考内容转换')} checkedText={t('开')} uncheckedText={t('关')} onChange={(value) => handleChannelSettingsChange('thinking_to_content', value)} extraText={t('将 reasoning_content 转换为 <think> 标签拼接到内容中')} />
                   <Form.Switch field='pass_through_body_enabled' label={t('透传请求体')} checkedText={t('开')} uncheckedText={t('关')} onChange={(value) => handleChannelSettingsChange('pass_through_body_enabled', value)} extraText={t('启用请求体透传功能')} />
+
+                  <Form.Select
+                    field='request_compression_algorithm'
+                    label={t('上游请求压缩')}
+                    placeholder={t('不压缩')}
+                    optionList={[
+                      { label: t('不压缩'), value: '' },
+                      { label: 'gzip', value: 'gzip' },
+                      { label: 'deflate', value: 'deflate' },
+                      { label: 'br', value: 'br' },
+                      { label: 'zstd', value: 'zstd' },
+                      { label: 'snappy', value: 'snappy' },
+                    ]}
+                    style={{ width: '100%' }}
+                    onChange={(value) => {
+                      handleChannelSettingsChange(
+                        'request_compression_algorithm',
+                        value,
+                      );
+                      // 切换算法时清空级别
+                      handleChannelSettingsChange(
+                        'request_compression_level',
+                        '',
+                      );
+                    }}
+                    extraText={t(
+                      '压缩发送给上游的请求体（Content-Encoding）。级别范围：gzip 1-9，deflate 1-9，br 0-11，zstd 1-4，snappy 不支持级别；级别留空则使用算法默认级别。上游必须支持接收压缩的请求体，否则请求会失败',
+                    )}
+                  />
+                  {inputs.request_compression_algorithm &&
+                    inputs.request_compression_algorithm !== 'snappy' && (
+                      <Form.InputNumber
+                        field='request_compression_level'
+                        label={t('压缩级别')}
+                        placeholder={t('留空使用默认级别')}
+                        min={0}
+                        precision={0}
+                        onNumberChange={(value) =>
+                          handleChannelSettingsChange(
+                            'request_compression_level',
+                            value,
+                          )
+                        }
+                        style={{ width: '100%' }}
+                      />
+                    )}
 
                   <Form.Input field='proxy' label={t('代理地址')} placeholder={t('例如: socks5://user:pass@host:port')} onChange={(value) => handleChannelSettingsChange('proxy', value)} showClear extraText={t('用于配置网络代理，支持 socks5 协议')} />
 

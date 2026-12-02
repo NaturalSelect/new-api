@@ -57,6 +57,10 @@ type ChannelBatchEditParams struct {
 	PassThroughBodyEnabled *bool
 	ForceFormat            *bool
 
+	// NOTE: Algorithm and level are patched as a unit; a nil level resets to the algorithm default.
+	RequestCompressionAlgorithm *string
+	RequestCompressionLevel     *int
+
 	// NOTE: These fields live in the channel "settings" JSON column.
 	CodexDisguise           *bool
 	ClaudeCodeDisguiseMode  *int
@@ -71,7 +75,7 @@ type ChannelBatchEditParams struct {
 func (p *ChannelBatchEditParams) hasSettingChanges() bool {
 	return p.Proxy != nil || p.SystemPrompt != nil || p.SystemPromptOverride != nil ||
 		p.RetryOn429 != nil || p.ThinkingToContent != nil || p.PassThroughBodyEnabled != nil ||
-		p.ForceFormat != nil
+		p.ForceFormat != nil || p.RequestCompressionAlgorithm != nil
 }
 
 func (p *ChannelBatchEditParams) hasOtherSettingsChanges() bool {
@@ -196,6 +200,16 @@ func applySettingPatch(obj map[string]any, p *ChannelBatchEditParams) {
 	}
 	if p.ForceFormat != nil {
 		obj["force_format"] = *p.ForceFormat
+	}
+	if p.RequestCompressionAlgorithm != nil {
+		delete(obj, "request_compression_algorithm")
+		delete(obj, "request_compression_level")
+		if *p.RequestCompressionAlgorithm != "" {
+			obj["request_compression_algorithm"] = *p.RequestCompressionAlgorithm
+			if p.RequestCompressionLevel != nil {
+				obj["request_compression_level"] = *p.RequestCompressionLevel
+			}
+		}
 	}
 }
 

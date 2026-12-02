@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/requestcompression"
 	"github.com/andybalholm/brotli"
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/snappy"
@@ -92,6 +93,27 @@ func TestDecompressRequestMiddlewareDecodesSupportedEncodings(t *testing.T) {
 	for _, encoding := range []string{"gzip", "deflate", "br", "snappy", "zstd"} {
 		t.Run(encoding, func(t *testing.T) {
 			status, seenBody, seenEncoding := servePost(t, encoding, compressRequestBody(t, encoding, payload))
+			require.Equal(t, http.StatusOK, status)
+			require.Equal(t, string(payload), seenBody)
+			require.Empty(t, seenEncoding)
+		})
+	}
+}
+
+func TestDecompressRequestMiddlewareDecodesUpstreamCompressionOutput(t *testing.T) {
+	payload := []byte(`{"model":"gpt-5","input":"` + strings.Repeat("hello ", 200) + `"}`)
+
+	decoderEncodings := make([]string, 0, len(requestBodyDecoders))
+	for encoding := range requestBodyDecoders {
+		decoderEncodings = append(decoderEncodings, encoding)
+	}
+	require.ElementsMatch(t, decoderEncodings, requestcompression.Algorithms)
+
+	for _, encoding := range requestcompression.Algorithms {
+		t.Run(encoding, func(t *testing.T) {
+			compressed, err := requestcompression.Compress(encoding, nil, payload)
+			require.NoError(t, err)
+			status, seenBody, seenEncoding := servePost(t, encoding, compressed)
 			require.Equal(t, http.StatusOK, status)
 			require.Equal(t, string(payload), seenBody)
 			require.Empty(t, seenEncoding)

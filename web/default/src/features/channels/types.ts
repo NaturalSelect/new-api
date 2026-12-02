@@ -91,6 +91,8 @@ export interface ChannelSettings {
   retry_on_429?: number
   disable_chat_completions?: boolean
   system_one_noul_jev_form?: boolean
+  request_compression_algorithm?: string
+  request_compression_level?: number
 }
 
 // Claude Code 伪装努力程度 bitmask 位定义，需与后端 dto.ClaudeDisguise* 常量保持一致。
@@ -333,6 +335,8 @@ export interface BatchEditChannelsParams {
   retry_on_429?: number
   thinking_to_content?: boolean
   pass_through_body_enabled?: boolean
+  request_compression_algorithm?: string
+  request_compression_level?: number
   force_format?: boolean
   codex_disguise?: boolean
   claude_code_disguise_mode?: number
@@ -363,6 +367,7 @@ export type BatchEditFieldKey =
   | 'systemPromptOverride'
   | 'thinkingToContent'
   | 'passThroughBody'
+  | 'requestCompression'
   | 'forceFormat'
   | 'codexDisguise'
   | 'claudeDisguiseMode'

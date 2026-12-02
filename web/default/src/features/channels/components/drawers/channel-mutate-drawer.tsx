@@ -164,6 +164,7 @@ import {
 import { ParamOverrideEditorDialog } from '../dialogs/param-override-editor-dialog'
 import { StatusCodeRiskDialog } from '../dialogs/status-code-risk-dialog'
 import { ModelMappingEditor } from '../model-mapping-editor'
+import { RequestCompressionFields } from '../request-compression-fields'
 import {
   ChannelAdvancedSection,
   ChannelApiAccessSection,
@@ -225,6 +226,7 @@ function hasAdvancedSettingsValues(values: ChannelFormValues): boolean {
     values.force_format ||
     values.thinking_to_content ||
     values.pass_through_body_enabled ||
+    Boolean(values.request_compression_algorithm) ||
     values.system_prompt_override ||
     values.retry_on_429 ||
     values.disable_chat_completions ||
@@ -3457,6 +3459,38 @@ export function ChannelMutateDrawer({
                               )}
                             </FormDescription>
                             <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+
+                      <FormField
+                        control={form.control}
+                        name='request_compression_algorithm'
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>{t('Request compression')}</FormLabel>
+                            <RequestCompressionFields
+                              algorithm={field.value ?? ''}
+                              level={form.watch('request_compression_level')}
+                              onAlgorithmChange={field.onChange}
+                              onLevelChange={(level) =>
+                                form.setValue(
+                                  'request_compression_level',
+                                  level,
+                                  { shouldDirty: true, shouldValidate: true }
+                                )
+                              }
+                            />
+                            <FormDescription>
+                              {t(
+                                'Compress the request body sent to upstream with this Content-Encoding. Make sure the upstream accepts it. Not applied to AWS Bedrock SDK mode.'
+                              )}
+                            </FormDescription>
+                            <FormField
+                              control={form.control}
+                              name='request_compression_level'
+                              render={() => <FormMessage />}
+                            />
                           </FormItem>
                         )}
                       />

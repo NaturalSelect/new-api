@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/requestcompression"
 
 	"github.com/gin-gonic/gin"
 )
@@ -39,6 +40,9 @@ type ChannelBatchEdit struct {
 	ThinkingToContent      *bool   `json:"thinking_to_content"`
 	PassThroughBodyEnabled *bool   `json:"pass_through_body_enabled"`
 	ForceFormat            *bool   `json:"force_format"`
+
+	RequestCompressionAlgorithm *string `json:"request_compression_algorithm"`
+	RequestCompressionLevel     *int    `json:"request_compression_level"`
 
 	CodexDisguise                   *bool    `json:"codex_disguise"`
 	ClaudeCodeDisguiseMode          *int     `json:"claude_code_disguise_mode"`
@@ -210,6 +214,17 @@ func buildChannelBatchEditParams(req *ChannelBatchEdit) (model.ChannelBatchEditP
 	}
 	if req.ClaudeCodeDisguiseMode != nil && (*req.ClaudeCodeDisguiseMode < 0 || *req.ClaudeCodeDisguiseMode > dto.ClaudeDisguiseFull) {
 		return params, fmt.Errorf("Claude Code 伪装模式必须在 0 到 %d 之间", dto.ClaudeDisguiseFull)
+	}
+	if req.RequestCompressionAlgorithm != nil || req.RequestCompressionLevel != nil {
+		algorithm := ""
+		if req.RequestCompressionAlgorithm != nil {
+			algorithm = strings.TrimSpace(*req.RequestCompressionAlgorithm)
+		}
+		if err := requestcompression.Validate(algorithm, req.RequestCompressionLevel); err != nil {
+			return params, err
+		}
+		params.RequestCompressionAlgorithm = &algorithm
+		params.RequestCompressionLevel = req.RequestCompressionLevel
 	}
 
 	if req.StatusCodeMapping != nil {

@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	constant2 "github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/pkg/requestcompression"
 	"github.com/QuantumNous/new-api/pkg/trafficcapture"
 	"github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/constant"
@@ -428,6 +430,38 @@ func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 func DoRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http.Response, error) {
 	return doRequest(c, req, info)
 }
+
+// upstreamRequestContentEncoding returns the Content-Encoding to compress the request body with, or "" to send it as is.
+// A request that already carries a Content-Encoding (e.g. from a header override) is left alone.
+func upstreamRequestContentEncoding(req *http.Request, setting dto.ChannelSettings) string {
+	if setting.RequestCompressionAlgorithm == "" || req.Body == nil || req.Body == http.NoBody {
+		return ""
+	}
+	if req.Header.Get("Content-Encoding") != "" {
+		return ""
+	}
+	return setting.RequestCompressionAlgorithm
+}
+
+// compressRequestBody replaces req.Body with its compressed form and keeps ContentLength and GetBody consistent with it.
+func compressRequestBody(req *http.Request, algorithm string, level *int) error {
+	plain, err := io.ReadAll(req.Body)
+	_ = req.Body.Close()
+	if err != nil {
+		return err
+	}
+	compressed, err := requestcompression.Compress(algorithm, level, plain)
+	if err != nil {
+		return err
+	}
+	req.Body = io.NopCloser(bytes.NewReader(compressed))
+	req.ContentLength = int64(len(compressed))
+	req.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(compressed)), nil
+	}
+	return nil
+}
+
 func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http.Response, error) {
 	var client *http.Client
 	var err error
@@ -451,8 +485,20 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	}
 
 	var upstreamCapture *trafficcapture.UpstreamRecorder
+	// NOTE: Content-Encoding must be set before BeginUpstream so the captured request headers include it.
+	encoding := upstreamRequestContentEncoding(req, info.ChannelSetting)
+	if encoding != "" {
+		req.Header.Set("Content-Encoding", encoding)
+	}
 	if session, ok := common2.GetContextKeyType[*trafficcapture.Session](c, constant2.ContextKeyTrafficCapture); ok {
 		upstreamCapture = session.BeginUpstream(req, info.RetryIndex, info.ChannelId, info.ChannelType)
+	}
+	// NOTE: Compressing after BeginUpstream means the capture tee records the plaintext body.
+	if encoding != "" {
+		if err = compressRequestBody(req, encoding, info.ChannelSetting.RequestCompressionLevel); err != nil {
+			upstreamCapture.Finish(nil, err)
+			return nil, fmt.Errorf("compress upstream request body failed: %w", err)
+		}
 	}
 	resp, err := client.Do(req)
 	upstreamCapture.Finish(resp, err)

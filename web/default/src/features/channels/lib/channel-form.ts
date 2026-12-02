@@ -24,6 +24,11 @@ import {
 } from '../constants'
 import type { Channel } from '../types'
 import { CLAUDE_DISGUISE_FULL } from '../types'
+import {
+  REQUEST_COMPRESSION_ALGORITHMS,
+  isValidRequestCompressionLevel,
+  type RequestCompressionAlgorithm,
+} from './request-compression'
 
 // ============================================================================
 // Form Validation Schema
@@ -188,6 +193,10 @@ export const channelFormSchema = z
     retry_on_429: z.number().int().min(0).max(50).optional(),
     disable_chat_completions: z.boolean().optional(),
     system_one_noul_jev_form: z.boolean().optional(),
+    request_compression_algorithm: z
+      .enum(['', 'gzip', 'deflate', 'br', 'zstd', 'snappy'])
+      .optional(),
+    request_compression_level: z.number().optional(),
     // Type-specific settings (stored in settings JSON)
     is_enterprise_account: z.boolean().optional(), // OpenRouter specific
     vertex_key_type: z.enum(['json', 'api_key']).optional(), // Vertex AI specific
@@ -268,6 +277,19 @@ export const channelFormSchema = z
         'Vertex AI API Key mode does not support batch creation'
       )
     }
+
+    if (
+      !isValidRequestCompressionLevel(
+        data.request_compression_algorithm ?? '',
+        data.request_compression_level
+      )
+    ) {
+      addRequiredIssue(
+        ctx,
+        'request_compression_level',
+        'Invalid compression level for the selected algorithm'
+      )
+    }
   })
 
 export type ChannelFormValues = z.infer<typeof channelFormSchema>
@@ -314,6 +336,8 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   retry_on_429: 0,
   disable_chat_completions: false,
   system_one_noul_jev_form: true,
+  request_compression_algorithm: '',
+  request_compression_level: undefined,
   // Type-specific settings
   is_enterprise_account: false,
   vertex_key_type: 'json',
@@ -357,6 +381,8 @@ export function transformChannelToFormDefaults(
     disable_chat_completions: false,
     system_one_noul_jev_form: true,
   }
+  let requestCompressionAlgorithm: RequestCompressionAlgorithm | '' = ''
+  let requestCompressionLevel: number | undefined
 
   if (channel.setting) {
     try {
@@ -371,6 +397,15 @@ export function transformChannelToFormDefaults(
         retry_on_429: typeof parsed.retry_on_429 === 'number' ? parsed.retry_on_429 : 0,
         disable_chat_completions: parsed.disable_chat_completions || false,
         system_one_noul_jev_form: parsed.system_one_noul_jev_form !== false,
+      }
+      const compression = REQUEST_COMPRESSION_ALGORITHMS.find(
+        (item) => item.value === parsed.request_compression_algorithm
+      )
+      if (compression) {
+        requestCompressionAlgorithm = compression.value
+        if (typeof parsed.request_compression_level === 'number') {
+          requestCompressionLevel = parsed.request_compression_level
+        }
       }
     } catch (error) {
       // eslint-disable-next-line no-console
@@ -466,6 +501,8 @@ export function transformChannelToFormDefaults(
     key_mode: 'append', // Default to append mode for editing multi-key channels
     // Channel extra settings
     ...extraSettings,
+    request_compression_algorithm: requestCompressionAlgorithm,
+    request_compression_level: requestCompressionLevel,
     // Type-specific settings
     is_enterprise_account: isEnterpriseAccount,
     vertex_key_type: vertexKeyType,
@@ -502,6 +539,14 @@ function buildSettingJSON(formData: ChannelFormValues): string {
     retry_on_429: formData.retry_on_429 ?? 0,
     disable_chat_completions: formData.disable_chat_completions || false,
     system_one_noul_jev_form: formData.system_one_noul_jev_form ?? true,
+  }
+  // NOTE: Omit the keys when off, and the level when empty (algorithm default).
+  if (formData.request_compression_algorithm) {
+    settingObj.request_compression_algorithm =
+      formData.request_compression_algorithm
+    if (formData.request_compression_level !== undefined) {
+      settingObj.request_compression_level = formData.request_compression_level
+    }
   }
   return JSON.stringify(settingObj)
 }

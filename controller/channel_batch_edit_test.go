@@ -51,6 +51,12 @@ func TestBuildChannelBatchEditParams_Validation(t *testing.T) {
 		{"bad param override", ChannelBatchEdit{ParamOverride: strRef(`{`)}},
 		{"bad header override", ChannelBatchEdit{HeaderOverride: strRef(`{`)}},
 		{"bad model mapping", ChannelBatchEdit{ModelMapping: strRef(`{`)}},
+		{"compression level without algorithm", ChannelBatchEdit{RequestCompressionLevel: intRef(3)}},
+		{"compression level for off", ChannelBatchEdit{RequestCompressionAlgorithm: strRef(" "), RequestCompressionLevel: intRef(3)}},
+		{"unknown compression algorithm", ChannelBatchEdit{RequestCompressionAlgorithm: strRef("lz4")}},
+		{"gzip level zero", ChannelBatchEdit{RequestCompressionAlgorithm: strRef("gzip"), RequestCompressionLevel: intRef(0)}},
+		{"zstd level too high", ChannelBatchEdit{RequestCompressionAlgorithm: strRef("zstd"), RequestCompressionLevel: intRef(5)}},
+		{"snappy with level", ChannelBatchEdit{RequestCompressionAlgorithm: strRef("snappy"), RequestCompressionLevel: intRef(1)}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -94,4 +100,31 @@ func TestBuildChannelBatchEditParams_AcceptsBoundariesAndZeroValues(t *testing.T
 	assert.Equal(t, "  keep spaces  ", *params.SystemPrompt)
 	require.NotNil(t, params.ParamOverride)
 	assert.Equal(t, "", *params.ParamOverride)
+}
+
+func TestBuildChannelBatchEditParams_RequestCompression(t *testing.T) {
+	t.Run("boundary level is kept", func(t *testing.T) {
+		params, err := buildChannelBatchEditParams(&ChannelBatchEdit{
+			RequestCompressionAlgorithm: strRef(" br "),
+			RequestCompressionLevel:     intRef(0),
+		})
+		require.NoError(t, err)
+		require.NotNil(t, params.RequestCompressionAlgorithm)
+		assert.Equal(t, "br", *params.RequestCompressionAlgorithm)
+		require.NotNil(t, params.RequestCompressionLevel)
+		assert.Equal(t, 0, *params.RequestCompressionLevel)
+	})
+	t.Run("blank algorithm turns compression off", func(t *testing.T) {
+		params, err := buildChannelBatchEditParams(&ChannelBatchEdit{RequestCompressionAlgorithm: strRef("")})
+		require.NoError(t, err)
+		require.NotNil(t, params.RequestCompressionAlgorithm)
+		assert.Equal(t, "", *params.RequestCompressionAlgorithm)
+		assert.Nil(t, params.RequestCompressionLevel)
+	})
+	t.Run("absent fields leave params untouched", func(t *testing.T) {
+		params, err := buildChannelBatchEditParams(&ChannelBatchEdit{})
+		require.NoError(t, err)
+		assert.Nil(t, params.RequestCompressionAlgorithm)
+		assert.Nil(t, params.RequestCompressionLevel)
+	})
 }

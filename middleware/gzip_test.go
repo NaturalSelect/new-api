@@ -1,0 +1,118 @@
+package middleware
+
+import (
+	"bytes"
+	"compress/gzip"
+	"compress/zlib"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/andybalholm/brotli"
+	"github.com/gin-gonic/gin"
+	"github.com/klauspost/compress/zstd"
+	"github.com/stretchr/testify/require"
+)
+
+func compressRequestBody(t *testing.T, encoding string, payload []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	switch encoding {
+	case "gzip":
+		w := gzip.NewWriter(&buf)
+		_, err := w.Write(payload)
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+	case "deflate":
+		w := zlib.NewWriter(&buf)
+		_, err := w.Write(payload)
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+	case "br":
+		w := brotli.NewWriter(&buf)
+		_, err := w.Write(payload)
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+	case "zstd":
+		w, err := zstd.NewWriter(&buf)
+		require.NoError(t, err)
+		_, err = w.Write(payload)
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+	default:
+		t.Fatalf("unknown encoding %q", encoding)
+	}
+	return buf.Bytes()
+}
+
+// servePost returns the status and the body seen by the handler behind DecompressRequestMiddleware.
+func servePost(t *testing.T, encoding string, body []byte) (status int, seenBody string, seenEncoding string) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.Use(DecompressRequestMiddleware())
+	engine.POST("/echo", func(c *gin.Context) {
+		data, err := io.ReadAll(c.Request.Body)
+		if err != nil {
+			c.Status(http.StatusRequestEntityTooLarge)
+			return
+		}
+		seenEncoding = c.GetHeader("Content-Encoding")
+		seenBody = string(data)
+		c.Status(http.StatusOK)
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/echo", bytes.NewReader(body))
+	if encoding != "" {
+		req.Header.Set("Content-Encoding", encoding)
+	}
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+	return rec.Code, seenBody, seenEncoding
+}
+
+func TestDecompressRequestMiddlewareDecodesSupportedEncodings(t *testing.T) {
+	payload := []byte(`{"model":"gpt-5","input":"` + strings.Repeat("hello ", 200) + `"}`)
+
+	for _, encoding := range []string{"gzip", "deflate", "br", "zstd"} {
+		t.Run(encoding, func(t *testing.T) {
+			status, seenBody, seenEncoding := servePost(t, encoding, compressRequestBody(t, encoding, payload))
+			require.Equal(t, http.StatusOK, status)
+			require.Equal(t, string(payload), seenBody)
+			require.Empty(t, seenEncoding)
+		})
+	}
+}
+
+func TestDecompressRequestMiddlewarePassesThroughPlainBody(t *testing.T) {
+	status, seenBody, _ := servePost(t, "", []byte(`{"a":1}`))
+	require.Equal(t, http.StatusOK, status)
+	require.Equal(t, `{"a":1}`, seenBody)
+}
+
+func TestDecompressRequestMiddlewareRejectsCorruptHeader(t *testing.T) {
+	for _, encoding := range []string{"gzip", "deflate"} {
+		t.Run(encoding, func(t *testing.T) {
+			status, _, _ := servePost(t, encoding, []byte("not compressed"))
+			require.Equal(t, http.StatusBadRequest, status)
+		})
+	}
+}
+
+func TestDecompressRequestMiddlewareLimitsDecompressedSize(t *testing.T) {
+	previous := constant.MaxRequestBodyMB
+	constant.MaxRequestBodyMB = 1
+	t.Cleanup(func() { constant.MaxRequestBodyMB = previous })
+
+	// 4MB of zeros compresses to a few bytes but exceeds the 1MB decompressed limit.
+	payload := make([]byte, 4<<20)
+	for _, encoding := range []string{"gzip", "deflate", "br", "zstd"} {
+		t.Run(encoding, func(t *testing.T) {
+			status, _, _ := servePost(t, encoding, compressRequestBody(t, encoding, payload))
+			require.Equal(t, http.StatusRequestEntityTooLarge, status)
+		})
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"compress/zlib"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/andybalholm/brotli"
 	"github.com/gin-gonic/gin"
+	"github.com/klauspost/compress/snappy"
 	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/require"
 )
@@ -36,6 +38,11 @@ func compressRequestBody(t *testing.T, encoding string, payload []byte) []byte {
 		_, err := w.Write(payload)
 		require.NoError(t, err)
 		require.NoError(t, w.Close())
+	case "snappy":
+		w := snappy.NewBufferedWriter(&buf)
+		_, err := w.Write(payload)
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
 	case "zstd":
 		w, err := zstd.NewWriter(&buf)
 		require.NoError(t, err)
@@ -56,8 +63,13 @@ func servePost(t *testing.T, encoding string, body []byte) (status int, seenBody
 	engine.Use(DecompressRequestMiddleware())
 	engine.POST("/echo", func(c *gin.Context) {
 		data, err := io.ReadAll(c.Request.Body)
-		if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
 			c.Status(http.StatusRequestEntityTooLarge)
+			return
+		}
+		if err != nil {
+			c.Status(http.StatusBadRequest)
 			return
 		}
 		seenEncoding = c.GetHeader("Content-Encoding")
@@ -77,7 +89,7 @@ func servePost(t *testing.T, encoding string, body []byte) (status int, seenBody
 func TestDecompressRequestMiddlewareDecodesSupportedEncodings(t *testing.T) {
 	payload := []byte(`{"model":"gpt-5","input":"` + strings.Repeat("hello ", 200) + `"}`)
 
-	for _, encoding := range []string{"gzip", "deflate", "br", "zstd"} {
+	for _, encoding := range []string{"gzip", "deflate", "br", "snappy", "zstd"} {
 		t.Run(encoding, func(t *testing.T) {
 			status, seenBody, seenEncoding := servePost(t, encoding, compressRequestBody(t, encoding, payload))
 			require.Equal(t, http.StatusOK, status)
@@ -102,6 +114,21 @@ func TestDecompressRequestMiddlewareRejectsCorruptHeader(t *testing.T) {
 	}
 }
 
+func TestDecompressRequestMiddlewareRejectsCorruptStream(t *testing.T) {
+	// A snappy block-format body (no stream header) must be rejected rather than passed through.
+	blockFormat := snappy.Encode(nil, []byte(strings.Repeat("hello ", 200)))
+	bodies := map[string][]byte{
+		"snappy": blockFormat,
+		"zstd":   []byte("not compressed"),
+	}
+	for encoding, body := range bodies {
+		t.Run(encoding, func(t *testing.T) {
+			status, _, _ := servePost(t, encoding, body)
+			require.Equal(t, http.StatusBadRequest, status)
+		})
+	}
+}
+
 func TestDecompressRequestMiddlewareLimitsDecompressedSize(t *testing.T) {
 	previous := constant.MaxRequestBodyMB
 	constant.MaxRequestBodyMB = 1
@@ -109,7 +136,7 @@ func TestDecompressRequestMiddlewareLimitsDecompressedSize(t *testing.T) {
 
 	// 4MB of zeros compresses to a few bytes but exceeds the 1MB decompressed limit.
 	payload := make([]byte, 4<<20)
-	for _, encoding := range []string{"gzip", "deflate", "br", "zstd"} {
+	for _, encoding := range []string{"gzip", "deflate", "br", "snappy", "zstd"} {
 		t.Run(encoding, func(t *testing.T) {
 			status, _, _ := servePost(t, encoding, compressRequestBody(t, encoding, payload))
 			require.Equal(t, http.StatusRequestEntityTooLarge, status)

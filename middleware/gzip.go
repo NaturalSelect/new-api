@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/andybalholm/brotli"
 	"github.com/gin-gonic/gin"
+	"github.com/klauspost/compress/snappy"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -57,6 +58,10 @@ var requestBodyDecoders = map[string]func(body io.ReadCloser) (io.ReadCloser, er
 	},
 	"br": func(body io.ReadCloser) (io.ReadCloser, error) {
 		return &readCloser{Reader: brotli.NewReader(body), closeFn: body.Close}, nil
+	},
+	// NOTE: Only the snappy framing format is accepted; the raw block format has no stream header and cannot be decoded incrementally.
+	"snappy": func(body io.ReadCloser) (io.ReadCloser, error) {
+		return &readCloser{Reader: snappy.NewReader(body), closeFn: body.Close}, nil
 	},
 	"zstd": func(body io.ReadCloser) (io.ReadCloser, error) {
 		decoder, err := zstd.NewReader(body,

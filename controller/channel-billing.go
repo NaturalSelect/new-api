@@ -280,17 +280,21 @@ func updateChannelDeepSeekBalance(channel *model.Channel) (float64, error) {
 	}
 	index := -1
 	for i, balanceInfo := range response.BalanceInfos {
-		if balanceInfo.Currency == "CNY" {
+		if balanceInfo.Currency == "CNY" || balanceInfo.Currency == "USD" {
 			index = i
 			break
 		}
 	}
 	if index == -1 {
-		return 0, errors.New("currency CNY not found")
+		return 0, errors.New("currency CNY or USD not found")
 	}
-	balance, err := strconv.ParseFloat(response.BalanceInfos[index].TotalBalance, 64)
+	balanceInfo := response.BalanceInfos[index]
+	balance, err := strconv.ParseFloat(balanceInfo.TotalBalance, 64)
 	if err != nil {
 		return 0, err
+	}
+	if balanceInfo.Currency == "CNY" {
+		balance = decimal.NewFromFloat(balance).Div(decimal.NewFromFloat(operation_setting.Price)).InexactFloat64()
 	}
 	channel.UpdateBalance(balance)
 	return balance, nil

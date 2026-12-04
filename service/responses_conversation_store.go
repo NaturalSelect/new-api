@@ -1,13 +1,17 @@
 package service
 
 import (
+	"bytes"
 	"container/list"
 	"errors"
+	"io"
 	"os"
 	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+
+	"github.com/klauspost/compress/snappy"
 )
 
 const (
@@ -18,10 +22,13 @@ const (
 )
 
 type responsesConversation struct {
-	key       string
-	data      []byte
-	path      string
-	size      int64
+	key  string
+	data []byte
+	path string
+	// size is the stored snappy byte count, which the memory budget and disk accounting follow.
+	size int64
+	// rawSize is the uncompressed byte count, which the single-conversation cap follows.
+	rawSize   int64
 	expiresAt time.Time
 	elem      *list.Element
 }
@@ -96,18 +103,22 @@ func (s *responsesConversationStore) load(key string) ([]byte, bool) {
 		s.remove(c)
 		return nil, false
 	}
-	if c.path == "" {
-		out := make([]byte, len(c.data))
-		copy(out, c.data)
-		return out, true
+	stored := c.data
+	if c.path != "" {
+		var err error
+		if stored, err = common.ReadDiskCacheFile(c.path); err != nil {
+			common.SysError("failed to read responses conversation file: " + err.Error())
+			s.remove(c)
+			return nil, false
+		}
 	}
-	data, err := common.ReadDiskCacheFile(c.path)
+	items, err := decompressConversation(stored)
 	if err != nil {
-		common.SysError("failed to read responses conversation file: " + err.Error())
+		common.SysError("failed to decompress responses conversation: " + err.Error())
 		s.remove(c)
 		return nil, false
 	}
-	return data, true
+	return items, true
 }
 
 func (s *responsesConversationStore) create(key string, joinedItems []byte) {
@@ -116,25 +127,30 @@ func (s *responsesConversationStore) create(key string, joinedItems []byte) {
 	if old, ok := s.entries[key]; ok {
 		s.remove(old)
 	}
-	size := int64(len(joinedItems))
-	if size > s.maxBytes {
+	rawSize := int64(len(joinedItems))
+	if rawSize > s.maxBytes {
 		return
 	}
-	c := &responsesConversation{key: key, size: size, expiresAt: s.now().Add(s.ttl)}
-	if common.IsDiskCacheAvailable(size) {
-		path, err := common.WriteDiskCacheFile(common.DiskCacheTypeConversation, joinedItems)
+	stored, err := compressConversationSegment(joinedItems)
+	if err != nil {
+		common.SysError("failed to compress responses conversation: " + err.Error())
+		return
+	}
+	c := &responsesConversation{key: key, size: int64(len(stored)), rawSize: rawSize, expiresAt: s.now().Add(s.ttl)}
+	if common.IsDiskCacheAvailable(c.size) {
+		path, err := common.WriteDiskCacheFile(common.DiskCacheTypeConversation, stored)
 		if err == nil {
 			c.path = path
-			common.IncrementDiskFiles(size)
+			common.IncrementDiskFiles(c.size)
 		} else {
 			common.SysError("failed to write responses conversation file: " + err.Error())
 		}
 	}
 	if c.path == "" {
 		// NOTE: exact-length copy so the accounted bytes match what is really held.
-		c.data = make([]byte, size)
-		copy(c.data, joinedItems)
-		s.memoryUsed += size
+		c.data = make([]byte, c.size)
+		copy(c.data, stored)
+		s.memoryUsed += c.size
 		c.elem = s.order.PushFront(c)
 	}
 	s.entries[key] = c
@@ -152,27 +168,31 @@ func (s *responsesConversationStore) extend(previousKey, key string, appendedIte
 		s.remove(c)
 		return false
 	}
-	separator := int64(0)
-	if c.size > 0 && len(appendedItems) > 0 {
-		separator = 1
+	segmentItems := appendedItems
+	if c.rawSize > 0 && len(appendedItems) > 0 {
+		segmentItems = append([]byte{','}, appendedItems...)
 	}
-	newSize := c.size + separator + int64(len(appendedItems))
-	if newSize > s.maxBytes {
+	newRawSize := c.rawSize + int64(len(segmentItems))
+	if newRawSize > s.maxBytes {
 		s.remove(c)
 		return false
 	}
+	segment, err := compressConversationSegment(segmentItems)
+	if err != nil {
+		common.SysError("failed to compress responses conversation: " + err.Error())
+		s.remove(c)
+		return false
+	}
+	newSize := c.size + int64(len(segment))
 	if c.path == "" {
 		data := make([]byte, 0, newSize)
 		data = append(data, c.data...)
-		if separator == 1 {
-			data = append(data, ',')
-		}
-		data = append(data, appendedItems...)
-		s.memoryUsed += newSize - c.size
+		data = append(data, segment...)
+		s.memoryUsed += int64(len(segment))
 		c.data = data
 		s.order.MoveToFront(c.elem)
 	} else {
-		if err := appendConversationFile(c.path, separator == 1, appendedItems); err != nil {
+		if err := appendConversationFile(c.path, segment); err != nil {
 			common.SysError("failed to append responses conversation file: " + err.Error())
 			if errors.Is(err, os.ErrNotExist) {
 				s.forget(c)
@@ -185,6 +205,7 @@ func (s *responsesConversationStore) extend(previousKey, key string, appendedIte
 		common.IncrementDiskFiles(newSize)
 	}
 	c.size = newSize
+	c.rawSize = newRawSize
 	delete(s.entries, previousKey)
 	if other, ok := s.entries[key]; ok {
 		s.remove(other)
@@ -213,22 +234,36 @@ func (s *responsesConversationStore) keepAlive(key string) {
 	}
 }
 
-func appendConversationFile(path string, withSeparator bool, appendedItems []byte) error {
+func appendConversationFile(path string, segment []byte) error {
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
 		return err
 	}
-	if withSeparator {
-		if _, err := file.Write([]byte{','}); err != nil {
-			file.Close()
-			return err
-		}
-	}
-	if _, err := file.Write(appendedItems); err != nil {
+	if _, err := file.Write(segment); err != nil {
 		file.Close()
 		return err
 	}
 	return file.Close()
+}
+
+// NOTE: Every append is its own snappy stream and concatenated streams decode as one, so extend never touches history.
+func compressConversationSegment(items []byte) ([]byte, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	var buf bytes.Buffer
+	writer := snappy.NewBufferedWriter(&buf)
+	if _, err := writer.Write(items); err != nil {
+		return nil, err
+	}
+	if err := writer.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func decompressConversation(stored []byte) ([]byte, error) {
+	return io.ReadAll(snappy.NewReader(bytes.NewReader(stored)))
 }
 
 func (s *responsesConversationStore) evictOverBudget(keep *responsesConversation) {

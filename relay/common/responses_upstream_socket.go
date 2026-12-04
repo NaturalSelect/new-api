@@ -94,6 +94,9 @@ type ResponsesUpstreamConn struct {
 	readErr   error
 	writeMu   sync.Mutex
 	closeOnce sync.Once
+
+	heldMu         sync.Mutex
+	heldResponseID string
 }
 
 func newResponsesUpstreamConn(owner *ResponsesUpstreamSocket, ws *websocket.Conn, channelID int, apiKey string) *ResponsesUpstreamConn {
@@ -130,10 +133,27 @@ func (c *ResponsesUpstreamConn) readLoop() {
 }
 
 func (c *ResponsesUpstreamConn) Send(frame []byte) error {
+	// NOTE: Upstream state is untrusted from the moment a new turn starts until that turn completes.
+	c.RememberResponse("")
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	_ = c.ws.SetWriteDeadline(time.Now().Add(upstreamSocketWriteTimeout))
 	return c.ws.WriteMessage(websocket.TextMessage, frame)
+}
+
+func (c *ResponsesUpstreamConn) HoldsResponse(responseID string) bool {
+	if responseID == "" || c.isClosed() {
+		return false
+	}
+	c.heldMu.Lock()
+	defer c.heldMu.Unlock()
+	return c.heldResponseID == responseID
+}
+
+func (c *ResponsesUpstreamConn) RememberResponse(responseID string) {
+	c.heldMu.Lock()
+	defer c.heldMu.Unlock()
+	c.heldResponseID = responseID
 }
 
 // ReadEvent returns the next text frame; it fails once ctx is done or the connection is gone and drained.

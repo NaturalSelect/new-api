@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -41,6 +42,10 @@ type responsesSocketSession struct {
 	upstream    *relaycommon.ResponsesUpstreamSocket
 	turnHandler http.Handler
 	writeMu     sync.Mutex
+	userID      int
+
+	latestMu         sync.Mutex
+	latestResponseID string
 }
 
 // ServeResponsesSocket runs the session until the client disconnects. Turns execute one at a time in arrival order.
@@ -55,8 +60,10 @@ func ServeResponsesSocket(c *gin.Context, clientConn *websocket.Conn, turnHandle
 		clientConn:  clientConn,
 		upstream:    relaycommon.NewResponsesUpstreamSocket(),
 		turnHandler: turnHandler,
+		userID:      c.GetInt("id"),
 	}
 	defer session.upstream.Close()
+	go session.keepConversationAlive()
 
 	maxMB := constant.MaxRequestBodyMB
 	if maxMB <= 0 {
@@ -105,8 +112,12 @@ func (s *responsesSocketSession) readFrames(queue chan<- responsesSocketRequest)
 }
 
 func (s *responsesSocketSession) runTurn(request responsesSocketRequest) {
+	replayBody, conversationTurn := service.BeginResponsesConversationTurn(s.userID, request.body)
+	if previousResponseID, newInput, ok := conversationTurn.Continuation(); ok {
+		request.turn.Continuation = &relaycommon.ResponsesSocketContinuation{PreviousResponseID: previousResponseID, NewInput: newInput}
+	}
 	ctx := relaycommon.AttachResponsesSocketTurn(s.ctx, request.turn)
-	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, s.handshake.URL.Path, bytes.NewReader(request.body))
+	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, s.handshake.URL.Path, bytes.NewReader(replayBody))
 	if err != nil {
 		s.writeError(http.StatusInternalServerError, err.Error(), request.turn.StreamID)
 		return
@@ -116,9 +127,43 @@ func (s *responsesSocketSession) runTurn(request responsesSocketRequest) {
 	httpRequest.RemoteAddr = s.handshake.RemoteAddr
 	httpRequest.TLS = s.handshake.TLS
 
-	writer := &responsesSocketTurnWriter{session: s, turn: request.turn, header: http.Header{}}
+	writer := &responsesSocketTurnWriter{session: s, turn: request.turn, conversationTurn: conversationTurn, header: http.Header{}}
 	s.turnHandler.ServeHTTP(writer, httpRequest)
 	writer.finish()
+	if responseID, ok := conversationTurn.Commit(); ok {
+		s.setLatestResponseID(responseID)
+	}
+}
+
+func (s *responsesSocketSession) setLatestResponseID(responseID string) {
+	s.latestMu.Lock()
+	defer s.latestMu.Unlock()
+	s.latestResponseID = responseID
+}
+
+// NOTE: Runs beside the turn loop because a turn can outlast the cache TTL and the client may still retry from the previous response.
+func (s *responsesSocketSession) keepConversationAlive() {
+	ticker := time.NewTicker(service.ResponsesConversationKeepAliveInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			s.keepLatestResponseAlive()
+		case <-s.ctx.Done():
+			// NOTE: The reconnect window starts at disconnect, not at the last tick.
+			s.keepLatestResponseAlive()
+			return
+		}
+	}
+}
+
+func (s *responsesSocketSession) keepLatestResponseAlive() {
+	s.latestMu.Lock()
+	responseID := s.latestResponseID
+	s.latestMu.Unlock()
+	if responseID != "" {
+		service.KeepResponsesConversationAlive(s.userID, responseID)
+	}
 }
 
 // newTurnHeader reuses the handshake headers (credentials, client address) minus the ones that describe the WebSocket upgrade.
@@ -164,8 +209,9 @@ func newResponsesSocketErrorObject(status int, message string) []byte {
 // frames. SSE data lines become events, an error response becomes an error event, and finish guarantees that
 // the turn ends with exactly one terminal event.
 type responsesSocketTurnWriter struct {
-	session *responsesSocketSession
-	turn    *relaycommon.ResponsesSocketTurn
+	session          *responsesSocketSession
+	turn             *relaycommon.ResponsesSocketTurn
+	conversationTurn *service.ResponsesConversationTurn
 
 	header      http.Header
 	status      int
@@ -236,7 +282,10 @@ func (w *responsesSocketTurnWriter) handleLine(line []byte) {
 }
 
 func (w *responsesSocketTurnWriter) send(event []byte) {
-	_ = w.session.writeFrame(event)
+	// NOTE: Only events the client really received count, so a failed write never re-keys the cached conversation.
+	if err := w.session.writeFrame(event); err == nil {
+		w.conversationTurn.Observe(event)
+	}
 	if relaycommon.IsResponsesSocketTerminalEvent(event) {
 		w.terminated = true
 	}

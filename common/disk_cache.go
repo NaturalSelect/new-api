@@ -13,8 +13,9 @@ import (
 type DiskCacheType string
 
 const (
-	DiskCacheTypeBody DiskCacheType = "body" // 请求体缓存
-	DiskCacheTypeFile DiskCacheType = "file" // 文件数据缓存
+	DiskCacheTypeBody         DiskCacheType = "body" // 请求体缓存
+	DiskCacheTypeFile         DiskCacheType = "file" // 文件数据缓存
+	DiskCacheTypeConversation DiskCacheType = "conversation"
 )
 
 // 统一的缓存目录名

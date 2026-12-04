@@ -77,6 +77,86 @@ func TestResponsesSocketBuildCreateFrameOmitsAbsentEnvelopeFields(t *testing.T) 
 	require.False(t, gjson.GetBytes(frame, "stream_options").Exists())
 }
 
+func newHoldingConn(t *testing.T, heldResponseID string) *ResponsesUpstreamConn {
+	t.Helper()
+	url, _ := newEchoSocketServer(t)
+	socket := NewResponsesUpstreamSocket()
+	t.Cleanup(socket.Close)
+	conn, _, err := socket.Acquire(1, "key-a", dialEchoSocket(url))
+	require.NoError(t, err)
+	conn.RememberResponse(heldResponseID)
+	return conn
+}
+
+func TestResponsesSocketBuildFrameForWithoutContinuationIsFullFrame(t *testing.T) {
+	body := []byte(`{"model":"gpt-5","input":[{"role":"user","content":"hi"}],"stream":true}`)
+	turn := &ResponsesSocketTurn{StreamID: "lane-1"}
+	want, err := turn.BuildCreateFrame(body)
+	require.NoError(t, err)
+
+	frame, incremental, err := turn.BuildFrameFor(newHoldingConn(t, "resp_1"), body)
+	require.NoError(t, err)
+	require.False(t, incremental)
+	require.Equal(t, string(want), string(frame))
+}
+
+func TestResponsesSocketBuildFrameForIncrementalWhenConnectionHoldsPreviousResponse(t *testing.T) {
+	body := []byte(`{"model":"gpt-5","input":[{"role":"user","content":"one"},{"role":"assistant","content":"two"},{"role":"user","content":"three"}],"stream":true}`)
+	turn := &ResponsesSocketTurn{
+		StreamID: "lane-1",
+		Continuation: &ResponsesSocketContinuation{
+			PreviousResponseID: "resp_1",
+			NewInput:           []byte(`[{"role":"user","content":"three"}]`),
+		},
+	}
+
+	frame, incremental, err := turn.BuildFrameFor(newHoldingConn(t, "resp_1"), body)
+	require.NoError(t, err)
+	require.True(t, incremental)
+	require.Equal(t, "response.create", gjson.GetBytes(frame, "type").String())
+	require.Equal(t, "lane-1", gjson.GetBytes(frame, "stream_id").String())
+	require.Equal(t, "gpt-5", gjson.GetBytes(frame, "model").String())
+	require.False(t, gjson.GetBytes(frame, "stream").Exists())
+	require.Equal(t, "resp_1", gjson.GetBytes(frame, "previous_response_id").String())
+	require.Equal(t, `[{"role":"user","content":"three"}]`, gjson.GetBytes(frame, "input").Raw)
+}
+
+func TestResponsesSocketBuildFrameForFullFrameWhenConnectionHoldsOtherResponse(t *testing.T) {
+	body := []byte(`{"model":"gpt-5","input":[{"role":"user","content":"one"},{"role":"user","content":"two"}],"stream":true}`)
+	turn := &ResponsesSocketTurn{
+		Continuation: &ResponsesSocketContinuation{
+			PreviousResponseID: "resp_1",
+			NewInput:           []byte(`[{"role":"user","content":"two"}]`),
+		},
+	}
+	want, err := turn.BuildCreateFrame(body)
+	require.NoError(t, err)
+
+	for _, held := range []string{"resp_other", ""} {
+		frame, incremental, err := turn.BuildFrameFor(newHoldingConn(t, held), body)
+		require.NoError(t, err)
+		require.False(t, incremental, "held=%q", held)
+		require.Equal(t, string(want), string(frame))
+		require.False(t, gjson.GetBytes(frame, "previous_response_id").Exists())
+		require.Len(t, gjson.GetBytes(frame, "input").Array(), 2)
+	}
+}
+
+func TestParseResponsesSocketCompletedEvent(t *testing.T) {
+	responseID, ok := ParseResponsesSocketCompletedEvent([]byte(`{"type":"response.completed","response":{"id":"resp_1","usage":{"input_tokens":1}}}`))
+	require.True(t, ok)
+	require.Equal(t, "resp_1", responseID)
+
+	_, ok = ParseResponsesSocketCompletedEvent([]byte(`{"type":"response.created","response":{"id":"resp_1"}}`))
+	require.False(t, ok)
+
+	_, ok = ParseResponsesSocketCompletedEvent([]byte(`{"type":"response.completed","response":{"usage":{}}}`))
+	require.False(t, ok)
+
+	_, ok = ParseResponsesSocketCompletedEvent([]byte(`{"type":"response.completed"}`))
+	require.False(t, ok)
+}
+
 func TestResponsesSocketTagEvent(t *testing.T) {
 	turn := &ResponsesSocketTurn{StreamID: "lane-1"}
 

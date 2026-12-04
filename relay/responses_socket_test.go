@@ -25,6 +25,8 @@ type capturedTurnRequest struct {
 	body     []byte
 	hasTurn  bool
 	streamID string
+
+	continuation *relaycommon.ResponsesSocketContinuation
 }
 
 type fakeTurnHandler struct {
@@ -38,6 +40,7 @@ func (h *fakeTurnHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	captured := capturedTurnRequest{method: r.Method, path: r.URL.Path, header: r.Header.Clone(), body: body, hasTurn: turn != nil}
 	if turn != nil {
 		captured.streamID = turn.StreamID
+		captured.continuation = turn.Continuation
 	}
 	h.mu.Lock()
 	h.requests = append(h.requests, captured)
@@ -53,6 +56,12 @@ func (h *fakeTurnHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n")
 		_, _ = io.WriteString(w, "data: {\"type\":\"response.completed\"}\n\n")
 		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	case "conversation":
+		replyID := gjson.GetBytes(body, "reply_id").String()
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `data: {"type":"response.output_item.done","item":{"id":"msg_`+replyID+`","type":"message","role":"assistant","content":"answer-`+replyID+`"}}`+"\n\n")
+		_, _ = io.WriteString(w, `data: {"type":"response.completed","response":{"id":"`+replyID+`"}}`+"\n\n")
 	case "json-error":
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
@@ -233,4 +242,95 @@ func TestResponsesSocketSessionReplaysTurnsThroughTheGinEngine(t *testing.T) {
 	require.Equal(t, "response.created", gjson.Get(events[0], "type").String())
 	require.Equal(t, "lane-2", gjson.Get(events[1], "stream_id").String())
 	require.Equal(t, "response.completed", gjson.Get(events[1], "type").String())
+}
+
+func sendConversationTurn(t *testing.T, conn *websocket.Conn, frame string) {
+	t.Helper()
+	require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(frame)))
+	events := readTurnEvents(t, conn)
+	require.Equal(t, "response.completed", gjson.Get(events[len(events)-1], "type").String())
+}
+
+func TestResponsesSocketSessionExpandsIncrementalInput(t *testing.T) {
+	handler := &fakeTurnHandler{}
+	conn := dialResponsesSocketSession(t, handler)
+
+	sendConversationTurn(t, conn, `{"type":"response.create","model":"conversation","reply_id":"resp_sess_a1","input":"first"}`)
+	sendConversationTurn(t, conn, `{"type":"response.create","model":"conversation","reply_id":"resp_sess_a2","previous_response_id":"resp_sess_a1","input":[{"type":"message","role":"user","content":"second"}]}`)
+
+	requests := handler.captured()
+	require.Len(t, requests, 2)
+	require.Nil(t, requests[0].continuation)
+
+	second := requests[1]
+	require.False(t, gjson.GetBytes(second.body, "previous_response_id").Exists())
+	require.JSONEq(t, `[
+		{"type":"message","role":"user","content":"first"},
+		{"type":"message","role":"assistant","content":"answer-resp_sess_a1"},
+		{"type":"message","role":"user","content":"second"}
+	]`, gjson.GetBytes(second.body, "input").Raw)
+	require.NotNil(t, second.continuation)
+	require.Equal(t, "resp_sess_a1", second.continuation.PreviousResponseID)
+	require.JSONEq(t, `[{"type":"message","role":"user","content":"second"}]`, string(second.continuation.NewInput))
+}
+
+func TestResponsesSocketSessionPassesUnknownPreviousResponseThrough(t *testing.T) {
+	handler := &fakeTurnHandler{}
+	conn := dialResponsesSocketSession(t, handler)
+
+	sendConversationTurn(t, conn, `{"type":"response.create","model":"conversation","reply_id":"resp_sess_b1","previous_response_id":"resp_sess_unknown","input":"x"}`)
+
+	requests := handler.captured()
+	require.Len(t, requests, 1)
+	require.Equal(t, "resp_sess_unknown", gjson.GetBytes(requests[0].body, "previous_response_id").String())
+	require.Equal(t, "x", gjson.GetBytes(requests[0].body, "input").String())
+	require.Nil(t, requests[0].continuation)
+}
+
+func TestResponsesSocketSessionFailedTurnKeepsPreviousResponseContinuable(t *testing.T) {
+	handler := &fakeTurnHandler{}
+	conn := dialResponsesSocketSession(t, handler)
+
+	sendConversationTurn(t, conn, `{"type":"response.create","model":"conversation","reply_id":"resp_sess_c1","input":"first"}`)
+	require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"json-error","previous_response_id":"resp_sess_c1","input":"broken"}`)))
+	require.Equal(t, "error", gjson.Get(readTurnEvents(t, conn)[0], "type").String())
+	sendConversationTurn(t, conn, `{"type":"response.create","model":"conversation","reply_id":"resp_sess_c2","previous_response_id":"resp_sess_c1","input":"retry"}`)
+
+	requests := handler.captured()
+	require.Len(t, requests, 3)
+	require.JSONEq(t, `[
+		{"type":"message","role":"user","content":"first"},
+		{"type":"message","role":"assistant","content":"answer-resp_sess_c1"},
+		{"type":"message","role":"user","content":"retry"}
+	]`, gjson.GetBytes(requests[2].body, "input").Raw)
+}
+
+func TestResponsesSocketSessionContinuesAfterReconnect(t *testing.T) {
+	handler := &fakeTurnHandler{}
+	first := dialResponsesSocketSession(t, handler)
+	sendConversationTurn(t, first, `{"type":"response.create","model":"conversation","reply_id":"resp_sess_d1","input":"first"}`)
+	require.NoError(t, first.Close())
+
+	second := dialResponsesSocketSession(t, handler)
+	sendConversationTurn(t, second, `{"type":"response.create","model":"conversation","reply_id":"resp_sess_d2","previous_response_id":"resp_sess_d1","input":"again"}`)
+
+	requests := handler.captured()
+	require.Len(t, requests, 2)
+	require.NotNil(t, requests[1].continuation)
+	require.Equal(t, "resp_sess_d1", requests[1].continuation.PreviousResponseID)
+	require.Len(t, gjson.GetBytes(requests[1].body, "input").Array(), 3)
+}
+
+func TestResponsesSocketSessionRejectsContinuingFromSupersededResponse(t *testing.T) {
+	handler := &fakeTurnHandler{}
+	conn := dialResponsesSocketSession(t, handler)
+
+	sendConversationTurn(t, conn, `{"type":"response.create","model":"conversation","reply_id":"resp_sess_e1","input":"first"}`)
+	sendConversationTurn(t, conn, `{"type":"response.create","model":"conversation","reply_id":"resp_sess_e2","previous_response_id":"resp_sess_e1","input":"second"}`)
+	sendConversationTurn(t, conn, `{"type":"response.create","model":"conversation","reply_id":"resp_sess_e3","previous_response_id":"resp_sess_e1","input":"fork"}`)
+
+	requests := handler.captured()
+	require.Len(t, requests, 3)
+	require.Equal(t, "resp_sess_e1", gjson.GetBytes(requests[2].body, "previous_response_id").String())
+	require.Nil(t, requests[2].continuation)
 }

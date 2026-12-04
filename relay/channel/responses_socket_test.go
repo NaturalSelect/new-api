@@ -36,7 +36,7 @@ func (a *fakeResponsesSocketAdaptor) SetupRequestHeader(_ *gin.Context, req *htt
 	return nil
 }
 
-// fakeResponsesSocketUpstream answers every received frame with the scripted events.
+// fakeResponsesSocketUpstream answers every received frame with the scripted events, or with replyFor's events when set.
 type fakeResponsesSocketUpstream struct {
 	server   *httptest.Server
 	mu       sync.Mutex
@@ -44,6 +44,7 @@ type fakeResponsesSocketUpstream struct {
 	received [][]byte
 	headers  []http.Header
 	reply    [][]byte
+	replyFor func(frame []byte) []string
 }
 
 func newFakeResponsesSocketUpstream(t *testing.T, reply ...string) *fakeResponsesSocketUpstream {
@@ -71,7 +72,14 @@ func newFakeResponsesSocketUpstream(t *testing.T, reply ...string) *fakeResponse
 			upstream.mu.Lock()
 			upstream.received = append(upstream.received, frame)
 			reply := upstream.reply
+			replyFor := upstream.replyFor
 			upstream.mu.Unlock()
+			if replyFor != nil {
+				reply = nil
+				for _, event := range replyFor(frame) {
+					reply = append(reply, []byte(event))
+				}
+			}
 			for _, event := range reply {
 				if err := conn.WriteMessage(websocket.TextMessage, event); err != nil {
 					return
@@ -81,6 +89,12 @@ func newFakeResponsesSocketUpstream(t *testing.T, reply ...string) *fakeResponse
 	}))
 	t.Cleanup(upstream.server.Close)
 	return upstream
+}
+
+func (u *fakeResponsesSocketUpstream) setReplyFor(replyFor func(frame []byte) []string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.replyFor = replyFor
 }
 
 func (u *fakeResponsesSocketUpstream) url() string {
@@ -212,6 +226,100 @@ func TestDoResponsesSocketRequestDiscardsConnectionOnEarlyClose(t *testing.T) {
 
 	_, pinned := turn.Upstream.GetPinnedChannelID()
 	require.False(t, pinned, "a turn abandoned before its terminal event leaves frames behind, so the connection is dropped")
+}
+
+func runResponsesSocketTurn(t *testing.T, adaptor *fakeResponsesSocketAdaptor, turn *relaycommon.ResponsesSocketTurn, channelID int, body string) []string {
+	t.Helper()
+	c, info := newResponsesSocketTestContext(t)
+	info.ChannelId = channelID
+	resp, served, err := DoResponsesSocketRequest(adaptor, c, info, turn, strings.NewReader(body))
+	require.NoError(t, err)
+	require.True(t, served)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	lines := readSSEDataLines(t, resp.Body)
+	require.NoError(t, resp.Body.Close())
+	return lines
+}
+
+const (
+	firstTurnBody  = `{"model":"gpt-5","input":[{"role":"user","content":"one"}],"stream":true}`
+	secondTurnBody = `{"model":"gpt-5","input":[{"role":"user","content":"one"},{"role":"assistant","content":"two"},{"role":"user","content":"three"}],"stream":true}`
+	secondTurnNew  = `[{"role":"user","content":"three"}]`
+)
+
+func TestDoResponsesSocketRequestSendsIncrementalFrameWhenConnectionHoldsPreviousResponse(t *testing.T) {
+	upstream := newFakeResponsesSocketUpstream(t,
+		`{"type":"response.created"}`,
+		`{"type":"response.completed","response":{"id":"resp_1"}}`,
+	)
+	adaptor := &fakeResponsesSocketAdaptor{url: upstream.url()}
+	turn := &relaycommon.ResponsesSocketTurn{Upstream: relaycommon.NewResponsesUpstreamSocket()}
+	defer turn.Upstream.Close()
+
+	runResponsesSocketTurn(t, adaptor, turn, 7, firstTurnBody)
+	turn.Continuation = &relaycommon.ResponsesSocketContinuation{PreviousResponseID: "resp_1", NewInput: []byte(secondTurnNew)}
+	runResponsesSocketTurn(t, adaptor, turn, 7, secondTurnBody)
+
+	accepted, received, _ := upstream.snapshot()
+	require.Equal(t, 1, accepted)
+	require.Len(t, received, 2)
+	require.False(t, gjson.GetBytes(received[0], "previous_response_id").Exists())
+	require.Equal(t, "resp_1", gjson.GetBytes(received[1], "previous_response_id").String())
+	require.Equal(t, secondTurnNew, gjson.GetBytes(received[1], "input").Raw)
+	require.Equal(t, "gpt-5", gjson.GetBytes(received[1], "model").String())
+}
+
+func TestDoResponsesSocketRequestSendsFullFrameOnOtherChannel(t *testing.T) {
+	upstream := newFakeResponsesSocketUpstream(t,
+		`{"type":"response.created"}`,
+		`{"type":"response.completed","response":{"id":"resp_1"}}`,
+	)
+	adaptor := &fakeResponsesSocketAdaptor{url: upstream.url()}
+	turn := &relaycommon.ResponsesSocketTurn{Upstream: relaycommon.NewResponsesUpstreamSocket()}
+	defer turn.Upstream.Close()
+
+	runResponsesSocketTurn(t, adaptor, turn, 7, firstTurnBody)
+	turn.Continuation = &relaycommon.ResponsesSocketContinuation{PreviousResponseID: "resp_1", NewInput: []byte(secondTurnNew)}
+	runResponsesSocketTurn(t, adaptor, turn, 8, secondTurnBody)
+
+	accepted, received, _ := upstream.snapshot()
+	require.Equal(t, 2, accepted)
+	require.Len(t, received, 2)
+	require.False(t, gjson.GetBytes(received[1], "previous_response_id").Exists())
+	require.Len(t, gjson.GetBytes(received[1], "input").Array(), 3)
+}
+
+func TestDoResponsesSocketRequestResendsFullFrameWhenIncrementalFrameIsRejected(t *testing.T) {
+	upstream := newFakeResponsesSocketUpstream(t)
+	upstream.setReplyFor(func(frame []byte) []string {
+		if gjson.GetBytes(frame, "previous_response_id").Exists() {
+			return []string{`{"type":"error","status":400,"error":{"code":"previous_response_not_found","message":"unknown response"}}`}
+		}
+		return []string{
+			`{"type":"response.created"}`,
+			`{"type":"response.completed","response":{"id":"resp_2"}}`,
+		}
+	})
+	adaptor := &fakeResponsesSocketAdaptor{url: upstream.url()}
+	turn := &relaycommon.ResponsesSocketTurn{Upstream: relaycommon.NewResponsesUpstreamSocket()}
+	defer turn.Upstream.Close()
+
+	runResponsesSocketTurn(t, adaptor, turn, 7, firstTurnBody)
+	turn.Continuation = &relaycommon.ResponsesSocketContinuation{PreviousResponseID: "resp_2", NewInput: []byte(secondTurnNew)}
+	lines := runResponsesSocketTurn(t, adaptor, turn, 7, secondTurnBody)
+
+	require.Len(t, lines, 2)
+	require.Equal(t, "response.created", gjson.Get(lines[0], "type").String())
+	require.Equal(t, "response.completed", gjson.Get(lines[1], "type").String())
+
+	accepted, received, _ := upstream.snapshot()
+	require.Equal(t, 1, accepted)
+	require.Len(t, received, 3)
+	require.False(t, gjson.GetBytes(received[0], "previous_response_id").Exists())
+	require.Equal(t, "resp_2", gjson.GetBytes(received[1], "previous_response_id").String())
+	require.Equal(t, secondTurnNew, gjson.GetBytes(received[1], "input").Raw)
+	require.False(t, gjson.GetBytes(received[2], "previous_response_id").Exists())
+	require.Len(t, gjson.GetBytes(received[2], "input").Array(), 3)
 }
 
 func TestToWebSocketURL(t *testing.T) {

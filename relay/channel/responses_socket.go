@@ -40,7 +40,7 @@ func DoResponsesSocketRequest(a Adaptor, c *gin.Context, info *common.RelayInfo,
 	if err != nil {
 		return nil, true, fmt.Errorf("read request body failed: %w", err)
 	}
-	frame, err := turn.BuildCreateFrame(body)
+	frame, incremental, err := turn.BuildFrameFor(conn, body)
 	if err != nil {
 		return nil, true, fmt.Errorf("build response.create frame failed: %w", err)
 	}
@@ -54,6 +54,10 @@ func DoResponsesSocketRequest(a Adaptor, c *gin.Context, info *common.RelayInfo,
 		if conn, _, err = turn.Upstream.Acquire(info.ChannelId, info.ApiKey, dial); err != nil {
 			return nil, true, fmt.Errorf("redial upstream websocket failed: %w", err)
 		}
+		if frame, incremental, err = turn.BuildFrameFor(conn, body); err != nil {
+			conn.Discard()
+			return nil, true, fmt.Errorf("build response.create frame failed: %w", err)
+		}
 		if err = conn.Send(frame); err != nil {
 			conn.Discard()
 			return nil, true, fmt.Errorf("send response.create frame failed: %w", err)
@@ -64,6 +68,20 @@ func DoResponsesSocketRequest(a Adaptor, c *gin.Context, info *common.RelayInfo,
 	if err != nil {
 		conn.Discard()
 		return nil, true, fmt.Errorf("read upstream websocket event failed: %w", err)
+	}
+	if _, _, isError := common.ParseResponsesSocketErrorEvent(first); isError && incremental {
+		// NOTE: Upstream may no longer know the previous response, so retry once with the full history.
+		if frame, err = turn.BuildCreateFrame(body); err != nil {
+			return nil, true, fmt.Errorf("build response.create frame failed: %w", err)
+		}
+		if err = conn.Send(frame); err != nil {
+			conn.Discard()
+			return nil, true, fmt.Errorf("send response.create frame failed: %w", err)
+		}
+		if first, err = readFirstResponsesSocketEvent(ctx, conn); err != nil {
+			conn.Discard()
+			return nil, true, fmt.Errorf("read upstream websocket event failed: %w", err)
+		}
 	}
 	if status, errorObject, ok := common.ParseResponsesSocketErrorEvent(first); ok {
 		return newResponsesSocketErrorResponse(status, errorObject), true, nil
@@ -160,6 +178,11 @@ func (s *responsesSocketEventStream) Read(p []byte) (int, error) {
 		}
 		s.pending = formatSSEData(event)
 		s.finished = common.IsResponsesSocketTerminalEvent(event)
+		if s.finished {
+			if responseID, ok := common.ParseResponsesSocketCompletedEvent(event); ok {
+				s.conn.RememberResponse(responseID)
+			}
+		}
 	}
 	n := copy(p, s.pending)
 	s.pending = s.pending[n:]

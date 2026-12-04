@@ -162,6 +162,40 @@ func TestResponsesUpstreamSocketReuseDropsStaleEvents(t *testing.T) {
 	require.Equal(t, "echo:fresh", readEvent(t, reacquired))
 }
 
+func TestResponsesUpstreamConnHoldsRememberedResponseUntilNextSend(t *testing.T) {
+	url, _ := newEchoSocketServer(t)
+	socket := NewResponsesUpstreamSocket()
+	defer socket.Close()
+
+	conn, _, err := socket.Acquire(1, "key-a", dialEchoSocket(url))
+	require.NoError(t, err)
+	require.False(t, conn.HoldsResponse("resp_1"))
+
+	conn.RememberResponse("resp_1")
+	require.True(t, conn.HoldsResponse("resp_1"))
+	require.False(t, conn.HoldsResponse("resp_2"))
+
+	require.NoError(t, conn.Send([]byte("next-turn")))
+	require.False(t, conn.HoldsResponse("resp_1"))
+}
+
+func TestResponsesUpstreamConnHoldsNothingForEmptyIDOrClosedConnection(t *testing.T) {
+	url, _ := newEchoSocketServer(t)
+	socket := NewResponsesUpstreamSocket()
+	defer socket.Close()
+
+	conn, _, err := socket.Acquire(1, "key-a", dialEchoSocket(url))
+	require.NoError(t, err)
+
+	conn.RememberResponse("")
+	require.False(t, conn.HoldsResponse(""))
+
+	conn.RememberResponse("resp_1")
+	require.True(t, conn.HoldsResponse("resp_1"))
+	conn.Discard()
+	require.False(t, conn.HoldsResponse("resp_1"))
+}
+
 func TestResponsesUpstreamConnReadEventReportsContextAndDisconnect(t *testing.T) {
 	url, _ := newEchoSocketServer(t)
 	socket := NewResponsesUpstreamSocket()

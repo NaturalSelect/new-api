@@ -2,6 +2,7 @@ package common
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -10,17 +11,24 @@ import (
 )
 
 const (
-	responsesSocketCreateType = "response.create"
-	responsesSocketErrorType  = "error"
+	responsesSocketCreateType    = "response.create"
+	responsesSocketCompletedType = "response.completed"
+	responsesSocketErrorType     = "error"
 )
+
+type ResponsesSocketContinuation struct {
+	PreviousResponseID string
+	NewInput           json.RawMessage
+}
 
 // ResponsesSocketTurn is one response.create frame of a client Responses WebSocket session.
 type ResponsesSocketTurn struct {
 	// StreamID is empty for the default lane.
 	StreamID string
 	// Generate stays nil when the client omitted it, so an explicit false survives.
-	Generate *bool
-	Upstream *ResponsesUpstreamSocket
+	Generate     *bool
+	Upstream     *ResponsesUpstreamSocket
+	Continuation *ResponsesSocketContinuation
 }
 
 type responsesSocketTurnKey struct{}
@@ -96,6 +104,23 @@ func (t *ResponsesSocketTurn) BuildCreateFrame(httpBody []byte) ([]byte, error) 
 	return frame, nil
 }
 
+func (t *ResponsesSocketTurn) BuildFrameFor(conn *ResponsesUpstreamConn, httpBody []byte) (frame []byte, incremental bool, err error) {
+	frame, err = t.BuildCreateFrame(httpBody)
+	if err != nil {
+		return nil, false, err
+	}
+	if t.Continuation == nil || len(t.Continuation.NewInput) == 0 || !conn.HoldsResponse(t.Continuation.PreviousResponseID) {
+		return frame, false, nil
+	}
+	if frame, err = sjson.SetRawBytes(frame, "input", t.Continuation.NewInput); err != nil {
+		return nil, false, err
+	}
+	if frame, err = sjson.SetBytes(frame, "previous_response_id", t.Continuation.PreviousResponseID); err != nil {
+		return nil, false, err
+	}
+	return frame, true, nil
+}
+
 // IsWarmup reports whether the client asked to prepare the request without generating a response.
 func (t *ResponsesSocketTurn) IsWarmup() bool {
 	return t.Generate != nil && !*t.Generate
@@ -143,8 +168,16 @@ func ParseResponsesSocketErrorEvent(frame []byte) (status int, errorObject []byt
 // IsResponsesSocketTerminalEvent reports whether event ends a turn.
 func IsResponsesSocketTerminalEvent(event []byte) bool {
 	switch gjson.GetBytes(event, "type").String() {
-	case "response.completed", "response.failed", "response.incomplete", responsesSocketErrorType:
+	case responsesSocketCompletedType, "response.failed", "response.incomplete", responsesSocketErrorType:
 		return true
 	}
 	return false
+}
+
+func ParseResponsesSocketCompletedEvent(event []byte) (responseID string, ok bool) {
+	if gjson.GetBytes(event, "type").String() != responsesSocketCompletedType {
+		return "", false
+	}
+	responseID = gjson.GetBytes(event, "response.id").String()
+	return responseID, responseID != ""
 }

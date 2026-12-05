@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -252,7 +253,9 @@ func (t *MessageThreadTurn) buildRecord(assistant []byte) []byte {
 		record = append(append(record, `"tools":`...), t.tools...)
 		record = append(record, ',')
 	}
-	record = append(append(record, `"messages":`...), bracketConversationItems(joinConversationItems(t.newMessages, assistant))...)
+	// NOTE: A request that sends the conversation in full may carry only 4 cache breakpoints, so stored messages keep none.
+	messages := joinConversationItems(withoutCacheBreakpoints(t.newMessages), assistant)
+	record = append(append(record, `"messages":`...), bracketConversationItems(messages)...)
 	return append(record, '}')
 }
 
@@ -294,6 +297,35 @@ func expandMessageThreadBody(body, history, newMessages []byte) ([]byte, error) 
 		}
 	}
 	return expanded, nil
+}
+
+func withoutCacheBreakpoints(messages []byte) []byte {
+	if !bytes.Contains(messages, []byte(`"cache_control"`)) {
+		return messages
+	}
+	var stripped []byte
+	for _, message := range gjson.ParseBytes(bracketConversationItems(messages)).Array() {
+		raw := deleteCacheControl([]byte(message.Raw), message.Get("content"), "content")
+		stripped = appendCommaSeparated(stripped, string(raw))
+	}
+	return stripped
+}
+
+// deleteCacheControl removes cache_control from the blocks of the content array at path and from the blocks nested in them.
+func deleteCacheControl(raw []byte, content gjson.Result, path string) []byte {
+	if !content.IsArray() {
+		return raw
+	}
+	for i, block := range content.Array() {
+		blockPath := path + "." + strconv.Itoa(i)
+		if block.Get("cache_control").Exists() {
+			if deleted, err := sjson.DeleteBytes(raw, blockPath+".cache_control"); err == nil {
+				raw = deleted
+			}
+		}
+		raw = deleteCacheControl(raw, block.Get("content"), blockPath+".content")
+	}
+	return raw
 }
 
 func setMessageThreadField(body []byte, field messageThreadField) ([]byte, error) {

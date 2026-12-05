@@ -263,6 +263,57 @@ func TestMessageThreadShapeUpstreamBody(t *testing.T) {
 	})
 }
 
+func TestMessageThreadHistoryKeepsNoCacheBreakpoints(t *testing.T) {
+	const breakpoint = `{"type":"ephemeral"}`
+	store := newThreadTestStore()
+	first, _ := beginThreadTurn(t, store, `{"model":"claude","cache_control":`+breakpoint+`,
+		"system":[{"type":"text","text":"be brief","cache_control":`+breakpoint+`}],
+		"messages":[{"role":"user","content":[{"type":"text","text":"hello","cache_control":`+breakpoint+`}]}],
+		"thread":{"type":"create"}}`)
+	completeThreadTurn(first, "msg_1", "hi")
+	second, _ := beginThreadTurn(t, store, `{"model":"claude","cache_control":`+breakpoint+`,
+		"messages":[
+			{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"n","input":{"cache_control":"kept"}}]},
+			{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","cache_control":`+breakpoint+`,
+				"content":[{"type":"text","text":"r","cache_control":`+breakpoint+`}]}]}],
+		"thread":{"type":"continue","previous_message_id":"msg_1"}}`)
+	completeThreadTurn(second, "msg_2", "ok")
+	third, fullBody := beginThreadTurn(t, store, `{"model":"claude","cache_control":`+breakpoint+`,
+		"messages":[{"role":"user","content":[{"type":"text","text":"again","cache_control":`+breakpoint+`}]}],
+		"thread":{"type":"continue","previous_message_id":"msg_2"}}`)
+
+	t.Run("a full conversation carries only the breakpoints of the new messages, system, tools and the top level", func(t *testing.T) {
+		messages := gjson.GetBytes(fullBody, "messages").Array()
+		require.Len(t, messages, 6)
+		for _, history := range messages[:5] {
+			require.NotContains(t, history.Raw, `"cache_control":{`)
+		}
+		require.Equal(t, "kept", messages[2].Get("content.0.input.cache_control").String(), "tool input is not a breakpoint")
+		require.Equal(t, "t1", messages[3].Get("content.0.tool_use_id").String())
+		require.Equal(t, "r", messages[3].Get("content.0.content.0.text").String())
+		require.True(t, messages[5].Get("content.0.cache_control").Exists(), "the new message keeps its breakpoint")
+		require.True(t, gjson.GetBytes(fullBody, "system.0.cache_control").Exists())
+		require.True(t, gjson.GetBytes(fullBody, "cache_control").Exists())
+	})
+
+	t.Run("a continue sends the breakpoints of the new messages and the top level, not those of system and tools", func(t *testing.T) {
+		require.Nil(t, third.BeginAttempt(newThreadTestInfo(12, "sk-a", true)))
+		third.holder = third.attemptUpstream
+		body, incremental, err := third.ShapeUpstreamBody(fullBody)
+		require.NoError(t, err)
+		require.True(t, incremental)
+		require.Len(t, gjson.GetBytes(body, "messages").Array(), 1)
+		require.True(t, gjson.GetBytes(body, "messages.0.content.0.cache_control").Exists())
+		require.True(t, gjson.GetBytes(body, "cache_control").Exists())
+		require.False(t, gjson.GetBytes(body, "system").Exists())
+	})
+}
+
+func TestWithoutCacheBreakpointsLeavesOtherMessagesAsTheyAre(t *testing.T) {
+	messages := []byte(`{"role":"user","content":"hello"},{"role":"user","content":[{"type":"text","text":"mentions cache_control"}]}`)
+	require.Equal(t, messages, withoutCacheBreakpoints(messages))
+}
+
 func TestMessageThreadUnknownConversationContinuesUpstream(t *testing.T) {
 	store := newThreadTestStore()
 	unknown, rewritten, apiErr := beginMessageThreadTurn(store, threadTestUser, []byte(threadSecondBody))

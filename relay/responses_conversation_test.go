@@ -74,12 +74,17 @@ func completeResponseOnChannel(t *testing.T, userID int, channelID int, key stri
 // runResponsesHelper sends a Responses request through ResponsesHelper to the OpenAI channel 12 served by upstreamURL.
 func runResponsesHelper(t *testing.T, userID int, upstreamURL string, channelSwitchOn bool, body string) *types.NewAPIError {
 	t.Helper()
+	return runResponsesHelperOnChannelType(t, userID, constant.ChannelTypeOpenAI, upstreamURL, channelSwitchOn, body)
+}
+
+func runResponsesHelperOnChannelType(t *testing.T, userID int, channelType int, upstreamURL string, channelSwitchOn bool, body string) *types.NewAPIError {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	service.InitHttpClient()
 	c := newResponsesRequest(userID, body)
 	_, apiErr := service.BeginResponsesHTTPConversationTurn(c)
 	require.Nil(t, apiErr)
-	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
+	common.SetContextKey(c, constant.ContextKeyChannelType, channelType)
 	common.SetContextKey(c, constant.ContextKeyChannelId, 12)
 	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstreamURL)
 	common.SetContextKey(c, constant.ContextKeyChannelKey, "sk-a")
@@ -157,4 +162,24 @@ func TestResponsesHelperLeavesAFirstTurnAlone(t *testing.T) {
 	require.Len(t, upstream.bodies, 1)
 	require.Equal(t, "hello", gjson.Get(upstream.bodies[0], "input").String())
 	require.False(t, gjson.Get(upstream.bodies[0], "previous_response_id").Exists())
+}
+
+func TestResponsesHelperAnswersALostPreviousResponseLikeOpenAIOnChannelsThatCannotContinueIt(t *testing.T) {
+	channelTypes := map[string]int{"claude": constant.ChannelTypeAnthropic, "gemini": constant.ChannelTypeGemini}
+	for name, channelType := range channelTypes {
+		t.Run(name, func(t *testing.T) {
+			upstream, upstreamURL := startResponsesUpstream(t, http.StatusOK)
+
+			apiErr := runResponsesHelperOnChannelType(t, 7466, channelType, upstreamURL, false, responsesContinueBody)
+
+			require.NotNil(t, apiErr)
+			require.Empty(t, upstream.bodies, "the request is refused before it reaches the upstream")
+			require.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+			require.True(t, types.IsSkipRetryError(apiErr))
+			openAIError := apiErr.ToOpenAIError()
+			require.Equal(t, "previous_response_not_found", openAIError.Code)
+			require.Equal(t, "invalid_request_error", openAIError.Type)
+			require.Equal(t, "previous_response_id", openAIError.Param)
+		})
+	}
 }

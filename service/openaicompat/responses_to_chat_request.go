@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/types"
 )
 
 // CustomToolInputKey is the single string argument a Responses custom (freeform) tool is exposed
@@ -51,7 +52,7 @@ func ResponsesRequestToChatCompletionsRequestWithSignatures(req *dto.OpenAIRespo
 		return nil, errors.New("model is required")
 	}
 	if req.PreviousResponseID != "" {
-		return nil, errors.New("previous_response_id is not supported by this channel, send the full conversation in input")
+		return nil, types.ErrPreviousResponseUnsupported
 	}
 	if !isEmptyRawJSON(req.Conversation) {
 		return nil, errors.New("conversation is not supported by this channel, send the full conversation in input")

@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -82,5 +83,15 @@ func TestAdaptorConvertOpenAIResponsesRequest(t *testing.T) {
 		adaptor := &Adaptor{}
 		_, err := adaptor.ConvertOpenAIResponsesRequest(ctx, info, req)
 		require.Error(t, err)
+	})
+
+	t.Run("previous_response_id stays recognizable through the conversion error", func(t *testing.T) {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-3-5-sonnet-20240620"}}
+		var req dto.OpenAIResponsesRequest
+		require.NoError(t, common.UnmarshalJsonStr(`{"model":"claude-3-5-sonnet-20240620","input":"hi","previous_response_id":"resp_1"}`, &req))
+
+		_, err := (&Adaptor{}).ConvertOpenAIResponsesRequest(ctx, info, req)
+		require.ErrorIs(t, err, types.ErrPreviousResponseUnsupported)
 	})
 }

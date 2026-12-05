@@ -43,6 +43,9 @@ const (
 	ErrorCodeSensitiveWordsDetected ErrorCode = "sensitive_words_detected"
 	ErrorCodeViolationFeeGrokCSAM   ErrorCode = "violation_fee.grok.csam"
 
+	// NOTE: The code OpenAI answers with when it does not hold the response a request continues.
+	ErrorCodePreviousResponseNotFound ErrorCode = "previous_response_not_found"
+
 	// new api error
 	ErrorCodeCountTokenFailed   ErrorCode = "count_token_failed"
 	ErrorCodeModelPriceError    ErrorCode = "model_price_error"
@@ -290,6 +293,18 @@ func NewOpenAIError(err error, errorCode ErrorCode, statusCode int, ops ...NewAP
 		Code:    errorCode,
 	}
 	return WithOpenAIError(openaiError, statusCode, ops...)
+}
+
+// NOTE: Converters return this so the handler can answer in the shape OpenAI uses, which clients recover from by resending the full input.
+var ErrPreviousResponseUnsupported = errors.New("previous_response_id is not supported by this channel, send the full conversation in input")
+
+func NewPreviousResponseNotFoundError() *NewAPIError {
+	return WithOpenAIError(OpenAIError{
+		Message: ErrPreviousResponseUnsupported.Error(),
+		Type:    "invalid_request_error",
+		Param:   "previous_response_id",
+		Code:    string(ErrorCodePreviousResponseNotFound),
+	}, http.StatusBadRequest, ErrOptionWithSkipRetry(), ErrOptionWithNoRecordErrorLog())
 }
 
 func InitOpenAIError(errorCode ErrorCode, statusCode int, ops ...NewAPIErrorOptions) *NewAPIError {

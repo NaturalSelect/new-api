@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/service/openaicompat"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/reasoning"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 )
 
@@ -23,7 +24,7 @@ func RequestResponses2ClaudeMessage(c *gin.Context, info *relaycommon.RelayInfo,
 		return nil, errors.New("model is required")
 	}
 	if req.PreviousResponseID != "" {
-		return nil, errors.New("previous_response_id is not supported by this channel, send the full conversation in input")
+		return nil, types.ErrPreviousResponseUnsupported
 	}
 	if !isEmptyResponsesRawJSON(req.Conversation) {
 		return nil, errors.New("conversation is not supported by this channel, send the full conversation in input")

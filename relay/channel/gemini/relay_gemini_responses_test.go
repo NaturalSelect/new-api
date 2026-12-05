@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -409,5 +410,5 @@ func TestGeminiAdaptorConvertOpenAIResponsesRequestRejectsStoredState(t *testing
 
 	request := responsesTestRequest(t, `{"model":"gemini-2.5-flash","input":"hi","previous_response_id":"resp_123"}`)
 	_, err := (&Adaptor{}).ConvertOpenAIResponsesRequest(c, info, *request)
-	require.ErrorContains(t, err, "previous_response_id")
+	require.ErrorIs(t, err, types.ErrPreviousResponseUnsupported)
 }

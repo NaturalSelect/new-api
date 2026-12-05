@@ -5,6 +5,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -157,4 +158,9 @@ func TestResponsesRequestToChatRejectsStoredState(t *testing.T) {
 		_, err := ResponsesRequestToChatCompletionsRequest(parseResponsesRequest(t, body))
 		require.Error(t, err, body)
 	}
+}
+
+func TestResponsesRequestToChatRejectsPreviousResponseWithTheSharedError(t *testing.T) {
+	_, err := ResponsesRequestToChatCompletionsRequest(parseResponsesRequest(t, `{"model": "m", "input": "hi", "previous_response_id": "resp_1"}`))
+	require.ErrorIs(t, err, types.ErrPreviousResponseUnsupported)
 }

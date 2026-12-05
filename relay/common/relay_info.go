@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -20,6 +19,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 type ThinkingContentInfo struct {
@@ -33,11 +33,6 @@ const (
 	LastMessageTypeText     = "text"
 	LastMessageTypeTools    = "tools"
 	LastMessageTypeThinking = "thinking"
-)
-
-const (
-	claudeAutoCacheControlMaxBreakpoints        = 4
-	claudeAutoCacheControlMessageTokenThreshold = 1024
 )
 
 type ClaudeConvertInfo struct {
@@ -908,7 +903,9 @@ func RemoveDisabledFields(jsonData []byte, channelOtherSettings dto.ChannelOther
 	return jsonDataAfter, nil
 }
 
-func ApplyClaudeAutoCacheControl(jsonData []byte, channelOtherSettings dto.ChannelOtherSettings) ([]byte, error) {
+const claudeEphemeralCacheControl = `{"type":"ephemeral"}`
+
+func ApplyClaudeAutoCacheControl(jsonData []byte, channelOtherSettings dto.ChannelOtherSettings, sendsThread bool) ([]byte, error) {
 	if !channelOtherSettings.AutoCacheControl {
 		return jsonData, nil
 	}
@@ -921,11 +918,77 @@ func ApplyClaudeAutoCacheControl(jsonData []byte, channelOtherSettings dto.Chann
 		return jsonData, nil
 	}
 
-	if !addClaudeAutoCacheControl(data) {
+	// NOTE: A thread counts the breakpoints of its system and tools again on every turn, so it gets one top-level breakpoint instead.
+	if sendsThread {
+		return sjson.SetRawBytes(jsonData, "cache_control", []byte(claudeEphemeralCacheControl))
+	}
+	return addClaudeBlockCacheControl(jsonData)
+}
+
+// addClaudeBlockCacheControl puts a breakpoint on the system prompt, the last tool and the last two user messages.
+func addClaudeBlockCacheControl(jsonData []byte) ([]byte, error) {
+	jsonData, err := setClaudeContentCacheControl(jsonData, "system")
+	if err != nil {
+		return nil, err
+	}
+	if tools := gjson.GetBytes(jsonData, "tools").Array(); len(tools) > 0 && tools[len(tools)-1].IsObject() {
+		toolPath := "tools." + strconv.Itoa(len(tools)-1) + ".cache_control"
+		if jsonData, err = sjson.SetRawBytes(jsonData, toolPath, []byte(claudeEphemeralCacheControl)); err != nil {
+			return nil, err
+		}
+	}
+	// NOTE: The older of the two user breakpoints sits where the previous request wrote its cache, so a hit does not depend on the 20-block lookback.
+	messages := gjson.GetBytes(jsonData, "messages").Array()
+	for i, marked := len(messages)-1, 0; i >= 0 && marked < 2; i-- {
+		if messages[i].Get("role").String() != "user" {
+			continue
+		}
+		marked++
+		if jsonData, err = setClaudeContentCacheControl(jsonData, "messages."+strconv.Itoa(i)+".content"); err != nil {
+			return nil, err
+		}
+	}
+	return jsonData, nil
+}
+
+// setClaudeContentCacheControl puts a breakpoint on the last block of the content at path that can carry one.
+func setClaudeContentCacheControl(jsonData []byte, path string) ([]byte, error) {
+	content := gjson.GetBytes(jsonData, path)
+	if content.Type == gjson.String {
+		if strings.TrimSpace(content.String()) == "" {
+			return jsonData, nil
+		}
+		block, err := common.Marshal(map[string]any{
+			"type":          dto.ContentTypeText,
+			"text":          content.String(),
+			"cache_control": map[string]string{"type": "ephemeral"},
+		})
+		if err != nil {
+			return nil, err
+		}
+		return sjson.SetRawBytes(jsonData, path, append(append([]byte{'['}, block...), ']'))
+	}
+	if !content.IsArray() {
 		return jsonData, nil
 	}
+	blocks := content.Array()
+	for i := len(blocks) - 1; i >= 0; i-- {
+		if canCarryClaudeCacheControl(blocks[i]) {
+			return sjson.SetRawBytes(jsonData, path+"."+strconv.Itoa(i)+".cache_control", []byte(claudeEphemeralCacheControl))
+		}
+	}
+	return jsonData, nil
+}
 
-	return common.Marshal(data)
+// canCarryClaudeCacheControl reports whether the upstream accepts a breakpoint on the block.
+func canCarryClaudeCacheControl(block gjson.Result) bool {
+	switch block.Get("type").String() {
+	case "thinking", "redacted_thinking":
+		return false
+	case dto.ContentTypeText:
+		return strings.TrimSpace(block.Get("text").String()) != ""
+	}
+	return block.IsObject()
 }
 
 func ApplyOpenAIAutoPromptCacheRetention(jsonData []byte, channelOtherSettings dto.ChannelOtherSettings, useExtraBody bool) ([]byte, error) {
@@ -1027,162 +1090,6 @@ func hasClaudeCacheControlInTools(tools interface{}) bool {
 		}
 	}
 	return false
-}
-
-func addClaudeAutoCacheControl(data map[string]interface{}) bool {
-	breakpoints := 0
-
-	if breakpoints < claudeAutoCacheControlMaxBreakpoints {
-		switch system := data["system"].(type) {
-		case []interface{}:
-			if addClaudeCacheControlToLastTextBlock(system) {
-				breakpoints++
-			}
-		case string:
-			if strings.TrimSpace(system) != "" {
-				data["system"] = []interface{}{newClaudeTextBlockWithCacheControl(system)}
-				breakpoints++
-			}
-		}
-	}
-
-	if breakpoints < claudeAutoCacheControlMaxBreakpoints {
-		if tools, ok := data["tools"].([]interface{}); ok {
-			for i := len(tools) - 1; i >= 0; i-- {
-				toolMap, ok := tools[i].(map[string]interface{})
-				if !ok {
-					continue
-				}
-				toolMap["cache_control"] = newClaudeEphemeralCacheControl()
-				breakpoints++
-				break
-			}
-		}
-	}
-
-	messages, _ := data["messages"].([]interface{})
-	thresholdIndex := -1
-	thresholdAdded := false
-	if breakpoints < claudeAutoCacheControlMaxBreakpoints {
-		thresholdIndex = findClaudeAutoCacheControlThresholdMessageIndex(messages)
-		if thresholdIndex >= 0 && addClaudeCacheControlToMessage(messages[thresholdIndex]) {
-			thresholdAdded = true
-			breakpoints++
-		}
-	}
-
-	if breakpoints < claudeAutoCacheControlMaxBreakpoints && len(messages) > 0 {
-		tailIndex := len(messages) - 1
-		if !thresholdAdded || thresholdIndex != tailIndex {
-			if addClaudeCacheControlToMessage(messages[tailIndex]) {
-				breakpoints++
-			}
-		}
-	}
-
-	if breakpoints > 0 {
-		return true
-	}
-
-	return addClaudeFallbackAutoCacheControl(data)
-}
-
-func findClaudeAutoCacheControlThresholdMessageIndex(messages []interface{}) int {
-	tokens := 0
-	for i, message := range messages {
-		tokens += estimateClaudeAutoCacheControlTokens(message)
-		if tokens >= claudeAutoCacheControlMessageTokenThreshold {
-			return i
-		}
-	}
-	return -1
-}
-
-func estimateClaudeAutoCacheControlTokens(value interface{}) int {
-	switch typedValue := value.(type) {
-	case string:
-		runeCount := utf8.RuneCountInString(typedValue)
-		if runeCount == 0 {
-			return 0
-		}
-		return (runeCount + 3) / 4
-	case []interface{}:
-		tokens := 0
-		for _, child := range typedValue {
-			tokens += estimateClaudeAutoCacheControlTokens(child)
-		}
-		return tokens
-	case map[string]interface{}:
-		tokens := 0
-		for _, child := range typedValue {
-			tokens += estimateClaudeAutoCacheControlTokens(child)
-		}
-		return tokens
-	default:
-		return 0
-	}
-}
-
-func addClaudeFallbackAutoCacheControl(data map[string]interface{}) bool {
-	messages, _ := data["messages"].([]interface{})
-	if len(messages) > 0 {
-		if addClaudeCacheControlToMessage(messages[len(messages)-1]) {
-			return true
-		}
-	}
-
-	if system, ok := data["system"].(string); ok && strings.TrimSpace(system) != "" {
-		data["system"] = []interface{}{newClaudeTextBlockWithCacheControl(system)}
-		return true
-	}
-
-	return false
-}
-
-func addClaudeCacheControlToMessage(message interface{}) bool {
-	messageMap, ok := message.(map[string]interface{})
-	if !ok {
-		return false
-	}
-	if blocks, ok := messageMap["content"].([]interface{}); ok {
-		return addClaudeCacheControlToLastTextBlock(blocks)
-	}
-	if content, ok := messageMap["content"].(string); ok {
-		messageMap["content"] = []interface{}{newClaudeTextBlockWithCacheControl(content)}
-		return true
-	}
-	return false
-}
-
-func addClaudeCacheControlToLastTextBlock(blocks []interface{}) bool {
-	for i := len(blocks) - 1; i >= 0; i-- {
-		blockMap, ok := blocks[i].(map[string]interface{})
-		if !ok || !isClaudeTextBlock(blockMap) {
-			continue
-		}
-		blockMap["cache_control"] = newClaudeEphemeralCacheControl()
-		return true
-	}
-	return false
-}
-
-func isClaudeTextBlock(block map[string]interface{}) bool {
-	blockType, ok := block["type"].(string)
-	return ok && blockType == dto.ContentTypeText
-}
-
-func newClaudeTextBlockWithCacheControl(text string) map[string]interface{} {
-	return map[string]interface{}{
-		"type":          dto.ContentTypeText,
-		"text":          text,
-		"cache_control": newClaudeEphemeralCacheControl(),
-	}
-}
-
-func newClaudeEphemeralCacheControl() map[string]interface{} {
-	return map[string]interface{}{
-		"type": "ephemeral",
-	}
 }
 
 func hasRemovableDisabledField(jsonData []byte, channelOtherSettings dto.ChannelOtherSettings) bool {

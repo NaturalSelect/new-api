@@ -2101,72 +2101,58 @@ func TestApplyClaudeAutoCacheControlSwitchOffNoop(t *testing.T) {
 	input := `{"system":[{"type":"text","text":"system"}],"messages":[{"role":"user","content":[{"type":"text","text":"hello"}]}]}`
 	settings := dto.ChannelOtherSettings{}
 
-	out, err := ApplyClaudeAutoCacheControl([]byte(input), settings)
+	out, err := ApplyClaudeAutoCacheControl([]byte(input), settings, false)
 	require.NoError(t, err)
 	require.Equal(t, input, string(out))
 }
 
-func TestApplyClaudeAutoCacheControlInjectsIntoSystemArrayText(t *testing.T) {
+func TestApplyClaudeAutoCacheControlThreadGetsOnlyTheTopLevelField(t *testing.T) {
 	input := `{
-		"system":[
-			{"type":"text","text":"first system"},
-			{"type":"text","text":"last system"}
-		],
-		"messages":[{"role":"user","content":[{"type":"text","text":"hello"}]}]
+		"system":[{"type":"text","text":"system"}],
+		"tools":[{"name":"search"}],
+		"messages":[
+			{"role":"user","content":"first"},
+			{"role":"assistant","content":[{"type":"text","text":"reply"}]},
+			{"role":"user","content":"latest"}
+		]
 	}`
 	settings := dto.ChannelOtherSettings{AutoCacheControl: true}
 
-	out, err := ApplyClaudeAutoCacheControl([]byte(input), settings)
+	out, err := ApplyClaudeAutoCacheControl([]byte(input), settings, true)
 	require.NoError(t, err)
 	assertJSONEqual(t, `{
-		"system":[
-			{"type":"text","text":"first system"},
-			{"type":"text","text":"last system","cache_control":{"type":"ephemeral"}}
-		],
-		"messages":[{"role":"user","content":[{"type":"text","text":"hello","cache_control":{"type":"ephemeral"}}]}]
+		"cache_control":{"type":"ephemeral"},
+		"system":[{"type":"text","text":"system"}],
+		"tools":[{"name":"search"}],
+		"messages":[
+			{"role":"user","content":"first"},
+			{"role":"assistant","content":[{"type":"text","text":"reply"}]},
+			{"role":"user","content":"latest"}
+		]
 	}`, string(out))
-	require.Equal(t, 2, countClaudeCacheControlFields(t, out))
+	require.Equal(t, 1, countClaudeCacheControlFields(t, out))
 }
 
-func TestApplyClaudeAutoCacheControlPreservesExistingMessageContent(t *testing.T) {
-	input := `{"messages":[{"role":"user","content":[{"type":"text","text":"hello","cache_control":{"type":"ephemeral"}}]}]}`
+func TestApplyClaudeAutoCacheControlThreadLeavesTheRestOfTheBodyAsItIs(t *testing.T) {
+	input := `{"model":"claude","metadata":{"id":9007199254740993},"messages":[{"role":"user","content":"hello"}]}`
 	settings := dto.ChannelOtherSettings{AutoCacheControl: true}
 
-	out, err := ApplyClaudeAutoCacheControl([]byte(input), settings)
+	out, err := ApplyClaudeAutoCacheControl([]byte(input), settings, true)
 	require.NoError(t, err)
-	require.Equal(t, input, string(out))
+	require.Equal(t, strings.TrimSuffix(input, "}")+`,"cache_control":{"type":"ephemeral"}}`, string(out))
 }
 
-func TestApplyClaudeAutoCacheControlPreservesExistingMessageCacheControl(t *testing.T) {
-	input := `{"messages":[{"role":"user","cache_control":{"type":"ephemeral"},"content":"hello"}]}`
+func TestApplyClaudeAutoCacheControlRejectsABodyThatIsNotAnObject(t *testing.T) {
 	settings := dto.ChannelOtherSettings{AutoCacheControl: true}
 
-	out, err := ApplyClaudeAutoCacheControl([]byte(input), settings)
-	require.NoError(t, err)
-	require.Equal(t, input, string(out))
+	for _, sendsThread := range []bool{false, true} {
+		_, err := ApplyClaudeAutoCacheControl([]byte(`[1]`), settings, sendsThread)
+		require.Error(t, err)
+	}
 }
 
-func TestApplyClaudeAutoCacheControlPreservesExistingSystemCacheControl(t *testing.T) {
-	input := `{"system":[{"type":"text","text":"system","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"hello"}]}`
-	settings := dto.ChannelOtherSettings{AutoCacheControl: true}
-
-	out, err := ApplyClaudeAutoCacheControl([]byte(input), settings)
-	require.NoError(t, err)
-	require.Equal(t, input, string(out))
-}
-
-func TestApplyClaudeAutoCacheControlPreservesExistingToolCacheControl(t *testing.T) {
-	input := `{"tools":[{"name":"search","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"hello"}]}`
-	settings := dto.ChannelOtherSettings{AutoCacheControl: true}
-
-	out, err := ApplyClaudeAutoCacheControl([]byte(input), settings)
-	require.NoError(t, err)
-	require.Equal(t, input, string(out))
-}
-
-func TestApplyClaudeAutoCacheControlAddsLongConversationBreakpoints(t *testing.T) {
-	thresholdText := strings.Repeat("x", claudeAutoCacheControlMessageTokenThreshold*4)
-	input := fmt.Sprintf(`{
+func TestApplyClaudeAutoCacheControlMarksSystemToolsAndLastTwoUserMessages(t *testing.T) {
+	input := `{
 		"system":[
 			{"type":"text","text":"first system"},
 			{"type":"text","text":"last system"}
@@ -2178,16 +2164,16 @@ func TestApplyClaudeAutoCacheControlAddsLongConversationBreakpoints(t *testing.T
 		"messages":[
 			{"role":"user","content":[{"type":"text","text":"m0"}]},
 			{"role":"assistant","content":[{"type":"text","text":"m1"}]},
-			{"role":"user","content":[{"type":"text","text":%q}]},
-			{"role":"assistant","content":[{"type":"text","text":"tail one"}]},
-			{"role":"user","content":"tail two"}
+			{"role":"user","content":[{"type":"text","text":"m2"}]},
+			{"role":"assistant","content":[{"type":"text","text":"m3"}]},
+			{"role":"user","content":"m4"}
 		]
-	}`, thresholdText)
+	}`
 	settings := dto.ChannelOtherSettings{AutoCacheControl: true}
 
-	out, err := ApplyClaudeAutoCacheControl([]byte(input), settings)
+	out, err := ApplyClaudeAutoCacheControl([]byte(input), settings, false)
 	require.NoError(t, err)
-	assertJSONEqual(t, fmt.Sprintf(`{
+	assertJSONEqual(t, `{
 		"system":[
 			{"type":"text","text":"first system"},
 			{"type":"text","text":"last system","cache_control":{"type":"ephemeral"}}
@@ -2199,123 +2185,133 @@ func TestApplyClaudeAutoCacheControlAddsLongConversationBreakpoints(t *testing.T
 		"messages":[
 			{"role":"user","content":[{"type":"text","text":"m0"}]},
 			{"role":"assistant","content":[{"type":"text","text":"m1"}]},
-			{"role":"user","content":[{"type":"text","text":%q,"cache_control":{"type":"ephemeral"}}]},
-			{"role":"assistant","content":[{"type":"text","text":"tail one"}]},
-			{"role":"user","content":[{"type":"text","text":"tail two","cache_control":{"type":"ephemeral"}}]}
-		]
-	}`, thresholdText), string(out))
-	cacheControlCount := countClaudeCacheControlFields(t, out)
-	require.Equal(t, 4, cacheControlCount)
-	require.LessOrEqual(t, cacheControlCount, claudeAutoCacheControlMaxBreakpoints)
-}
-
-func TestApplyClaudeAutoCacheControlThresholdAndTailWithoutSystem(t *testing.T) {
-	thresholdText := strings.Repeat("y", claudeAutoCacheControlMessageTokenThreshold*4)
-	input := fmt.Sprintf(`{
-		"messages":[
-			{"role":"user","content":"m0"},
-			{"role":"assistant","content":[{"type":"text","text":%q}]},
-			{"role":"user","content":"middle"},
-			{"role":"assistant","content":"tail"}
-		]
-	}`, thresholdText)
-	settings := dto.ChannelOtherSettings{AutoCacheControl: true}
-
-	out, err := ApplyClaudeAutoCacheControl([]byte(input), settings)
-	require.NoError(t, err)
-	assertJSONEqual(t, fmt.Sprintf(`{
-		"messages":[
-			{"role":"user","content":"m0"},
-			{"role":"assistant","content":[{"type":"text","text":%q,"cache_control":{"type":"ephemeral"}}]},
-			{"role":"user","content":"middle"},
-			{"role":"assistant","content":[{"type":"text","text":"tail","cache_control":{"type":"ephemeral"}}]}
-		]
-	}`, thresholdText), string(out))
-	require.Equal(t, 2, countClaudeCacheControlFields(t, out))
-}
-
-func TestApplyClaudeAutoCacheControlConvertsLastStringMessageContent(t *testing.T) {
-	input := `{
-		"messages":[
-			{"role":"user","content":"last text"}
-		]
-	}`
-	settings := dto.ChannelOtherSettings{AutoCacheControl: true}
-
-	out, err := ApplyClaudeAutoCacheControl([]byte(input), settings)
-	require.NoError(t, err)
-	assertJSONEqual(t, `{
-		"messages":[
-			{"role":"user","content":[{"type":"text","text":"last text","cache_control":{"type":"ephemeral"}}]}
+			{"role":"user","content":[{"type":"text","text":"m2","cache_control":{"type":"ephemeral"}}]},
+			{"role":"assistant","content":[{"type":"text","text":"m3"}]},
+			{"role":"user","content":[{"type":"text","text":"m4","cache_control":{"type":"ephemeral"}}]}
 		]
 	}`, string(out))
-	require.Equal(t, 1, countClaudeCacheControlFields(t, out))
+	require.Equal(t, 4, countClaudeCacheControlFields(t, out))
 }
 
-func TestApplyClaudeAutoCacheControlThresholdNotReachedAddsTail(t *testing.T) {
-	input := `{
-		"messages":[
-			{"role":"user","content":"first"},
-			{"role":"assistant","content":"last"}
-		]
-	}`
+func TestApplyClaudeAutoCacheControlConvertsStringSystemAndContent(t *testing.T) {
+	input := `{"system":"system prompt","messages":[{"role":"user","content":"latest"}]}`
 	settings := dto.ChannelOtherSettings{AutoCacheControl: true}
 
-	out, err := ApplyClaudeAutoCacheControl([]byte(input), settings)
-	require.NoError(t, err)
-	assertJSONEqual(t, `{
-		"messages":[
-			{"role":"user","content":"first"},
-			{"role":"assistant","content":[{"type":"text","text":"last","cache_control":{"type":"ephemeral"}}]}
-		]
-	}`, string(out))
-	require.Equal(t, 1, countClaudeCacheControlFields(t, out))
-}
-
-func TestApplyClaudeAutoCacheControlThresholdTailSameMessageAddsOnce(t *testing.T) {
-	messageText := strings.Repeat("z", claudeAutoCacheControlMessageTokenThreshold*4)
-	input := fmt.Sprintf(`{
-		"messages":[
-			{"role":"user","content":%q}
-		]
-	}`, messageText)
-	settings := dto.ChannelOtherSettings{AutoCacheControl: true}
-
-	out, err := ApplyClaudeAutoCacheControl([]byte(input), settings)
-	require.NoError(t, err)
-	assertJSONEqual(t, fmt.Sprintf(`{
-		"messages":[
-			{"role":"user","content":[{"type":"text","text":%q,"cache_control":{"type":"ephemeral"}}]}
-		]
-	}`, messageText), string(out))
-	require.Equal(t, 1, countClaudeCacheControlFields(t, out))
-}
-
-func TestApplyClaudeAutoCacheControlSystemStringShortConversation(t *testing.T) {
-	input := `{
-		"system":"system prompt",
-		"messages":[
-			{"role":"user","content":"latest"}
-		]
-	}`
-	settings := dto.ChannelOtherSettings{AutoCacheControl: true}
-
-	out, err := ApplyClaudeAutoCacheControl([]byte(input), settings)
+	out, err := ApplyClaudeAutoCacheControl([]byte(input), settings, false)
 	require.NoError(t, err)
 	assertJSONEqual(t, `{
 		"system":[{"type":"text","text":"system prompt","cache_control":{"type":"ephemeral"}}],
+		"messages":[{"role":"user","content":[{"type":"text","text":"latest","cache_control":{"type":"ephemeral"}}]}]
+	}`, string(out))
+}
+
+func TestApplyClaudeAutoCacheControlMarksTheLastToolResultOfAUserMessage(t *testing.T) {
+	input := `{
 		"messages":[
-			{"role":"user","content":[{"type":"text","text":"latest","cache_control":{"type":"ephemeral"}}]}
+			{"role":"user","content":"question"},
+			{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"n","input":{}},{"type":"tool_use","id":"b","name":"n","input":{}}]},
+			{"role":"user","content":[
+				{"type":"tool_result","tool_use_id":"a","content":"ra"},
+				{"type":"tool_result","tool_use_id":"b","content":"rb"}
+			]}
+		]
+	}`
+	settings := dto.ChannelOtherSettings{AutoCacheControl: true}
+
+	out, err := ApplyClaudeAutoCacheControl([]byte(input), settings, false)
+	require.NoError(t, err)
+	assertJSONEqual(t, `{
+		"messages":[
+			{"role":"user","content":[{"type":"text","text":"question","cache_control":{"type":"ephemeral"}}]},
+			{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"n","input":{}},{"type":"tool_use","id":"b","name":"n","input":{}}]},
+			{"role":"user","content":[
+				{"type":"tool_result","tool_use_id":"a","content":"ra"},
+				{"type":"tool_result","tool_use_id":"b","content":"rb","cache_control":{"type":"ephemeral"}}
+			]}
 		]
 	}`, string(out))
-	require.Equal(t, 2, countClaudeCacheControlFields(t, out))
+}
+
+func TestApplyClaudeAutoCacheControlSkipsBlocksThatCannotCarryABreakpoint(t *testing.T) {
+	input := `{
+		"system":"   ",
+		"messages":[
+			{"role":"user","content":[{"type":"text","text":"real"},{"type":"text","text":""}]},
+			{"role":"user","content":""}
+		]
+	}`
+	settings := dto.ChannelOtherSettings{AutoCacheControl: true}
+
+	out, err := ApplyClaudeAutoCacheControl([]byte(input), settings, false)
+	require.NoError(t, err)
+	assertJSONEqual(t, `{
+		"system":"   ",
+		"messages":[
+			{"role":"user","content":[{"type":"text","text":"real","cache_control":{"type":"ephemeral"}},{"type":"text","text":""}]},
+			{"role":"user","content":""}
+		]
+	}`, string(out))
+}
+
+func TestApplyClaudeAutoCacheControlLeavesTheRestOfTheBodyAsItIsWithoutAThread(t *testing.T) {
+	input := `{"model":"claude","metadata":{"id":9007199254740993},"messages":[{"role":"user","content":[{"type":"text","text":"hello"}]}]}`
+	settings := dto.ChannelOtherSettings{AutoCacheControl: true}
+
+	out, err := ApplyClaudeAutoCacheControl([]byte(input), settings, false)
+	require.NoError(t, err)
+	require.Equal(t, strings.Replace(input, `"text":"hello"`, `"text":"hello","cache_control":{"type":"ephemeral"}`, 1), string(out))
+}
+
+func TestApplyClaudeAutoCacheControlKeepsABreakpointTheClientSetWithAThread(t *testing.T) {
+	input := `{"system":[{"type":"text","text":"system","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"hello"}]}`
+	settings := dto.ChannelOtherSettings{AutoCacheControl: true}
+
+	out, err := ApplyClaudeAutoCacheControl([]byte(input), settings, true)
+	require.NoError(t, err)
+	require.Equal(t, input, string(out))
+}
+
+func TestApplyClaudeAutoCacheControlPreservesExistingMessageContent(t *testing.T) {
+	input := `{"messages":[{"role":"user","content":[{"type":"text","text":"hello","cache_control":{"type":"ephemeral"}}]}]}`
+	settings := dto.ChannelOtherSettings{AutoCacheControl: true}
+
+	out, err := ApplyClaudeAutoCacheControl([]byte(input), settings, false)
+	require.NoError(t, err)
+	require.Equal(t, input, string(out))
+}
+
+func TestApplyClaudeAutoCacheControlPreservesExistingMessageCacheControl(t *testing.T) {
+	input := `{"messages":[{"role":"user","cache_control":{"type":"ephemeral"},"content":"hello"}]}`
+	settings := dto.ChannelOtherSettings{AutoCacheControl: true}
+
+	out, err := ApplyClaudeAutoCacheControl([]byte(input), settings, false)
+	require.NoError(t, err)
+	require.Equal(t, input, string(out))
+}
+
+func TestApplyClaudeAutoCacheControlPreservesExistingSystemCacheControl(t *testing.T) {
+	input := `{"system":[{"type":"text","text":"system","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"hello"}]}`
+	settings := dto.ChannelOtherSettings{AutoCacheControl: true}
+
+	out, err := ApplyClaudeAutoCacheControl([]byte(input), settings, false)
+	require.NoError(t, err)
+	require.Equal(t, input, string(out))
+}
+
+func TestApplyClaudeAutoCacheControlPreservesExistingToolCacheControl(t *testing.T) {
+	input := `{"tools":[{"name":"search","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"hello"}]}`
+	settings := dto.ChannelOtherSettings{AutoCacheControl: true}
+
+	out, err := ApplyClaudeAutoCacheControl([]byte(input), settings, false)
+	require.NoError(t, err)
+	require.Equal(t, input, string(out))
 }
 
 func TestApplyClaudeAutoCacheControlTopLevelCacheControlNoop(t *testing.T) {
 	input := `{"cache_control":{"type":"ephemeral"},"messages":[{"role":"user","content":"hello"}]}`
 	settings := dto.ChannelOtherSettings{AutoCacheControl: true}
 
-	out, err := ApplyClaudeAutoCacheControl([]byte(input), settings)
+	out, err := ApplyClaudeAutoCacheControl([]byte(input), settings, false)
 	require.NoError(t, err)
 	require.Equal(t, input, string(out))
 }

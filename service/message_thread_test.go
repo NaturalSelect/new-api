@@ -427,6 +427,17 @@ func TestMessageThreadSetUpstreamBeta(t *testing.T) {
 	})
 }
 
+func TestMessageThreadSendsThreadFollowsTheChannel(t *testing.T) {
+	var none *MessageThreadTurn
+	require.False(t, none.SendsThread())
+
+	turn, _ := beginThreadTurn(t, newThreadTestStore(), threadFirstBody)
+	require.Nil(t, turn.BeginAttempt(newThreadTestInfo(12, "sk-a", false)))
+	require.False(t, turn.SendsThread())
+	require.Nil(t, turn.BeginAttempt(newThreadTestInfo(12, "sk-a", true)))
+	require.True(t, turn.SendsThread())
+}
+
 func TestMessageThreadNilTurnIsInert(t *testing.T) {
 	var turn *MessageThreadTurn
 	require.Nil(t, turn.BeginAttempt(&relaycommon.RelayInfo{}))

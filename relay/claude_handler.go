@@ -181,7 +181,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		}
 
 		if info.ChannelType == constant.ChannelTypeAnthropic || info.ChannelType == constant.ChannelTypePoeAnthropic {
-			jsonData, err = relaycommon.ApplyClaudeAutoCacheControl(jsonData, info.ChannelOtherSettings)
+			jsonData, err = relaycommon.ApplyClaudeAutoCacheControl(jsonData, info.ChannelOtherSettings, threadTurn.SendsThread())
 			if err != nil {
 				return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 			}

@@ -78,6 +78,11 @@ func completeThreadOnChannel(t *testing.T, userID int, channel *relaycommon.Rela
 // runClaudeHelper sends a thread request through ClaudeHelper to the Anthropic channel 12 served by upstreamURL.
 func runClaudeHelper(t *testing.T, userID int, upstreamURL string, channelSwitchOn bool, body string) *types.NewAPIError {
 	t.Helper()
+	return runClaudeHelperWithSettings(t, userID, upstreamURL, dto.ChannelSettings{MessageThreadsEnabled: channelSwitchOn}, dto.ChannelOtherSettings{}, body)
+}
+
+func runClaudeHelperWithSettings(t *testing.T, userID int, upstreamURL string, setting dto.ChannelSettings, other dto.ChannelOtherSettings, body string) *types.NewAPIError {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	service.InitHttpClient()
 	c := newThreadRequestContext(userID, body)
@@ -88,7 +93,8 @@ func runClaudeHelper(t *testing.T, userID int, upstreamURL string, channelSwitch
 	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstreamURL)
 	common.SetContextKey(c, constant.ContextKeyChannelKey, "sk-a")
 	common.SetContextKey(c, constant.ContextKeyOriginalModel, "claude")
-	common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{MessageThreadsEnabled: channelSwitchOn})
+	common.SetContextKey(c, constant.ContextKeyChannelSetting, setting)
+	common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, other)
 
 	request, err := helper.GetAndValidateRequest(c, types.RelayFormatClaude)
 	require.NoError(t, err)
@@ -186,4 +192,49 @@ func TestClaudeHelperLeavesRequestsWithoutThreadAlone(t *testing.T) {
 	require.NotNil(t, apiErr)
 	require.Len(t, upstream.requests, 1)
 	require.False(t, gjson.Get(upstream.requests[0].body, "thread").Exists())
+}
+
+func TestClaudeHelperAutoCacheControlFollowsHowTheRequestGoesUpstream(t *testing.T) {
+	other := dto.ChannelOtherSettings{AutoCacheControl: true}
+	plainBody := strings.Replace(threadHelperCreateBody, `,"thread":{"type":"create"}`, "", 1)
+
+	t.Run("a request sent as a thread gets one top-level breakpoint", func(t *testing.T) {
+		upstream, upstreamURL := startThreadUpstream(t, http.StatusBadRequest)
+
+		apiErr := runClaudeHelperWithSettings(t, 7427, upstreamURL, dto.ChannelSettings{MessageThreadsEnabled: true}, other, threadHelperCreateBody)
+
+		require.NotNil(t, apiErr)
+		require.Len(t, upstream.requests, 1)
+		body := upstream.requests[0].body
+		require.Equal(t, "create", gjson.Get(body, "thread.type").String())
+		require.JSONEq(t, `{"type":"ephemeral"}`, gjson.Get(body, "cache_control").Raw)
+		require.Equal(t, 1, strings.Count(body, `"cache_control"`))
+	})
+
+	t.Run("a thread request on a channel without the switch gets block breakpoints", func(t *testing.T) {
+		upstream, upstreamURL := startThreadUpstream(t, http.StatusBadRequest)
+
+		apiErr := runClaudeHelperWithSettings(t, 7428, upstreamURL, dto.ChannelSettings{}, other, threadHelperCreateBody)
+
+		require.NotNil(t, apiErr)
+		require.Len(t, upstream.requests, 1)
+		body := upstream.requests[0].body
+		require.False(t, gjson.Get(body, "thread").Exists())
+		require.False(t, gjson.Get(body, "cache_control").Exists())
+		require.True(t, gjson.Get(body, "system.0.cache_control").Exists())
+		require.True(t, gjson.Get(body, "messages.0.content.0.cache_control").Exists())
+	})
+
+	t.Run("a request without a thread gets block breakpoints", func(t *testing.T) {
+		upstream, upstreamURL := startThreadUpstream(t, http.StatusBadRequest)
+
+		apiErr := runClaudeHelperWithSettings(t, 7429, upstreamURL, dto.ChannelSettings{MessageThreadsEnabled: true}, other, plainBody)
+
+		require.NotNil(t, apiErr)
+		require.Len(t, upstream.requests, 1)
+		body := upstream.requests[0].body
+		require.False(t, gjson.Get(body, "cache_control").Exists())
+		require.True(t, gjson.Get(body, "system.0.cache_control").Exists())
+		require.True(t, gjson.Get(body, "messages.0.content.0.cache_control").Exists())
+	})
 }

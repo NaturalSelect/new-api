@@ -231,6 +231,12 @@ func TestDoResponsesSocketRequestDiscardsConnectionOnEarlyClose(t *testing.T) {
 
 func runResponsesSocketTurn(t *testing.T, adaptor *fakeResponsesSocketAdaptor, turn *relaycommon.ResponsesSocketTurn, channelID int, body string) []string {
 	t.Helper()
+	lines, _ := runResponsesSocketTurnForInfo(t, adaptor, turn, channelID, body)
+	return lines
+}
+
+func runResponsesSocketTurnForInfo(t *testing.T, adaptor *fakeResponsesSocketAdaptor, turn *relaycommon.ResponsesSocketTurn, channelID int, body string) ([]string, *relaycommon.RelayInfo) {
+	t.Helper()
 	c, info := newResponsesSocketTestContext(t)
 	info.ChannelId = channelID
 	resp, served, err := DoResponsesSocketRequest(adaptor, c, info, turn, strings.NewReader(body))
@@ -239,7 +245,7 @@ func runResponsesSocketTurn(t *testing.T, adaptor *fakeResponsesSocketAdaptor, t
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	lines := readSSEDataLines(t, resp.Body)
 	require.NoError(t, resp.Body.Close())
-	return lines
+	return lines, info
 }
 
 const (

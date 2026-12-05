@@ -80,7 +80,26 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	appendParamOverrideInfo(relayInfo, other)
 	appendStreamStatus(relayInfo, other)
 	appendUpstreamIdentityInfo(relayInfo, other)
+	appendResponsesWebSocketInfo(ctx, relayInfo, other)
+	appendContinuationInfo(relayInfo, other)
 	return other
+}
+
+// NOTE: The ws key already marks Realtime audio logs, so Responses WebSocket turns use their own key.
+func appendResponsesWebSocketInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, other map[string]interface{}) {
+	if ctx == nil || ctx.Request == nil || relaycommon.GetResponsesSocketTurn(ctx.Request.Context()) == nil {
+		return
+	}
+	other["responses_ws"] = "client"
+	if relayInfo.UpstreamWebSocket {
+		other["responses_ws"] = "client_and_upstream"
+	}
+}
+
+func appendContinuationInfo(relayInfo *relaycommon.RelayInfo, other map[string]interface{}) {
+	if relayInfo.UpstreamContinuation != "" {
+		other["continuation"] = relayInfo.UpstreamContinuation
+	}
 }
 
 func appendUpstreamIdentityInfo(relayInfo *relaycommon.RelayInfo, other map[string]interface{}) {

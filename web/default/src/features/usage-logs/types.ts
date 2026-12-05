@@ -114,6 +114,8 @@ export interface LogOtherData {
   request_compression?: string
   request_conversion?: string[]
   ws?: boolean
+  responses_ws?: 'client' | 'client_and_upstream'
+  continuation?: 'incremental' | 'full'
   audio?: boolean
   audio_input?: number
   audio_output?: number

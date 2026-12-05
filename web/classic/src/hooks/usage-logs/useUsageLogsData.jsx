@@ -509,6 +509,24 @@ export const useLogsData = () => {
             value: other.metadata_user_id,
           });
         }
+        if (other?.responses_ws) {
+          expandDataLocal.push({
+            key: t('Responses WebSocket'),
+            value:
+              other.responses_ws === 'client_and_upstream'
+                ? t('客户端和上游')
+                : t('仅客户端'),
+          });
+        }
+        if (other?.continuation) {
+          expandDataLocal.push({
+            key: t('续接'),
+            value:
+              other.continuation === 'incremental'
+                ? t('仅向上游发送新增部分')
+                : t('向上游发送完整历史'),
+          });
+        }
         if (other?.billing_mode === 'tiered_expr' && other?.expr_b64) {
           expandDataLocal.push({
             key: t('计费过程'),

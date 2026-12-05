@@ -121,6 +121,10 @@ func (t *ResponsesSocketTurn) BuildFrameFor(conn *ResponsesUpstreamConn, httpBod
 	return frame, true, nil
 }
 
+func (t *ResponsesSocketTurn) Continues() bool {
+	return t != nil && t.Continuation != nil
+}
+
 // IsWarmup reports whether the client asked to prepare the request without generating a response.
 func (t *ResponsesSocketTurn) IsWarmup() bool {
 	return t.Generate != nil && !*t.Generate

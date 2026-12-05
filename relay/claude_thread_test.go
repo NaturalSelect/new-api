@@ -88,6 +88,12 @@ func runClaudeHelperWithSettings(t *testing.T, userID int, upstreamURL string, s
 
 func runClaudeHelperOn(t *testing.T, c *gin.Context, upstreamURL string, setting dto.ChannelSettings, other dto.ChannelOtherSettings) *types.NewAPIError {
 	t.Helper()
+	_, apiErr := runClaudeHelperForInfo(t, c, upstreamURL, setting, other)
+	return apiErr
+}
+
+func runClaudeHelperForInfo(t *testing.T, c *gin.Context, upstreamURL string, setting dto.ChannelSettings, other dto.ChannelOtherSettings) (*relaycommon.RelayInfo, *types.NewAPIError) {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	service.InitHttpClient()
 	_, apiErr := service.BeginMessageThreadTurn(c)
@@ -102,7 +108,8 @@ func runClaudeHelperOn(t *testing.T, c *gin.Context, upstreamURL string, setting
 
 	request, err := helper.GetAndValidateRequest(c, types.RelayFormatClaude)
 	require.NoError(t, err)
-	return ClaudeHelper(c, relaycommon.GenRelayInfoClaude(c, request))
+	info := relaycommon.GenRelayInfoClaude(c, request)
+	return info, ClaudeHelper(c, info)
 }
 
 func requireThreadHelperError(t *testing.T, apiErr *types.NewAPIError, status int, errorCode string) {

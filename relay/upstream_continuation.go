@@ -31,6 +31,7 @@ func resendRejectedContinuationInFull(c *gin.Context, info *relaycommon.RelayInf
 	}
 	// NOTE: Upstream may no longer hold the conversation, so retry once with all of it.
 	service.CloseResponseBodyGracefully(rejected)
+	info.UpstreamContinuation = relaycommon.UpstreamContinuationFull
 	jsonData, _, err := continuation.ShapeUpstreamBody(fullJSON)
 	if err != nil {
 		return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())

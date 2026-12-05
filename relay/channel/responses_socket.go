@@ -82,6 +82,11 @@ func DoResponsesSocketRequest(a Adaptor, c *gin.Context, info *common.RelayInfo,
 			conn.Discard()
 			return nil, true, fmt.Errorf("read upstream websocket event failed: %w", err)
 		}
+		incremental = false
+	}
+	info.UpstreamWebSocket = true
+	if turn.Continues() {
+		info.UpstreamContinuation = common.UpstreamContinuationOf(true, incremental)
 	}
 	if status, errorObject, ok := common.ParseResponsesSocketErrorEvent(first); ok {
 		return newResponsesSocketErrorResponse(status, errorObject), true, nil

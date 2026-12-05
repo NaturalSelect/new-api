@@ -125,6 +125,11 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		if incremental {
 			fullConversationJSON = jsonData
 		}
+		// NOTE: A previous_response_id the gateway did not expand goes upstream as it is, which also continues there.
+		info.UpstreamContinuation = relaycommon.UpstreamContinuationOf(
+			conversationTurn.Continues() || relaycommon.GetResponsesSocketTurn(c.Request.Context()).Continues(),
+			incremental || request.PreviousResponseID != "",
+		)
 		jsonData = shapedJSON
 		relaycommon.ExtractUpstreamIdentity(jsonData, info)
 

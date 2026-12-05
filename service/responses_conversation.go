@@ -68,6 +68,11 @@ func (t *ResponsesConversationTurn) Continuation() (previousResponseID string, n
 	return t.previousResponseID, bracketConversationItems(t.newItems), true
 }
 
+// Continues reports whether this turn was expanded from a cached response.
+func (t *ResponsesConversationTurn) Continues() bool {
+	return t != nil && t.previousResponseID != ""
+}
+
 // Observe takes every stream event the client received, or the whole body of a reply that was not streamed.
 func (t *ResponsesConversationTurn) Observe(event []byte) {
 	if gjson.GetBytes(event, "type").String() == dto.ResponsesOutputTypeItemDone {

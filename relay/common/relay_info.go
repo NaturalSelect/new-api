@@ -79,6 +79,10 @@ type ChannelMeta struct {
 	UpstreamModelName    string
 	IsModelMapped        bool
 	SupportStreamOptions bool // 是否支持流式选项
+
+	// NOTE: Both belong to the attempt, so a retry on another channel starts without them.
+	UpstreamWebSocket    bool
+	UpstreamContinuation string
 }
 
 type TokenCountMeta struct {

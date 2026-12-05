@@ -201,6 +201,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		if incremental {
 			fullThreadJSON = jsonData
 		}
+		info.UpstreamContinuation = relaycommon.UpstreamContinuationOf(threadTurn.Continues(), incremental)
 		jsonData = shapedJSON
 		relaycommon.ExtractUpstreamIdentity(jsonData, info)
 

@@ -79,6 +79,12 @@ func runResponsesHelper(t *testing.T, userID int, upstreamURL string, channelSwi
 
 func runResponsesHelperOnChannelType(t *testing.T, userID int, channelType int, upstreamURL string, channelSwitchOn bool, body string) *types.NewAPIError {
 	t.Helper()
+	_, apiErr := runResponsesHelperForInfo(t, userID, channelType, upstreamURL, channelSwitchOn, body)
+	return apiErr
+}
+
+func runResponsesHelperForInfo(t *testing.T, userID int, channelType int, upstreamURL string, channelSwitchOn bool, body string) (*relaycommon.RelayInfo, *types.NewAPIError) {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	service.InitHttpClient()
 	c := newResponsesRequest(userID, body)
@@ -93,7 +99,8 @@ func runResponsesHelperOnChannelType(t *testing.T, userID int, channelType int, 
 
 	request, err := helper.GetAndValidateRequest(c, types.RelayFormatOpenAIResponses)
 	require.NoError(t, err)
-	return ResponsesHelper(c, relaycommon.GenRelayInfoResponses(c, request.(*dto.OpenAIResponsesRequest)))
+	info := relaycommon.GenRelayInfoResponses(c, request.(*dto.OpenAIResponsesRequest))
+	return info, ResponsesHelper(c, info)
 }
 
 func TestResponsesHelperSendsOnlyNewInputToTheChannelHoldingTheResponse(t *testing.T) {
@@ -182,4 +189,47 @@ func TestResponsesHelperAnswersALostPreviousResponseLikeOpenAIOnChannelsThatCann
 			require.Equal(t, "previous_response_id", openAIError.Param)
 		})
 	}
+}
+
+func TestResponsesHelperRecordsHowAContinuationWentUpstream(t *testing.T) {
+	tests := []struct {
+		name       string
+		userID     int
+		holder     bool
+		switchOn   bool
+		body       string
+		statuses   []int
+		continuing string
+	}{
+		{"only the new input went to the holder", 7470, true, true, responsesContinueBody, []int{http.StatusTooManyRequests}, relaycommon.UpstreamContinuationIncremental},
+		{"the full input was resent after the holder refused", 7471, true, true, responsesContinueBody, []int{http.StatusNotFound, http.StatusTooManyRequests}, relaycommon.UpstreamContinuationFull},
+		{"a channel without the switch got the full input", 7472, true, false, responsesContinueBody, []int{http.StatusTooManyRequests}, relaycommon.UpstreamContinuationFull},
+		{"a response the gateway lost went upstream as it was", 7473, false, true, responsesContinueBody, []int{http.StatusTooManyRequests}, relaycommon.UpstreamContinuationIncremental},
+		{"a first turn continues nothing", 7474, false, true, responsesFirstBody, []int{http.StatusTooManyRequests}, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.holder {
+				completeResponseOnChannel(t, tc.userID, 12, "sk-a")
+			}
+			_, upstreamURL := startResponsesUpstream(t, tc.statuses...)
+
+			info, apiErr := runResponsesHelperForInfo(t, tc.userID, constant.ChannelTypeOpenAI, upstreamURL, tc.switchOn, tc.body)
+
+			require.NotNil(t, apiErr)
+			require.Equal(t, tc.continuing, info.UpstreamContinuation)
+			require.False(t, info.UpstreamWebSocket)
+		})
+	}
+}
+
+func TestResponsesHelperRecordsAContinuationExpandedForAChannelThatCannotContinueIt(t *testing.T) {
+	const userID = 7475
+	completeResponseOnChannel(t, userID, 12, "sk-a")
+	_, upstreamURL := startResponsesUpstream(t, http.StatusTooManyRequests)
+
+	info, apiErr := runResponsesHelperForInfo(t, userID, constant.ChannelTypeGemini, upstreamURL, false, responsesContinueBody)
+
+	require.NotNil(t, apiErr)
+	require.Equal(t, relaycommon.UpstreamContinuationFull, info.UpstreamContinuation)
 }

@@ -878,6 +878,30 @@ export function DetailsDialog(props: DetailsDialogProps) {
               />
             )}
 
+            {/* Responses WebSocket */}
+            {other?.responses_ws && (
+              <DetailRow
+                label={t('Responses WebSocket')}
+                value={
+                  other.responses_ws === 'client_and_upstream'
+                    ? t('Client and upstream')
+                    : t('Client only')
+                }
+              />
+            )}
+
+            {/* Conversation continuation */}
+            {other?.continuation && (
+              <DetailRow
+                label={t('Continuation')}
+                value={
+                  other.continuation === 'incremental'
+                    ? t('Only the new part sent upstream')
+                    : t('Full history sent upstream')
+                }
+              />
+            )}
+
             {/* Model mapping */}
             {other?.is_model_mapped && other?.upstream_model_name && (
               <DetailSection label={t('Model Mapping')}>

@@ -157,6 +157,11 @@ func (t *MessageThreadTurn) SendsThread() bool {
 	return t != nil && t.acceptsThread
 }
 
+// Continues reports whether this request continues a thread.
+func (t *MessageThreadTurn) Continues() bool {
+	return t != nil && t.continued
+}
+
 // ShapeUpstreamBody turns the full request body of this attempt into the body to send upstream. incremental is true when
 // only the new messages go out because the upstream channel already holds the previous message.
 func (t *MessageThreadTurn) ShapeUpstreamBody(fullBody []byte) (body []byte, incremental bool, err error) {

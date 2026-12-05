@@ -21,7 +21,8 @@ func BeginResponsesHTTPConversationTurn(c *gin.Context) (*ResponsesConversationT
 		return nil, nil
 	}
 	storage, err := common.GetBodyStorage(c)
-	if err != nil {
+	// NOTE: A body over the size of one cached conversation is never cached, so it is not read into memory for that.
+	if err != nil || storage.Size() > responsesConversationMaxBytes {
 		return nil, nil
 	}
 	body, err := storage.Bytes()
@@ -99,7 +100,7 @@ func (t *ResponsesConversationTurn) ShapeUpstreamBody(fullBody []byte) (body []b
 // RecoverRejectedContinue decides what to do when the upstream refused an incremental request. resendInFull asks for
 // one more attempt with the full input, and apiErr is the error to return instead when the gateway cannot do that.
 func (t *ResponsesConversationTurn) RecoverRejectedContinue(statusCode int) (resendInFull bool, apiErr *types.NewAPIError) {
-	if t == nil || (statusCode != http.StatusBadRequest && statusCode != http.StatusNotFound) {
+	if t == nil || !relaycommon.IsRejectedContinuationStatus(statusCode) {
 		return false, nil
 	}
 	t.holder = conversationUpstream{}

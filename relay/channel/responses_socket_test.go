@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -290,36 +291,75 @@ func TestDoResponsesSocketRequestSendsFullFrameOnOtherChannel(t *testing.T) {
 }
 
 func TestDoResponsesSocketRequestResendsFullFrameWhenIncrementalFrameIsRejected(t *testing.T) {
-	upstream := newFakeResponsesSocketUpstream(t)
-	upstream.setReplyFor(func(frame []byte) []string {
-		if gjson.GetBytes(frame, "previous_response_id").Exists() {
-			return []string{`{"type":"error","status":400,"error":{"code":"previous_response_not_found","message":"unknown response"}}`}
-		}
-		return []string{
-			`{"type":"response.created"}`,
-			`{"type":"response.completed","response":{"id":"resp_2"}}`,
-		}
-	})
-	adaptor := &fakeResponsesSocketAdaptor{url: upstream.url()}
-	turn := &relaycommon.ResponsesSocketTurn{Upstream: relaycommon.NewResponsesUpstreamSocket()}
-	defer turn.Upstream.Close()
+	for _, status := range []int{http.StatusBadRequest, http.StatusNotFound} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			upstream := newFakeResponsesSocketUpstream(t)
+			upstream.setReplyFor(func(frame []byte) []string {
+				if gjson.GetBytes(frame, "previous_response_id").Exists() {
+					return []string{`{"type":"error","status":` + strconv.Itoa(status) + `,"error":{"code":"previous_response_not_found","message":"unknown response"}}`}
+				}
+				return []string{
+					`{"type":"response.created"}`,
+					`{"type":"response.completed","response":{"id":"resp_2"}}`,
+				}
+			})
+			adaptor := &fakeResponsesSocketAdaptor{url: upstream.url()}
+			turn := &relaycommon.ResponsesSocketTurn{Upstream: relaycommon.NewResponsesUpstreamSocket()}
+			defer turn.Upstream.Close()
 
-	runResponsesSocketTurn(t, adaptor, turn, 7, firstTurnBody)
-	turn.Continuation = &relaycommon.ResponsesSocketContinuation{PreviousResponseID: "resp_2", NewInput: []byte(secondTurnNew)}
-	lines := runResponsesSocketTurn(t, adaptor, turn, 7, secondTurnBody)
+			runResponsesSocketTurn(t, adaptor, turn, 7, firstTurnBody)
+			turn.Continuation = &relaycommon.ResponsesSocketContinuation{PreviousResponseID: "resp_2", NewInput: []byte(secondTurnNew)}
+			lines := runResponsesSocketTurn(t, adaptor, turn, 7, secondTurnBody)
 
-	require.Len(t, lines, 2)
-	require.Equal(t, "response.created", gjson.Get(lines[0], "type").String())
-	require.Equal(t, "response.completed", gjson.Get(lines[1], "type").String())
+			require.Len(t, lines, 2)
+			require.Equal(t, "response.created", gjson.Get(lines[0], "type").String())
+			require.Equal(t, "response.completed", gjson.Get(lines[1], "type").String())
 
-	accepted, received, _ := upstream.snapshot()
-	require.Equal(t, 1, accepted)
-	require.Len(t, received, 3)
-	require.False(t, gjson.GetBytes(received[0], "previous_response_id").Exists())
-	require.Equal(t, "resp_2", gjson.GetBytes(received[1], "previous_response_id").String())
-	require.Equal(t, secondTurnNew, gjson.GetBytes(received[1], "input").Raw)
-	require.False(t, gjson.GetBytes(received[2], "previous_response_id").Exists())
-	require.Len(t, gjson.GetBytes(received[2], "input").Array(), 3)
+			accepted, received, _ := upstream.snapshot()
+			require.Equal(t, 1, accepted)
+			require.Len(t, received, 3)
+			require.False(t, gjson.GetBytes(received[0], "previous_response_id").Exists())
+			require.Equal(t, "resp_2", gjson.GetBytes(received[1], "previous_response_id").String())
+			require.Equal(t, secondTurnNew, gjson.GetBytes(received[1], "input").Raw)
+			require.False(t, gjson.GetBytes(received[2], "previous_response_id").Exists())
+			require.Len(t, gjson.GetBytes(received[2], "input").Array(), 3)
+		})
+	}
+}
+
+func TestDoResponsesSocketRequestKeepsOtherErrorsOfAnIncrementalFrame(t *testing.T) {
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusInternalServerError} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			upstream := newFakeResponsesSocketUpstream(t)
+			upstream.setReplyFor(func(frame []byte) []string {
+				if gjson.GetBytes(frame, "previous_response_id").Exists() {
+					return []string{`{"type":"error","status":` + strconv.Itoa(status) + `,"error":{"message":"busy"}}`}
+				}
+				return []string{
+					`{"type":"response.created"}`,
+					`{"type":"response.completed","response":{"id":"resp_3"}}`,
+				}
+			})
+			adaptor := &fakeResponsesSocketAdaptor{url: upstream.url()}
+			turn := &relaycommon.ResponsesSocketTurn{Upstream: relaycommon.NewResponsesUpstreamSocket()}
+			defer turn.Upstream.Close()
+
+			runResponsesSocketTurn(t, adaptor, turn, 7, firstTurnBody)
+			turn.Continuation = &relaycommon.ResponsesSocketContinuation{PreviousResponseID: "resp_3", NewInput: []byte(secondTurnNew)}
+			c, info := newResponsesSocketTestContext(t)
+			info.ChannelId = 7
+			resp, served, err := DoResponsesSocketRequest(adaptor, c, info, turn, strings.NewReader(secondTurnBody))
+
+			require.NoError(t, err)
+			require.True(t, served)
+			require.Equal(t, status, resp.StatusCode)
+			errorBody, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			require.Equal(t, "busy", gjson.GetBytes(errorBody, "error.message").String())
+			_, received, _ := upstream.snapshot()
+			require.Len(t, received, 2, "an error that is not about the previous response is not resent")
+		})
+	}
 }
 
 func TestToWebSocketURL(t *testing.T) {

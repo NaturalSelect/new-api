@@ -45,6 +45,16 @@ type responsesConversation struct {
 	elem      *list.Element
 }
 
+// conversationSnapshot is what a reader keeps of an entry, so it can read the conversation without the store lock.
+type conversationSnapshot struct {
+	entry  *responsesConversation
+	data   []byte
+	path   string
+	size   int64
+	holder conversationUpstream
+}
+
+// NOTE: mu guards the index and the byte counts only; compression and file I/O run outside it so one big conversation does not stall the rest.
 type responsesConversationStore struct {
 	mu           sync.Mutex
 	ttl          time.Duration
@@ -54,6 +64,8 @@ type responsesConversationStore struct {
 	entries      map[string]*responsesConversation
 	order        *list.List
 	now          func() time.Time
+	// dropped holds the entries whose files are still to be deleted, which unlock does once the lock is released.
+	dropped []*responsesConversation
 }
 
 var (
@@ -85,6 +97,16 @@ func newResponsesConversationStore(ttl time.Duration, memoryBudgetBytes, convers
 	}
 }
 
+// unlock releases the lock and then deletes the files of the entries dropped meanwhile, so no file call runs under the lock.
+func (s *responsesConversationStore) unlock() {
+	dropped := s.dropped
+	s.dropped = nil
+	s.mu.Unlock()
+	for _, c := range dropped {
+		deleteConversationFile(c)
+	}
+}
+
 func (s *responsesConversationStore) sweepLoop() {
 	ticker := time.NewTicker(responsesConversationSweepInterval)
 	defer ticker.Stop()
@@ -95,7 +117,7 @@ func (s *responsesConversationStore) sweepLoop() {
 
 func (s *responsesConversationStore) sweep() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlock()
 	now := s.now()
 	for _, c := range s.entries {
 		if !now.Before(c.expiresAt) {
@@ -104,51 +126,71 @@ func (s *responsesConversationStore) sweep() {
 	}
 }
 
-func (s *responsesConversationStore) load(key string) ([]byte, conversationUpstream, bool) {
+func (s *responsesConversationStore) lookup(key string) (conversationSnapshot, bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlock()
 	c, ok := s.entries[key]
 	if !ok {
-		return nil, conversationUpstream{}, false
+		return conversationSnapshot{}, false
 	}
 	if !s.now().Before(c.expiresAt) {
 		s.remove(c)
+		return conversationSnapshot{}, false
+	}
+	return conversationSnapshot{entry: c, data: c.data, path: c.path, size: c.size, holder: c.holder}, true
+}
+
+func (s *responsesConversationStore) load(key string) ([]byte, conversationUpstream, bool) {
+	snapshot, ok := s.lookup(key)
+	if !ok {
 		return nil, conversationUpstream{}, false
 	}
-	stored := c.data
-	if c.path != "" {
+	stored := snapshot.data
+	if snapshot.path != "" {
 		var err error
-		if stored, err = common.ReadDiskCacheFile(c.path); err != nil {
-			common.SysError("failed to read responses conversation file: " + err.Error())
-			s.remove(c)
+		if stored, err = readStoredConversation(snapshot.path, snapshot.size); err != nil {
+			// NOTE: A file that is already gone was dropped meanwhile, which is a plain miss.
+			if !errors.Is(err, os.ErrNotExist) {
+				common.SysError("failed to read responses conversation file: " + err.Error())
+			}
+			s.dropIfCurrent(key, snapshot.entry)
 			return nil, conversationUpstream{}, false
 		}
 	}
 	items, err := decompressConversation(stored)
 	if err != nil {
 		common.SysError("failed to decompress responses conversation: " + err.Error())
-		s.remove(c)
+		s.dropIfCurrent(key, snapshot.entry)
 		return nil, conversationUpstream{}, false
 	}
-	return items, c.holder, true
+	return items, snapshot.holder, true
 }
 
 func (s *responsesConversationStore) create(key string, joinedItems []byte, holder conversationUpstream) {
+	c := s.newConversation(joinedItems, holder)
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if old, ok := s.entries[key]; ok {
-		s.remove(old)
+	defer s.unlock()
+	if c == nil {
+		if old, ok := s.entries[key]; ok {
+			s.remove(old)
+		}
+		return
 	}
+	s.put(key, c)
+}
+
+// newConversation stores joinedItems in memory or on disk without touching the index; it returns nil when they cannot be cached.
+func (s *responsesConversationStore) newConversation(joinedItems []byte, holder conversationUpstream) *responsesConversation {
 	rawSize := int64(len(joinedItems))
 	if rawSize > s.maxBytes {
-		return
+		return nil
 	}
 	stored, err := compressConversationSegment(joinedItems)
 	if err != nil {
 		common.SysError("failed to compress responses conversation: " + err.Error())
-		return
+		return nil
 	}
-	c := &responsesConversation{key: key, holder: holder, size: int64(len(stored)), rawSize: rawSize, expiresAt: s.now().Add(s.ttl)}
+	c := &responsesConversation{holder: holder, size: int64(len(stored)), rawSize: rawSize}
 	if common.IsDiskCacheAvailable(c.size) {
 		path, err := common.WriteDiskCacheFile(common.DiskCacheTypeConversation, stored)
 		if err == nil {
@@ -162,22 +204,14 @@ func (s *responsesConversationStore) create(key string, joinedItems []byte, hold
 		// NOTE: exact-length copy so the accounted bytes match what is really held.
 		c.data = make([]byte, c.size)
 		copy(c.data, stored)
-		s.memoryUsed += c.size
-		c.elem = s.order.PushFront(c)
 	}
-	s.entries[key] = c
-	s.evictOverBudget(c)
+	return c
 }
 
+// extend appends items to the conversation behind previousKey and re-keys it, so a response can be continued only once.
 func (s *responsesConversationStore) extend(previousKey, key string, appendedItems []byte, holder conversationUpstream) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	c, ok := s.entries[previousKey]
+	c, ok := s.take(previousKey)
 	if !ok {
-		return false
-	}
-	if !s.now().Before(c.expiresAt) {
-		s.remove(c)
 		return false
 	}
 	segmentItems := appendedItems
@@ -186,13 +220,13 @@ func (s *responsesConversationStore) extend(previousKey, key string, appendedIte
 	}
 	newRawSize := c.rawSize + int64(len(segmentItems))
 	if newRawSize > s.maxBytes {
-		s.remove(c)
+		deleteConversationFile(c)
 		return false
 	}
 	segment, err := compressConversationSegment(segmentItems)
 	if err != nil {
 		common.SysError("failed to compress responses conversation: " + err.Error())
-		s.remove(c)
+		deleteConversationFile(c)
 		return false
 	}
 	newSize := c.size + int64(len(segment))
@@ -200,17 +234,11 @@ func (s *responsesConversationStore) extend(previousKey, key string, appendedIte
 		data := make([]byte, 0, newSize)
 		data = append(data, c.data...)
 		data = append(data, segment...)
-		s.memoryUsed += int64(len(segment))
 		c.data = data
-		s.order.MoveToFront(c.elem)
 	} else {
 		if err := appendConversationFile(c.path, segment); err != nil {
 			common.SysError("failed to append responses conversation file: " + err.Error())
-			if errors.Is(err, os.ErrNotExist) {
-				s.forget(c)
-			} else {
-				s.remove(c)
-			}
+			deleteConversationFile(c)
 			return false
 		}
 		common.DecrementDiskFiles(c.size)
@@ -219,20 +247,55 @@ func (s *responsesConversationStore) extend(previousKey, key string, appendedIte
 	c.size = newSize
 	c.rawSize = newRawSize
 	c.holder = holder
-	delete(s.entries, previousKey)
+	s.mu.Lock()
+	defer s.unlock()
+	s.put(key, c)
+	return true
+}
+
+// take hands the live entry of key to the caller and removes it from the store, so the caller alone can rewrite it.
+func (s *responsesConversationStore) take(key string) (*responsesConversation, bool) {
+	s.mu.Lock()
+	defer s.unlock()
+	c, ok := s.entries[key]
+	if !ok {
+		return nil, false
+	}
+	if !s.now().Before(c.expiresAt) {
+		s.remove(c)
+		return nil, false
+	}
+	s.forget(c)
+	return c, true
+}
+
+// put makes c the entry of key, replacing the one that held it, and evicts what the memory budget no longer fits.
+func (s *responsesConversationStore) put(key string, c *responsesConversation) {
 	if other, ok := s.entries[key]; ok {
 		s.remove(other)
 	}
 	c.key = key
 	c.expiresAt = s.now().Add(s.ttl)
+	if c.path == "" {
+		s.memoryUsed += c.size
+		c.elem = s.order.PushFront(c)
+	}
 	s.entries[key] = c
 	s.evictOverBudget(c)
-	return true
+}
+
+// dropIfCurrent removes c unless the key already holds another entry, which a reader that failed on c must not touch.
+func (s *responsesConversationStore) dropIfCurrent(key string, c *responsesConversation) {
+	s.mu.Lock()
+	defer s.unlock()
+	if s.entries[key] == c {
+		s.remove(c)
+	}
 }
 
 func (s *responsesConversationStore) keepAlive(key string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlock()
 	c, ok := s.entries[key]
 	if !ok {
 		return
@@ -245,6 +308,20 @@ func (s *responsesConversationStore) keepAlive(key string) {
 	if c.elem != nil {
 		s.order.MoveToFront(c.elem)
 	}
+}
+
+// NOTE: Only the first size bytes are read, because an extend may be appending to the file and a half-written segment would not decode.
+func readStoredConversation(path string, size int64) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	stored := make([]byte, size)
+	if _, err := io.ReadFull(file, stored); err != nil {
+		return nil, err
+	}
+	return stored, nil
 }
 
 func appendConversationFile(path string, segment []byte) error {
@@ -294,11 +371,18 @@ func (s *responsesConversationStore) forget(c *responsesConversation) {
 	if c.elem != nil {
 		s.order.Remove(c.elem)
 		s.memoryUsed -= c.size
+		c.elem = nil
 	}
 }
 
 func (s *responsesConversationStore) remove(c *responsesConversation) {
 	s.forget(c)
+	if c.path != "" {
+		s.dropped = append(s.dropped, c)
+	}
+}
+
+func deleteConversationFile(c *responsesConversation) {
 	if c.path == "" {
 		return
 	}

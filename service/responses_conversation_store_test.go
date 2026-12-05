@@ -4,11 +4,15 @@ import (
 	"crypto/rand"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -415,7 +419,9 @@ func TestResponsesConversationStoreDiskCompressesAndAccountsStoredBytes(t *testi
 	require.Less(t, storedLen*4, int64(len(items)))
 	require.Equal(t, before.CurrentDiskUsageBytes+storedLen, common.GetDiskCacheStats().CurrentDiskUsageBytes)
 
+	store.mu.Lock()
 	store.remove(store.entries["k"])
+	store.unlock()
 	require.Equal(t, before.CurrentDiskUsageBytes, common.GetDiskCacheStats().CurrentDiskUsageBytes)
 }
 
@@ -468,4 +474,131 @@ func TestResponsesConversationStoreDiskCorruptFileMisses(t *testing.T) {
 	after := common.GetDiskCacheStats()
 	require.Equal(t, before.CurrentDiskUsageBytes, after.CurrentDiskUsageBytes)
 	require.Equal(t, before.ActiveDiskFiles, after.ActiveDiskFiles)
+}
+
+func forEachConversationBackend(t *testing.T, run func(t *testing.T)) {
+	t.Helper()
+	t.Run("memory", run)
+	t.Run("disk", func(t *testing.T) {
+		enableResponsesConversationDiskCache(t, 64)
+		run(t)
+	})
+}
+
+func TestResponsesConversationStoreOnlyOneExtendWinsAPreviousKey(t *testing.T) {
+	forEachConversationBackend(t, func(t *testing.T) {
+		store, _ := newTestResponsesConversationStore(time.Minute, 1<<20, 1<<20)
+		store.create("k", []byte(`{"a":1}`), conversationUpstream{})
+
+		const contenders = 16
+		var winners atomic.Int32
+		var wg sync.WaitGroup
+		for i := 0; i < contenders; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				if store.extend("k", "next-"+strconv.Itoa(i), []byte(`{"b":`+strconv.Itoa(i)+`}`), conversationUpstream{}) {
+					winners.Add(1)
+				}
+			}(i)
+		}
+		wg.Wait()
+
+		require.EqualValues(t, 1, winners.Load())
+		require.Len(t, store.entries, 1)
+		for key := range store.entries {
+			requireConversation(t, store, key, `{"a":1},{"b":`+strings.TrimPrefix(key, "next-")+`}`)
+		}
+	})
+}
+
+func TestResponsesConversationStoreLoadsWhileTheConversationExtends(t *testing.T) {
+	forEachConversationBackend(t, func(t *testing.T) {
+		store, _ := newTestResponsesConversationStore(time.Minute, 1<<20, 1<<20)
+		const steps = 60
+		keys := make([]string, steps+1)
+		want := make([]string, steps+1)
+		want[0] = `{"n":0}`
+		for i := range keys {
+			keys[i] = "k" + strconv.Itoa(i)
+			if i > 0 {
+				want[i] = want[i-1] + `,{"n":` + strconv.Itoa(i) + `}`
+			}
+		}
+		store.create(keys[0], []byte(want[0]), conversationUpstream{})
+
+		var latest atomic.Int32
+		done := make(chan struct{})
+		var readers sync.WaitGroup
+		for r := 0; r < 4; r++ {
+			readers.Add(1)
+			go func() {
+				defer readers.Done()
+				for {
+					select {
+					case <-done:
+						return
+					default:
+					}
+					// NOTE: The key may have moved on by now, which is a miss; a hit must still be the whole conversation of that key.
+					i := latest.Load()
+					if got, _, ok := store.load(keys[i]); ok {
+						assert.Equal(t, want[i], string(got))
+					}
+				}
+			}()
+		}
+		for i := 1; i <= steps; i++ {
+			require.True(t, store.extend(keys[i-1], keys[i], []byte(`{"n":`+strconv.Itoa(i)+`}`), conversationUpstream{}))
+			latest.Store(int32(i))
+		}
+		close(done)
+		readers.Wait()
+
+		requireConversation(t, store, keys[steps], want[steps])
+	})
+}
+
+func TestResponsesConversationStoreServesManyConversationsAtOnce(t *testing.T) {
+	forEachConversationBackend(t, func(t *testing.T) {
+		store, _ := newTestResponsesConversationStore(time.Minute, 1<<20, 1<<20)
+		var wg sync.WaitGroup
+		for i := 0; i < 16; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				key := "c" + strconv.Itoa(i)
+				want := `{"id":` + strconv.Itoa(i) + `}`
+				store.create(key, []byte(want), conversationUpstream{})
+				for step := 0; step < 10; step++ {
+					nextKey := key + "-" + strconv.Itoa(step)
+					item := `{"step":` + strconv.Itoa(step) + `}`
+					assert.True(t, store.extend(key, nextKey, []byte(item), conversationUpstream{}))
+					want += "," + item
+					key = nextKey
+					got, _, ok := store.load(key)
+					assert.True(t, ok)
+					assert.Equal(t, want, string(got))
+				}
+			}(i)
+		}
+		wg.Wait()
+		require.Len(t, store.entries, 16)
+	})
+}
+
+func TestResponsesConversationStoreDropIfCurrentSparesAReplacement(t *testing.T) {
+	store, _ := newTestResponsesConversationStore(time.Minute, 1<<20, 1<<20)
+	store.create("k", []byte(`{"a":1}`), conversationUpstream{})
+	stale, ok := store.lookup("k")
+	require.True(t, ok)
+	store.create("k", []byte(`{"b":2}`), conversationUpstream{})
+
+	store.dropIfCurrent("k", stale.entry)
+	requireConversation(t, store, "k", `{"b":2}`)
+
+	current, ok := store.lookup("k")
+	require.True(t, ok)
+	store.dropIfCurrent("k", current.entry)
+	requireNoConversation(t, store, "k")
 }

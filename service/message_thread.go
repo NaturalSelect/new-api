@@ -157,7 +157,8 @@ func (t *MessageThreadTurn) ShapeUpstreamBody(fullBody []byte) (body []byte, inc
 	if t == nil || !t.acceptsThread {
 		return fullBody, false, nil
 	}
-	if t.continued && (!t.known || t.holder == t.attemptUpstream) {
+	// NOTE: A continue request with no new message would send an empty list, so the thread is created from the full conversation.
+	if t.continued && t.newMessageCount > 0 && (!t.known || t.holder == t.attemptUpstream) {
 		body, err = t.incrementalBody(fullBody)
 		return body, err == nil, err
 	}
@@ -190,7 +191,7 @@ func (t *MessageThreadTurn) incrementalBody(fullBody []byte) ([]byte, error) {
 // RecoverRejectedContinue decides what to do when the upstream refused an incremental request. resendInFull asks for
 // one more attempt with the full conversation, and apiErr is the error to return instead when the gateway cannot do that.
 func (t *MessageThreadTurn) RecoverRejectedContinue(statusCode int) (resendInFull bool, apiErr *types.NewAPIError) {
-	if t == nil || (statusCode != http.StatusBadRequest && statusCode != http.StatusNotFound) {
+	if t == nil || !relaycommon.IsRejectedContinuationStatus(statusCode) {
 		return false, nil
 	}
 	if t.known {

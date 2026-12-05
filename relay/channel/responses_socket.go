@@ -69,7 +69,7 @@ func DoResponsesSocketRequest(a Adaptor, c *gin.Context, info *common.RelayInfo,
 		conn.Discard()
 		return nil, true, fmt.Errorf("read upstream websocket event failed: %w", err)
 	}
-	if _, _, isError := common.ParseResponsesSocketErrorEvent(first); isError && incremental {
+	if status, _, isError := common.ParseResponsesSocketErrorEvent(first); isError && incremental && common.IsRejectedContinuationStatus(status) {
 		// NOTE: Upstream may no longer know the previous response, so retry once with the full history.
 		if frame, err = turn.BuildCreateFrame(body); err != nil {
 			return nil, true, fmt.Errorf("build response.create frame failed: %w", err)

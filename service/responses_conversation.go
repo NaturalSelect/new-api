@@ -183,16 +183,16 @@ func joinConversationItems(parts ...[]byte) []byte {
 	return joined
 }
 
-// NOTE: Item ids and reasoning without encrypted content only resolve on the upstream that issued them, so they are not replayed.
+// NOTE: Item ids only resolve on the upstream that issued them, so they are not replayed; a reasoning item without encrypted content keeps its required id.
 func replayableOutputItem(item gjson.Result) ([]byte, bool) {
 	if !item.IsObject() {
 		return nil, false
 	}
 	itemType := item.Get("type").String()
-	if itemType == "reasoning" && item.Get("encrypted_content").String() == "" {
-		return nil, false
-	}
 	raw := []byte(item.Raw)
+	if itemType == "reasoning" && item.Get("encrypted_content").String() == "" {
+		return raw, true
+	}
 	switch itemType {
 	case "message", "reasoning", "function_call", "custom_tool_call":
 		stripped, err := sjson.DeleteBytes(raw, "id")

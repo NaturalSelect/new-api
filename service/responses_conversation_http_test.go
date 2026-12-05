@@ -97,6 +97,7 @@ func TestBeginResponsesHTTPConversationTurnLeavesOtherRequestsAlone(t *testing.T
 		"a previous response the gateway lost":       newResponsesHTTPContext(userID, `{"previous_response_id":"resp_lost","input":"x"}`),
 		"an input that cannot be cached":             newResponsesHTTPContext(userID, `{"input":{"a":1}}`),
 		"a turn of a socket session":                 socketTurnContext,
+		"a body larger than one cached conversation": newResponsesHTTPContext(userID, `{"input":"`+strings.Repeat("x", responsesConversationMaxBytes)+`"}`),
 	} {
 		t.Run(name, func(t *testing.T) {
 			before := responsesRequestBody(t, c)
@@ -278,7 +279,7 @@ func TestResponsesConversationObservesAReplyThatWasNotStreamed(t *testing.T) {
 
 	replay, _ := BeginResponsesConversationTurn(userID, []byte(continueResponsesBody("resp_plain_1", "")))
 
-	require.JSONEq(t, `[`+responsesReplayedItems+`,{"type":"message","role":"user","content":"again"}]`, gjson.GetBytes(replay, "input").Raw)
+	require.JSONEq(t, `[`+responsesReplayedItems+`,{"id":"rs_1","type":"reasoning","summary":[]},{"type":"message","role":"user","content":"again"}]`, gjson.GetBytes(replay, "input").Raw)
 }
 
 func TestResponsesConversationIgnoresRepliesThatAreNotCompleted(t *testing.T) {

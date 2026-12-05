@@ -243,13 +243,16 @@ func TestMessageThreadShapeUpstreamBody(t *testing.T) {
 		require.Equal(t, "claude", gjson.GetBytes(body, "model").String())
 	})
 
-	t.Run("a continue without new messages sends an empty list", func(t *testing.T) {
+	t.Run("a continue without new messages creates a thread from the full conversation", func(t *testing.T) {
 		resumed := &MessageThreadTurn{continued: true, known: true, previousMessageID: "msg_1", acceptsThread: true}
 		resumed.holder = resumed.attemptUpstream
-		body, incremental, err := resumed.ShapeUpstreamBody([]byte(`{"messages":[{"role":"user","content":"a"}],"system":"s"}`))
+		fullBody := `{"messages":[{"role":"user","content":"a"}],"system":"s"}`
+		body, incremental, err := resumed.ShapeUpstreamBody([]byte(fullBody))
 		require.NoError(t, err)
-		require.True(t, incremental)
-		require.JSONEq(t, `[]`, gjson.GetBytes(body, "messages").Raw)
+		require.False(t, incremental)
+		require.Equal(t, "create", gjson.GetBytes(body, "thread.type").String())
+		require.JSONEq(t, `[{"role":"user","content":"a"}]`, gjson.GetBytes(body, "messages").Raw)
+		require.Equal(t, "s", gjson.GetBytes(body, "system").String())
 	})
 
 	t.Run("a different key of the same channel does not hold the thread", func(t *testing.T) {

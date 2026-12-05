@@ -163,12 +163,16 @@ func TestReplayableOutputItem(t *testing.T) {
 			keep: true,
 		},
 		{
-			name: "reasoning without encrypted content is dropped",
-			item: `{"id":"rs_1","type":"reasoning","summary":[]}`,
+			name: "reasoning without encrypted content is replayed as it is",
+			item: `{"id":"rs_1","type":"reasoning","summary":[],"content":[{"type":"reasoning_text","text":"plan"}]}`,
+			want: `{"id":"rs_1","type":"reasoning","summary":[],"content":[{"type":"reasoning_text","text":"plan"}]}`,
+			keep: true,
 		},
 		{
-			name: "reasoning with empty encrypted content is dropped",
+			name: "reasoning with empty encrypted content is replayed as it is",
 			item: `{"id":"rs_1","type":"reasoning","summary":[],"encrypted_content":""}`,
+			want: `{"id":"rs_1","type":"reasoning","summary":[],"encrypted_content":""}`,
+			keep: true,
 		},
 		{
 			name: "reasoning with encrypted content loses its id",

@@ -322,12 +322,12 @@ func TestComposeTieredTextQuotaKeepsToolCallSurcharges(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(w)
-	ctx.Set("image_generation_call", true)
-	ctx.Set("image_generation_call_quality", "low")
-	ctx.Set("image_generation_call_size", "1024x1024")
 
 	relayInfo := &relaycommon.RelayInfo{
 		OriginModelName: "o1",
+		ImageGenerationUsage: relaycommon.ImageGenerationUsage{
+			ToolCalls: []relaycommon.ImageGenerationCallInfo{{Quality: "low", Size: "1024x1024"}},
+		},
 		PriceData: types.PriceData{
 			ModelRatio:      1,
 			CompletionRatio: 1,
@@ -365,6 +365,75 @@ func TestComposeTieredTextQuotaKeepsToolCallSurcharges(t *testing.T) {
 
 	require.Equal(t, int64(13000), summary.ToolCallSurchargeQuota.Round(0).IntPart())
 	require.Equal(t, 14000, quota)
+}
+
+func newImageGenerationBillingInfo(groupRatio float64, imageUsage relaycommon.ImageGenerationUsage) *relaycommon.RelayInfo {
+	return &relaycommon.RelayInfo{
+		OriginModelName:      "gpt-5.2",
+		ImageGenerationUsage: imageUsage,
+		PriceData: types.PriceData{
+			ModelRatio:      1,
+			CompletionRatio: 1,
+			GroupRatioInfo:  types.GroupRatioInfo{GroupRatio: groupRatio},
+		},
+		StartTime: time.Now(),
+	}
+}
+
+func TestImageGenerationSurchargeBillsEveryCallPreviewAndSvgAuthoring(t *testing.T) {
+	withPricingEnvironment(t)
+	withRatioSettings(t, `{"svg-author-test":2}`, `{"svg-author-test":4}`, `{}`, `{}`)
+	gin.SetMode(gin.TestMode)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+
+	relayInfo := newImageGenerationBillingInfo(1.5, relaycommon.ImageGenerationUsage{
+		ToolCalls: []relaycommon.ImageGenerationCallInfo{
+			{Quality: "low", Size: "1024x1024"},
+			{Quality: "high", Size: "1024x1536"},
+		},
+		PartialImages: 2,
+		SvgUsages: []dto.ImageSvgUsage{
+			{Model: "svg-author-test", InputTokens: 10, OutputTokens: 30, TotalTokens: 40},
+		},
+	})
+
+	summary := calculateTextQuotaSummary(ctx, relayInfo, &dto.Usage{PromptTokens: 100, CompletionTokens: 50, TotalTokens: 150})
+
+	require.Equal(t, 2, summary.ImageGenerationCallCount)
+	require.Equal(t, 2, summary.ImageGenerationPartialImages)
+	require.InDelta(t, 0.269, summary.ImageGenerationCallPrice, 1e-9)
+	// svg: (10 + 30*4) tokens * model ratio 2 * group ratio 1.5
+	require.Equal(t, int64(390), summary.SvgAuthoringQuota.IntPart())
+	// images: $0.269 * 500000 * group ratio 1.5, plus the svg part
+	require.Equal(t, int64(202140), summary.ToolCallSurchargeQuota.Round(0).IntPart())
+}
+
+func TestImageGenerationSurchargeSkipsSvgAuthoringWithoutModelRatio(t *testing.T) {
+	withPricingEnvironment(t)
+	withRatioSettings(t, `{}`, `{}`, `{}`, `{}`)
+	gin.SetMode(gin.TestMode)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+
+	relayInfo := newImageGenerationBillingInfo(1, relaycommon.ImageGenerationUsage{
+		ToolCalls: []relaycommon.ImageGenerationCallInfo{{Quality: "low", Size: "1024x1024"}},
+		SvgUsages: []dto.ImageSvgUsage{{Model: "svg-unknown-model", InputTokens: 10, OutputTokens: 30, TotalTokens: 40}},
+	})
+
+	summary := calculateTextQuotaSummary(ctx, relayInfo, &dto.Usage{PromptTokens: 100, CompletionTokens: 50, TotalTokens: 150})
+
+	require.True(t, summary.SvgAuthoringQuota.IsZero())
+	require.Equal(t, int64(5500), summary.ToolCallSurchargeQuota.Round(0).IntPart())
+}
+
+func TestImageGenerationSurchargeIsZeroWithoutImageUsage(t *testing.T) {
+	withPricingEnvironment(t)
+	gin.SetMode(gin.TestMode)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+
+	summary := calculateTextQuotaSummary(ctx, newImageGenerationBillingInfo(1, relaycommon.ImageGenerationUsage{}), &dto.Usage{PromptTokens: 100, CompletionTokens: 50, TotalTokens: 150})
+
+	require.Zero(t, summary.ImageGenerationCallPrice)
+	require.True(t, summary.ToolCallSurchargeQuota.IsZero())
 }
 
 func TestComposeTieredTextQuotaFallbackKeepsToolCallSurcharges(t *testing.T) {

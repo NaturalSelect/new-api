@@ -61,6 +61,44 @@ type ResponsesUsageInfo struct {
 	BuiltInTools map[string]*BuildInToolInfo
 }
 
+type ImageGenerationCallInfo struct {
+	Quality string
+	Size    string
+}
+
+type ImageGenerationUsage struct {
+	ToolCalls     []ImageGenerationCallInfo
+	PartialImages int
+	SvgUsages     []dto.ImageSvgUsage
+}
+
+func (u *ImageGenerationUsage) RecordOutputs(outputs []dto.ResponsesOutput) {
+	for i := range outputs {
+		u.RecordToolCall(&outputs[i])
+	}
+}
+
+func (u *ImageGenerationUsage) RecordToolCall(item *dto.ResponsesOutput) {
+	if item == nil || item.Type != dto.ResponsesOutputTypeImageGenerationCall {
+		return
+	}
+	// NOTE: Failed calls are not billed.
+	if item.Status == "failed" {
+		return
+	}
+	u.ToolCalls = append(u.ToolCalls, ImageGenerationCallInfo{Quality: item.Quality, Size: item.Size})
+	if item.SvgUsage != nil {
+		u.RecordSvgUsage(*item.SvgUsage)
+	}
+}
+
+func (u *ImageGenerationUsage) RecordSvgUsage(svg dto.ImageSvgUsage) {
+	if svg.TotalTokens == 0 {
+		return
+	}
+	u.SvgUsages = append(u.SvgUsages, svg)
+}
+
 type ChannelMeta struct {
 	ChannelType          int
 	ChannelId            int
@@ -192,6 +230,8 @@ type RelayInfo struct {
 	FinalRequestRelayFormat types.RelayFormat
 
 	StreamStatus *StreamStatus
+
+	ImageGenerationUsage ImageGenerationUsage
 
 	ThinkingContentInfo
 	TokenCountMeta

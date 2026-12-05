@@ -34,10 +34,8 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
 
-	if responsesResponse.HasImageGenerationCall() {
-		c.Set("image_generation_call", true)
-		c.Set("image_generation_call_quality", responsesResponse.GetQuality())
-		c.Set("image_generation_call_size", responsesResponse.GetSize())
+	if info != nil {
+		info.ImageGenerationUsage.RecordOutputs(responsesResponse.Output)
 	}
 
 	// 写入新的 response body
@@ -106,12 +104,13 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 						usage.PromptTokensDetails.CachedTokens = streamResponse.Response.Usage.InputTokensDetails.CachedTokens
 					}
 				}
-				if streamResponse.Response.HasImageGenerationCall() {
-					c.Set("image_generation_call", true)
-					c.Set("image_generation_call_quality", streamResponse.Response.GetQuality())
-					c.Set("image_generation_call_size", streamResponse.Response.GetSize())
+				// NOTE: Upstreams that skip output_item.done only report image calls here.
+				if len(info.ImageGenerationUsage.ToolCalls) == 0 {
+					info.ImageGenerationUsage.RecordOutputs(streamResponse.Response.Output)
 				}
 			}
+		case dto.ResponsesImageGenerationPartialImage:
+			info.ImageGenerationUsage.PartialImages++
 		case "response.output_text.delta":
 			// 处理输出文本
 			responseTextBuilder.WriteString(streamResponse.Delta)
@@ -119,6 +118,8 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			// 函数调用处理
 			if streamResponse.Item != nil {
 				switch streamResponse.Item.Type {
+				case dto.ResponsesOutputTypeImageGenerationCall:
+					info.ImageGenerationUsage.RecordToolCall(streamResponse.Item)
 				case dto.BuildInCallWebSearchCall:
 					if info != nil && info.ResponsesUsageInfo != nil && info.ResponsesUsageInfo.BuiltInTools != nil {
 						if webSearchTool, exists := info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolWebSearchPreview]; exists && webSearchTool != nil {

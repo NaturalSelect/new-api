@@ -158,6 +158,10 @@ const (
 	GPTImage1High1024x1024   = 0.167
 	GPTImage1High1024x1536   = 0.25
 	GPTImage1High1536x1024   = 0.25
+
+	// NOTE: OpenAI bills every streamed preview image as 100 image output tokens; $0.004 is that at gpt-image-1's $40/1M.
+	GPTImagePartialImageOutputTokens = 100
+	GPTImage1PartialImagePrice       = 0.004
 )
 
 func GetGPTImage1PriceOnceCall(quality string, size string) float64 {

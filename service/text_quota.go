@@ -14,6 +14,7 @@ import (
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/bytedance/gopkg/util/gopool"
@@ -22,39 +23,42 @@ import (
 )
 
 type textQuotaSummary struct {
-	PromptTokens             int
-	CompletionTokens         int
-	TotalTokens              int
-	CacheTokens              int
-	CacheCreationTokens      int
-	CacheCreationTokens5m    int
-	CacheCreationTokens1h    int
-	ImageTokens              int
-	AudioTokens              int
-	ModelName                string
-	TokenName                string
-	UseTimeSeconds           int64
-	CompletionRatio          float64
-	CacheRatio               float64
-	ImageRatio               float64
-	ModelRatio               float64
-	GroupRatio               float64
-	ModelPrice               float64
-	CacheCreationRatio       float64
-	CacheCreationRatio5m     float64
-	CacheCreationRatio1h     float64
-	Quota                    int
-	IsClaudeUsageSemantic    bool
-	UsageSemantic            string
-	WebSearchPrice           float64
-	WebSearchCallCount       int
-	ClaudeWebSearchPrice     float64
-	ClaudeWebSearchCallCount int
-	FileSearchPrice          float64
-	FileSearchCallCount      int
-	AudioInputPrice          float64
-	ImageGenerationCallPrice float64
-	ToolCallSurchargeQuota   decimal.Decimal
+	PromptTokens                 int
+	CompletionTokens             int
+	TotalTokens                  int
+	CacheTokens                  int
+	CacheCreationTokens          int
+	CacheCreationTokens5m        int
+	CacheCreationTokens1h        int
+	ImageTokens                  int
+	AudioTokens                  int
+	ModelName                    string
+	TokenName                    string
+	UseTimeSeconds               int64
+	CompletionRatio              float64
+	CacheRatio                   float64
+	ImageRatio                   float64
+	ModelRatio                   float64
+	GroupRatio                   float64
+	ModelPrice                   float64
+	CacheCreationRatio           float64
+	CacheCreationRatio5m         float64
+	CacheCreationRatio1h         float64
+	Quota                        int
+	IsClaudeUsageSemantic        bool
+	UsageSemantic                string
+	WebSearchPrice               float64
+	WebSearchCallCount           int
+	ClaudeWebSearchPrice         float64
+	ClaudeWebSearchCallCount     int
+	FileSearchPrice              float64
+	FileSearchCallCount          int
+	AudioInputPrice              float64
+	ImageGenerationCallPrice     float64
+	ImageGenerationCallCount     int
+	ImageGenerationPartialImages int
+	SvgAuthoringQuota            decimal.Decimal
+	ToolCallSurchargeQuota       decimal.Decimal
 }
 
 func cacheWriteTokensTotal(summary textQuotaSummary) int {
@@ -128,14 +132,47 @@ func calculateTextToolCallSurcharge(ctx *gin.Context, relayInfo *relaycommon.Rel
 		}
 	}
 
-	if ctx.GetBool("image_generation_call") {
-		summary.ImageGenerationCallPrice = operation_setting.GetGPTImage1PriceOnceCall(ctx.GetString("image_generation_call_quality"), ctx.GetString("image_generation_call_size"))
-		surcharge = surcharge.Add(decimal.NewFromFloat(summary.ImageGenerationCallPrice).
-			Mul(dGroupRatio).
-			Mul(dQuotaPerUnit))
-	}
+	surcharge = surcharge.Add(calculateImageGenerationSurcharge(ctx, relayInfo, summary))
 
 	return surcharge
+}
+
+func calculateImageGenerationSurcharge(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, summary *textQuotaSummary) decimal.Decimal {
+	imageUsage := relayInfo.ImageGenerationUsage
+	dGroupRatio := decimal.NewFromFloat(summary.GroupRatio)
+
+	summary.ImageGenerationCallCount = len(imageUsage.ToolCalls)
+	summary.ImageGenerationPartialImages = imageUsage.PartialImages
+
+	callPrice := decimal.NewFromInt(int64(imageUsage.PartialImages)).
+		Mul(decimal.NewFromFloat(operation_setting.GPTImage1PartialImagePrice))
+	for _, call := range imageUsage.ToolCalls {
+		callPrice = callPrice.Add(decimal.NewFromFloat(operation_setting.GetGPTImage1PriceOnceCall(call.Quality, call.Size)))
+	}
+	summary.ImageGenerationCallPrice = callPrice.InexactFloat64()
+	surcharge := callPrice.Mul(dGroupRatio).Mul(decimal.NewFromFloat(common.QuotaPerUnit))
+
+	for _, svgUsage := range imageUsage.SvgUsages {
+		svgQuota, ok := svgAuthoringQuota(svgUsage, dGroupRatio)
+		if !ok {
+			logger.LogError(ctx, fmt.Sprintf("svg authoring model %q has no model ratio, svg authoring tokens are not billed", svgUsage.Model))
+			continue
+		}
+		summary.SvgAuthoringQuota = summary.SvgAuthoringQuota.Add(svgQuota)
+	}
+	return surcharge.Add(summary.SvgAuthoringQuota)
+}
+
+// NOTE: The SVG author model is billed at its own ratios; output tokens already include reasoning tokens.
+func svgAuthoringQuota(svgUsage dto.ImageSvgUsage, groupRatio decimal.Decimal) (decimal.Decimal, bool) {
+	modelRatio, ok, _ := ratio_setting.GetModelRatio(svgUsage.Model)
+	if !ok {
+		return decimal.Zero, false
+	}
+	completionRatio := ratio_setting.GetCompletionRatio(svgUsage.Model)
+	tokens := decimal.NewFromInt(int64(svgUsage.InputTokens)).
+		Add(decimal.NewFromInt(int64(svgUsage.OutputTokens)).Mul(decimal.NewFromFloat(completionRatio)))
+	return tokens.Mul(decimal.NewFromFloat(modelRatio)).Mul(groupRatio), true
 }
 
 func composeTieredTextQuota(relayInfo *relaycommon.RelayInfo, summary textQuotaSummary, tieredQuota int, tieredResult *billingexpr.TieredResult) int {
@@ -378,7 +415,10 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		extraContent = append(extraContent, fmt.Sprintf("Audio Input 花费 %s", decimal.NewFromFloat(summary.AudioInputPrice).Div(decimal.NewFromInt(1000000)).Mul(decimal.NewFromInt(int64(summary.AudioTokens))).Mul(decimal.NewFromFloat(summary.GroupRatio)).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).String()))
 	}
 	if summary.ImageGenerationCallPrice > 0 {
-		extraContent = append(extraContent, fmt.Sprintf("Image Generation Call 花费 %s", decimal.NewFromFloat(summary.ImageGenerationCallPrice).Mul(decimal.NewFromFloat(summary.GroupRatio)).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).String()))
+		extraContent = append(extraContent, fmt.Sprintf("Image Generation Call %d 次，预览图 %d 张，花费 %s", summary.ImageGenerationCallCount, summary.ImageGenerationPartialImages, decimal.NewFromFloat(summary.ImageGenerationCallPrice).Mul(decimal.NewFromFloat(summary.GroupRatio)).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).String()))
+	}
+	if summary.SvgAuthoringQuota.IsPositive() {
+		extraContent = append(extraContent, fmt.Sprintf("SVG 生成 花费 %s", summary.SvgAuthoringQuota.String()))
 	}
 
 	if summary.TotalTokens == 0 {
@@ -447,6 +487,11 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	if summary.ImageGenerationCallPrice > 0 {
 		other["image_generation_call"] = true
 		other["image_generation_call_price"] = summary.ImageGenerationCallPrice
+		other["image_generation_call_count"] = summary.ImageGenerationCallCount
+		other["image_generation_partial_images"] = summary.ImageGenerationPartialImages
+	}
+	if summary.SvgAuthoringQuota.IsPositive() {
+		other["svg_authoring_quota"] = summary.SvgAuthoringQuota.InexactFloat64()
 	}
 	if summary.CacheCreationTokens > 0 {
 		other["cache_creation_tokens"] = summary.CacheCreationTokens

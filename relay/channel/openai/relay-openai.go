@@ -20,6 +20,7 @@ import (
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
+	"github.com/tidwall/gjson"
 )
 
 func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool) error {
@@ -584,18 +585,35 @@ func OpenaiHandlerWithUsage(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 	// because the upstream has already consumed resources and returned content
 	// We should still perform billing even if parsing fails
 	// format
-	if usageResp.InputTokens > 0 {
-		usageResp.PromptTokens += usageResp.InputTokens
-	}
-	if usageResp.OutputTokens > 0 {
-		usageResp.CompletionTokens += usageResp.OutputTokens
-	}
-	if usageResp.InputTokensDetails != nil {
-		usageResp.PromptTokensDetails.ImageTokens += usageResp.InputTokensDetails.ImageTokens
-		usageResp.PromptTokensDetails.TextTokens += usageResp.InputTokensDetails.TextTokens
-	}
+	normalizeImageUsage(&usageResp.Usage)
+	recordImageSvgUsage(info, responseBody)
 	applyUsagePostProcessing(info, &usageResp.Usage, responseBody)
 	return &usageResp.Usage, nil
+}
+
+func normalizeImageUsage(usage *dto.Usage) {
+	if usage.InputTokens > 0 {
+		usage.PromptTokens += usage.InputTokens
+	}
+	if usage.OutputTokens > 0 {
+		usage.CompletionTokens += usage.OutputTokens
+	}
+	if usage.InputTokensDetails != nil {
+		usage.PromptTokensDetails.ImageTokens += usage.InputTokensDetails.ImageTokens
+		usage.PromptTokensDetails.TextTokens += usage.InputTokensDetails.TextTokens
+	}
+}
+
+func recordImageSvgUsage(info *relaycommon.RelayInfo, responseBody []byte) {
+	svgUsage := gjson.GetBytes(responseBody, "svg_usage")
+	if info == nil || !svgUsage.IsObject() {
+		return
+	}
+	var svg dto.ImageSvgUsage
+	if err := common.UnmarshalJsonStr(svgUsage.Raw, &svg); err != nil {
+		return
+	}
+	info.ImageGenerationUsage.RecordSvgUsage(svg)
 }
 
 func applyUsagePostProcessing(info *relaycommon.RelayInfo, usage *dto.Usage, responseBody []byte) {

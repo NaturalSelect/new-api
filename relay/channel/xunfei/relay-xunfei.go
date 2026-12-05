@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -14,6 +15,8 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/pkg/trafficcapture"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/samber/lo"
@@ -128,9 +131,9 @@ func buildXunfeiAuthUrl(hostUrl string, apiKey, apiSecret string) string {
 	return callUrl
 }
 
-func xunfeiStreamHandler(c *gin.Context, textRequest dto.GeneralOpenAIRequest, appId string, apiSecret string, apiKey string) (*dto.Usage, *types.NewAPIError) {
+func xunfeiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, textRequest dto.GeneralOpenAIRequest, appId string, apiSecret string, apiKey string) (*dto.Usage, *types.NewAPIError) {
 	domain, authUrl := getXunfeiAuthUrl(c, apiKey, apiSecret, textRequest.Model)
-	dataChan, stopChan, err := xunfeiMakeRequest(textRequest, domain, authUrl, appId)
+	dataChan, stopChan, err := xunfeiMakeRequest(c, info, textRequest, domain, authUrl, appId)
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeDoRequestFailed)
 	}
@@ -158,9 +161,9 @@ func xunfeiStreamHandler(c *gin.Context, textRequest dto.GeneralOpenAIRequest, a
 	return &usage, nil
 }
 
-func xunfeiHandler(c *gin.Context, textRequest dto.GeneralOpenAIRequest, appId string, apiSecret string, apiKey string) (*dto.Usage, *types.NewAPIError) {
+func xunfeiHandler(c *gin.Context, info *relaycommon.RelayInfo, textRequest dto.GeneralOpenAIRequest, appId string, apiSecret string, apiKey string) (*dto.Usage, *types.NewAPIError) {
 	domain, authUrl := getXunfeiAuthUrl(c, apiKey, apiSecret, textRequest.Model)
-	dataChan, stopChan, err := xunfeiMakeRequest(textRequest, domain, authUrl, appId)
+	dataChan, stopChan, err := xunfeiMakeRequest(c, info, textRequest, domain, authUrl, appId)
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeDoRequestFailed)
 	}
@@ -200,18 +203,44 @@ func xunfeiHandler(c *gin.Context, textRequest dto.GeneralOpenAIRequest, appId s
 	return &usage, nil
 }
 
-func xunfeiMakeRequest(textRequest dto.GeneralOpenAIRequest, domain, authUrl, appId string) (chan XunfeiChatResponse, chan bool, error) {
+func xunfeiMakeRequest(c *gin.Context, info *relaycommon.RelayInfo, textRequest dto.GeneralOpenAIRequest, domain, authUrl, appId string) (chan XunfeiChatResponse, chan bool, error) {
+	var upstreamCapture *trafficcapture.UpstreamRecorder
+	if session, ok := common.GetContextKeyType[*trafficcapture.Session](c, constant.ContextKeyTrafficCapture); ok && info != nil {
+		upstreamCapture = session.BeginUpstreamExchange(trafficcapture.MethodWebSocket, authUrl, nil, info.RetryIndex, info.ChannelId, info.ChannelType)
+	}
 	d := websocket.Dialer{
 		HandshakeTimeout: 5 * time.Second,
 	}
 	conn, resp, err := d.Dial(authUrl, nil)
+	if resp != nil {
+		upstreamCapture.SetResponseHeaders(resp.Header)
+		if resp.Body != nil {
+			if err != nil || resp.StatusCode != 101 {
+				upstreamCapture.CopyResponseBody(resp.Body)
+			}
+			_ = resp.Body.Close()
+		}
+	}
 	if err != nil || resp.StatusCode != 101 {
+		if resp != nil {
+			upstreamCapture.SetStatus(resp.StatusCode)
+		}
+		upstreamCapture.SetError(err)
 		return nil, nil, err
 	}
 
 	data := requestOpenAI2Xunfei(textRequest, appId, domain)
-	err = conn.WriteJSON(data)
+	payload, err := common.Marshal(data)
 	if err != nil {
+		upstreamCapture.SetError(err)
+		_ = conn.Close()
+		return nil, nil, err
+	}
+	upstreamCapture.WriteRequest(payload)
+	err = conn.WriteMessage(websocket.TextMessage, payload)
+	if err != nil {
+		upstreamCapture.SetError(err)
+		_ = conn.Close()
 		return nil, nil, err
 	}
 
@@ -224,12 +253,16 @@ func xunfeiMakeRequest(textRequest dto.GeneralOpenAIRequest, domain, authUrl, ap
 		for {
 			_, msg, err := conn.ReadMessage()
 			if err != nil {
+				upstreamCapture.SetError(err)
 				common.SysLog("error reading stream response: " + err.Error())
 				break
 			}
+			upstreamCapture.SetStatus(http.StatusOK)
+			upstreamCapture.WriteResponseFrame(msg)
 			var response XunfeiChatResponse
 			err = json.Unmarshal(msg, &response)
 			if err != nil {
+				upstreamCapture.SetError(err)
 				common.SysLog("error unmarshalling stream response: " + err.Error())
 				break
 			}

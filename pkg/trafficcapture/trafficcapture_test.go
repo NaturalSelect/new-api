@@ -201,6 +201,15 @@ func TestMaskURL(t *testing.T) {
 	require.Equal(t, "", MaskURL(nil))
 }
 
+func TestMaskRawURL(t *testing.T) {
+	require.Equal(t,
+		"wss://example.com/v1/responses?api-version=1&key=***WXYZ&authorization=***cdef",
+		MaskRawURL("wss://example.com/v1/responses?api-version=1&key=AIzaSyABCDEFGHIJKLMNWXYZ&authorization=hmac-1234567890abcdef"),
+	)
+	require.Equal(t, "://bad-url", MaskRawURL("://bad-url?key=secret-value"))
+	require.Equal(t, "", MaskRawURL(""))
+}
+
 func TestCodecRoundTrip(t *testing.T) {
 	original := Record{
 		Version:    RecordVersion,
@@ -318,4 +327,70 @@ func TestSessionReleaseReturnsInflightBudget(t *testing.T) {
 	_, _ = discarded.ClientResponseBuffer().Write([]byte("hello"))
 	discarded.Discard()
 	require.Equal(t, startingInflight, inflightBytes.Load())
+}
+
+func TestSessionBeginUpstreamExchangeRecordsFramesAndMasksSecrets(t *testing.T) {
+	startingInflight := inflightBytes.Load()
+	session := NewSession(1024, true)
+
+	reqHeaders := http.Header{"Authorization": {"Bearer sk-abcdefghijklmnop"}, "OpenAI-Beta": {"responses=v1"}}
+	respHeaders := http.Header{"Upgrade": {"websocket"}, "Set-Cookie": {"sid=0123456789abcdef"}}
+
+	recorder := session.BeginUpstreamExchange(MethodWebSocket, "wss://api.example.com/v1/responses?key=AIzaSyABCDEFGHIJKLMNWXYZ", reqHeaders, 1, 9, 2)
+	recorder.WriteRequest([]byte(`{"type":"response.create","model":"gpt-5"}`))
+	recorder.SetResponseHeaders(respHeaders)
+	recorder.SetStatus(http.StatusOK)
+	recorder.WriteResponseFrame([]byte(`{"type":"response.created"}`))
+	recorder.WriteResponseFrame([]byte(`{"type":"response.completed"}`))
+
+	rec := session.BuildRecord(RecordMeta{RequestId: "ws-rid"}, ClientInput{Method: http.MethodPost, Status: http.StatusOK})
+	require.Equal(t, startingInflight, inflightBytes.Load())
+	require.Len(t, rec.Upstream, 1)
+
+	attempt := rec.Upstream[0]
+	require.Equal(t, MethodWebSocket, attempt.Method)
+	require.Equal(t, "wss://api.example.com/v1/responses?key=***WXYZ", attempt.Url)
+	require.Equal(t, 1, attempt.RetryIndex)
+	require.Equal(t, 9, attempt.ChannelId)
+	require.Equal(t, 2, attempt.ChannelType)
+	require.Equal(t, http.StatusOK, attempt.Status)
+	require.Empty(t, attempt.Error)
+	require.Equal(t, []string{"***mnop"}, attempt.RequestHeaders["Authorization"])
+	require.Equal(t, []string{"responses=v1"}, attempt.RequestHeaders["OpenAI-Beta"])
+	require.Equal(t, []string{"websocket"}, attempt.ResponseHeaders["Upgrade"])
+	require.Equal(t, []string{"***cdef"}, attempt.ResponseHeaders["Set-Cookie"])
+	require.Equal(t, `{"type":"response.create","model":"gpt-5"}`, attempt.RequestBody.Data)
+	require.Equal(t, "{\"type\":\"response.created\"}\n{\"type\":\"response.completed\"}", attempt.ResponseBody.Data)
+}
+
+func TestUpstreamRecorderCopyResponseBodyRespectsLimit(t *testing.T) {
+	session := NewSession(5, true)
+	short := session.BeginUpstreamExchange(MethodWebSocket, "wss://example.com/short", nil, 0, 1, 1)
+	short.CopyResponseBody(strings.NewReader("abc"))
+
+	long := session.BeginUpstreamExchange(MethodWebSocket, "wss://example.com/long", nil, 1, 1, 1)
+	long.CopyResponseBody(strings.NewReader("0123456789"))
+
+	rec := session.BuildRecord(RecordMeta{}, ClientInput{})
+	require.Len(t, rec.Upstream, 2)
+	require.Equal(t, "abc", rec.Upstream[0].ResponseBody.Data)
+	require.False(t, rec.Upstream[0].ResponseBody.Truncated)
+	require.Equal(t, "01234", rec.Upstream[1].ResponseBody.Data)
+	require.True(t, rec.Upstream[1].ResponseBody.Truncated)
+}
+
+func TestUpstreamExchangeDisabledAndNilRecorderAreNoOps(t *testing.T) {
+	session := NewSession(1024, false)
+	recorder := session.BeginUpstreamExchange(MethodWebSocket, "wss://example.com", nil, 0, 1, 1)
+	require.Nil(t, recorder)
+
+	recorder.WriteRequest([]byte("req"))
+	recorder.WriteResponse([]byte("resp"))
+	recorder.WriteResponseFrame([]byte("frame"))
+	recorder.CopyResponseBody(strings.NewReader("body"))
+	recorder.SetStatus(http.StatusBadGateway)
+	recorder.SetResponseHeaders(http.Header{"X-Test": {"1"}})
+	recorder.SetError(io.EOF)
+
+	require.Empty(t, session.BuildRecord(RecordMeta{}, ClientInput{}).Upstream)
 }

@@ -10,7 +10,10 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/pkg/trafficcapture"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
@@ -209,17 +212,36 @@ func handleTTSWebSocketResponse(c *gin.Context, requestURL string, volcRequest V
 	header := http.Header{}
 	header.Set("Authorization", fmt.Sprintf("Bearer;%s", token))
 
+	var upstreamCapture *trafficcapture.UpstreamRecorder
+	if session, ok := common.GetContextKeyType[*trafficcapture.Session](c, constant.ContextKeyTrafficCapture); ok {
+		upstreamCapture = session.BeginUpstreamExchange(trafficcapture.MethodWebSocket, requestURL, header, info.RetryIndex, info.ChannelId, info.ChannelType)
+	}
+
 	conn, resp, dialErr := websocket.DefaultDialer.DialContext(context.Background(), requestURL, header)
+	if resp != nil {
+		upstreamCapture.SetResponseHeaders(resp.Header)
+		if resp.Body != nil {
+			if dialErr != nil {
+				upstreamCapture.CopyResponseBody(resp.Body)
+			}
+			_ = resp.Body.Close()
+		}
+	}
 	if dialErr != nil {
 		if resp != nil {
+			upstreamCapture.SetStatus(resp.StatusCode)
+			err := fmt.Errorf("failed to connect to websocket: %w, status: %d", dialErr, resp.StatusCode)
+			upstreamCapture.SetError(err)
 			return nil, types.NewErrorWithStatusCode(
-				fmt.Errorf("failed to connect to websocket: %w, status: %d", dialErr, resp.StatusCode),
+				err,
 				types.ErrorCodeBadResponseStatusCode,
 				http.StatusBadGateway,
 			)
 		}
+		err := fmt.Errorf("failed to connect to websocket: %w", dialErr)
+		upstreamCapture.SetError(err)
 		return nil, types.NewErrorWithStatusCode(
-			fmt.Errorf("failed to connect to websocket: %w", dialErr),
+			err,
 			types.ErrorCodeBadResponseStatusCode,
 			http.StatusBadGateway,
 		)
@@ -235,9 +257,12 @@ func handleTTSWebSocketResponse(c *gin.Context, requestURL string, volcRequest V
 		)
 	}
 
+	upstreamCapture.WriteRequest(payload)
 	if sendErr := FullClientRequest(conn, payload); sendErr != nil {
+		err := fmt.Errorf("failed to send request: %w", sendErr)
+		upstreamCapture.SetError(err)
 		return nil, types.NewErrorWithStatusCode(
-			fmt.Errorf("failed to send request: %w", sendErr),
+			err,
 			types.ErrorCodeBadRequestBody,
 			http.StatusInternalServerError,
 		)
@@ -253,8 +278,10 @@ func handleTTSWebSocketResponse(c *gin.Context, requestURL string, volcRequest V
 			if websocket.IsCloseError(recvErr, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
 				break
 			}
+			err := fmt.Errorf("failed to receive message: %w", recvErr)
+			upstreamCapture.SetError(err)
 			return nil, types.NewErrorWithStatusCode(
-				fmt.Errorf("failed to receive message: %w", recvErr),
+				err,
 				types.ErrorCodeBadResponse,
 				http.StatusInternalServerError,
 			)
@@ -262,8 +289,12 @@ func handleTTSWebSocketResponse(c *gin.Context, requestURL string, volcRequest V
 
 		switch msg.MsgType {
 		case MsgTypeError:
+			upstreamCapture.SetStatus(http.StatusBadRequest)
+			upstreamCapture.WriteResponse(msg.Payload)
+			err := fmt.Errorf("received error from server: code=%d, %s", msg.ErrorCode, string(msg.Payload))
+			upstreamCapture.SetError(err)
 			return nil, types.NewErrorWithStatusCode(
-				fmt.Errorf("received error from server: code=%d, %s", msg.ErrorCode, string(msg.Payload)),
+				err,
 				types.ErrorCodeBadResponse,
 				http.StatusBadRequest,
 			)
@@ -271,6 +302,7 @@ func handleTTSWebSocketResponse(c *gin.Context, requestURL string, volcRequest V
 			continue
 		case MsgTypeAudioOnlyServer:
 			if len(msg.Payload) > 0 {
+				upstreamCapture.WriteResponse(msg.Payload)
 				if _, writeErr := c.Writer.Write(msg.Payload); writeErr != nil {
 					return nil, types.NewErrorWithStatusCode(
 						fmt.Errorf("failed to write audio data: %w", writeErr),
@@ -282,6 +314,7 @@ func handleTTSWebSocketResponse(c *gin.Context, requestURL string, volcRequest V
 			}
 
 			if msg.Sequence < 0 {
+				upstreamCapture.SetStatus(http.StatusOK)
 				c.Status(http.StatusOK)
 				usage = &dto.Usage{
 					PromptTokens:     info.GetEstimatePromptTokens(),
@@ -295,6 +328,7 @@ func handleTTSWebSocketResponse(c *gin.Context, requestURL string, volcRequest V
 		}
 	}
 
+	upstreamCapture.SetStatus(http.StatusOK)
 	c.Status(http.StatusOK)
 	usage = &dto.Usage{
 		PromptTokens:     info.GetEstimatePromptTokens(),

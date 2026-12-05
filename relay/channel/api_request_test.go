@@ -471,3 +471,61 @@ func TestDoRequest_WithoutSessionLeavesRequestAndResponseBodiesUntouched(t *test
 	require.NoError(t, err)
 	require.Equal(t, "plain", string(got))
 }
+
+func TestDoWssRequest_CapturesDialSuccessAndFailure(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("successful dial captures masked url, headers and 101 status", func(t *testing.T) {
+		upstream := newFakeResponsesSocketUpstream(t)
+		wsURL := "ws" + strings.TrimPrefix(upstream.url(), "http") + "/v1/realtime?key=AIzaSyABCDEFGHIJKLMNWXYZ"
+		adaptor := &fakeResponsesSocketAdaptor{url: wsURL}
+
+		c, info := newResponsesSocketTestContext(t)
+		info.RetryIndex = 1
+		info.ChannelType = 3
+		session := trafficcapture.NewSession(1024, true)
+		common.SetContextKey(c, constant.ContextKeyTrafficCapture, session)
+
+		conn, err := DoWssRequest(adaptor, c, info, nil)
+		require.NoError(t, err)
+		require.NoError(t, conn.Close())
+
+		rec := session.BuildRecord(trafficcapture.RecordMeta{}, trafficcapture.ClientInput{})
+		require.Len(t, rec.Upstream, 1)
+		att := rec.Upstream[0]
+		require.Equal(t, trafficcapture.MethodWebSocket, att.Method)
+		require.Contains(t, att.Url, "key=***WXYZ")
+		require.NotContains(t, att.Url, "AIzaSy")
+		require.Equal(t, http.StatusSwitchingProtocols, att.Status)
+		require.Equal(t, []string{"***-key"}, att.RequestHeaders["Authorization"])
+		require.Equal(t, []string{"websocket"}, att.ResponseHeaders["Upgrade"])
+		require.Empty(t, att.Error)
+	})
+
+	t.Run("rejected handshake captures status, body and error", func(t *testing.T) {
+		rejecting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"forbidden"}`))
+		}))
+		defer rejecting.Close()
+
+		wsURL := "ws" + strings.TrimPrefix(rejecting.URL, "http") + "/v1/realtime"
+		adaptor := &fakeResponsesSocketAdaptor{url: wsURL}
+
+		c, info := newResponsesSocketTestContext(t)
+		session := trafficcapture.NewSession(1024, true)
+		common.SetContextKey(c, constant.ContextKeyTrafficCapture, session)
+
+		conn, err := DoWssRequest(adaptor, c, info, nil)
+		require.Error(t, err)
+		require.Nil(t, conn)
+
+		rec := session.BuildRecord(trafficcapture.RecordMeta{}, trafficcapture.ClientInput{})
+		require.Len(t, rec.Upstream, 1)
+		att := rec.Upstream[0]
+		require.Equal(t, trafficcapture.MethodWebSocket, att.Method)
+		require.Equal(t, http.StatusForbidden, att.Status)
+		require.Equal(t, `{"error":"forbidden"}`, att.ResponseBody.Data)
+		require.NotEmpty(t, att.Error)
+	})
+}

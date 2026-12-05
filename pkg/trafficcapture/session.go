@@ -1,6 +1,7 @@
 package trafficcapture
 
 import (
+	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -66,19 +67,31 @@ func (s *Session) BeginUpstream(req *http.Request, retryIndex, channelId, channe
 	if s == nil || !s.captureUpstream {
 		return nil
 	}
+	recorder := s.newUpstreamRecorder(req.Method, MaskURL(req.URL), req.Header, retryIndex, channelId, channelType)
+	if req.Body != nil && req.Body != http.NoBody {
+		req.Body = TeeReadCloser(req.Body, recorder.reqBody)
+	}
+	return recorder
+}
+
+func (s *Session) BeginUpstreamExchange(method, rawURL string, reqHeaders http.Header, retryIndex, channelId, channelType int) *UpstreamRecorder {
+	if s == nil || !s.captureUpstream {
+		return nil
+	}
+	return s.newUpstreamRecorder(method, MaskRawURL(rawURL), reqHeaders, retryIndex, channelId, channelType)
+}
+
+func (s *Session) newUpstreamRecorder(method, maskedURL string, reqHeaders http.Header, retryIndex, channelId, channelType int) *UpstreamRecorder {
 	recorder := &UpstreamRecorder{
 		session:     s,
 		retryIndex:  retryIndex,
 		channelId:   channelId,
 		channelType: channelType,
-		method:      req.Method,
-		url:         MaskURL(req.URL),
-		reqHeaders:  MaskHeaders(req.Header),
+		method:      method,
+		url:         maskedURL,
+		reqHeaders:  MaskHeaders(reqHeaders),
 		reqBody:     NewBoundedBuffer(s.start, s.maxBodyBytes),
 		respBody:    NewBoundedBuffer(s.start, s.maxBodyBytes),
-	}
-	if req.Body != nil && req.Body != http.NoBody {
-		req.Body = TeeReadCloser(req.Body, recorder.reqBody)
 	}
 	s.mu.Lock()
 	s.attempts = append(s.attempts, recorder)
@@ -148,10 +161,11 @@ type UpstreamRecorder struct {
 	reqBody     *BoundedBuffer
 	respBody    *BoundedBuffer
 
-	mu          sync.Mutex
-	status      int
-	respHeaders map[string][]string
-	errText     string
+	mu             sync.Mutex
+	status         int
+	respHeaders    map[string][]string
+	errText        string
+	wroteRespFrame bool
 }
 
 // Finish records the outcome of client.Do and wraps resp.Body so the bytes the handler
@@ -172,6 +186,73 @@ func (u *UpstreamRecorder) Finish(resp *http.Response, err error) {
 	if resp != nil && resp.Body != nil {
 		resp.Body = TeeReadCloser(resp.Body, u.respBody)
 	}
+}
+
+func (u *UpstreamRecorder) WriteRequest(p []byte) {
+	if u == nil || len(p) == 0 {
+		return
+	}
+	_, _ = u.reqBody.Write(p)
+}
+
+func (u *UpstreamRecorder) WriteResponse(p []byte) {
+	if u == nil || len(p) == 0 {
+		return
+	}
+	_, _ = u.respBody.Write(p)
+}
+
+func (u *UpstreamRecorder) WriteResponseFrame(frame []byte) {
+	if u == nil || len(frame) == 0 {
+		return
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.wroteRespFrame {
+		_, _ = u.respBody.Write([]byte{'\n'})
+	} else {
+		u.wroteRespFrame = true
+	}
+	_, _ = u.respBody.Write(frame)
+}
+
+func (u *UpstreamRecorder) CopyResponseBody(r io.Reader) {
+	if u == nil || r == nil {
+		return
+	}
+	limit := u.session.maxBodyBytes
+	if limit < 0 {
+		limit = 0
+	}
+	// NOTE: Reading one byte past the limit marks truncation without loading an unbounded body.
+	_, _ = io.Copy(u.respBody, io.LimitReader(r, limit+1))
+}
+
+func (u *UpstreamRecorder) SetStatus(status int) {
+	if u == nil {
+		return
+	}
+	u.mu.Lock()
+	u.status = status
+	u.mu.Unlock()
+}
+
+func (u *UpstreamRecorder) SetResponseHeaders(headers http.Header) {
+	if u == nil || headers == nil {
+		return
+	}
+	u.mu.Lock()
+	u.respHeaders = MaskHeaders(headers)
+	u.mu.Unlock()
+}
+
+func (u *UpstreamRecorder) SetError(err error) {
+	if u == nil || err == nil {
+		return
+	}
+	u.mu.Lock()
+	u.errText = err.Error()
+	u.mu.Unlock()
 }
 
 func (u *UpstreamRecorder) snapshot() UpstreamAttempt {

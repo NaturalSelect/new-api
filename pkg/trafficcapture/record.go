@@ -1,9 +1,10 @@
 package trafficcapture
 
 const (
-	RecordVersion  = 1
-	EncodingText   = "text"
-	EncodingBase64 = "base64"
+	RecordVersion   = 1
+	EncodingText    = "text"
+	EncodingBase64  = "base64"
+	MethodWebSocket = "WS"
 )
 
 // Record is the full picture of one relayed request: what the client sent and received,

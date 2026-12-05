@@ -39,8 +39,9 @@ var sensitiveQueryParams = map[string]struct{}{
 	"api_key":      {},
 	"apikey":       {},
 	"access_token": {},
-	"token":        {},
-	"signature":    {},
+	"token":         {},
+	"signature":     {},
+	"authorization": {},
 }
 
 // MaskHeaders returns a copy of h where credential-bearing headers keep only a short tail,
@@ -70,6 +71,18 @@ func MaskURL(u *url.URL) string {
 	masked := *u
 	masked.RawQuery = maskRawQuery(u.RawQuery)
 	return masked.Redacted()
+}
+
+func MaskRawURL(rawURL string) string {
+	if rawURL == "" {
+		return ""
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		base, _, _ := strings.Cut(rawURL, "?")
+		return base
+	}
+	return MaskURL(parsed)
 }
 
 func isSensitiveHeader(name string) bool {

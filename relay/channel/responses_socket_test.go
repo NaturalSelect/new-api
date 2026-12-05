@@ -11,6 +11,9 @@ import (
 	"sync"
 	"testing"
 
+	common2 "github.com/QuantumNous/new-api/common"
+	constant2 "github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/trafficcapture"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 
 	"github.com/gin-gonic/gin"
@@ -383,4 +386,224 @@ func TestToWebSocketURL(t *testing.T) {
 
 func TestFormatSSEDataStripsLineBreaks(t *testing.T) {
 	require.Equal(t, "data: {\"a\":1}\n\n", string(formatSSEData([]byte("{\"a\":\r\n1}"))))
+}
+
+func TestDoResponsesSocketRequestCapturesNewAndReusedAttempts(t *testing.T) {
+	upstream := newFakeResponsesSocketUpstream(t,
+		`{"type":"response.created"}`,
+		`{"type":"response.output_text.delta","delta":"hi"}`,
+		`{"type":"response.completed","response":{"id":"resp_1"}}`,
+	)
+	adaptor := &fakeResponsesSocketAdaptor{url: upstream.url() + "/v1/responses?key=AIzaSyABCDEFGHIJKLMNWXYZ"}
+	turn := &relaycommon.ResponsesSocketTurn{StreamID: "lane-1", Upstream: relaycommon.NewResponsesUpstreamSocket()}
+	defer turn.Upstream.Close()
+
+	// Round 1: new WebSocket handshake + event stream
+	c1, info1 := newResponsesSocketTestContext(t)
+	info1.RetryIndex = 1
+	info1.ChannelType = 2
+	session1 := trafficcapture.NewSession(4096, true)
+	common2.SetContextKey(c1, constant2.ContextKeyTrafficCapture, session1)
+
+	resp1, served1, err := DoResponsesSocketRequest(adaptor, c1, info1, turn, strings.NewReader(`{"model":"gpt-5","input":"hi","stream":true}`))
+	require.NoError(t, err)
+	require.True(t, served1)
+	_ = readSSEDataLines(t, resp1.Body)
+	require.NoError(t, resp1.Body.Close())
+
+	rec1 := session1.BuildRecord(trafficcapture.RecordMeta{}, trafficcapture.ClientInput{})
+	require.Len(t, rec1.Upstream, 1)
+	att1 := rec1.Upstream[0]
+	require.Equal(t, trafficcapture.MethodWebSocket, att1.Method)
+	require.True(t, strings.HasPrefix(att1.Url, "ws://"))
+	require.Contains(t, att1.Url, "key=***WXYZ")
+	require.NotContains(t, att1.Url, "AIzaSy")
+	require.Equal(t, 1, att1.RetryIndex)
+	require.Equal(t, 7, att1.ChannelId)
+	require.Equal(t, 2, att1.ChannelType)
+	require.Equal(t, http.StatusOK, att1.Status)
+	require.Empty(t, att1.Error)
+	require.Equal(t, []string{"***-key"}, att1.RequestHeaders["Authorization"])
+	require.Equal(t, []string{"websocket"}, att1.ResponseHeaders["Upgrade"])
+	require.Equal(t, "response.create", gjson.Get(att1.RequestBody.Data, "type").String())
+	require.Equal(t, "lane-1", gjson.Get(att1.RequestBody.Data, "stream_id").String())
+	require.Equal(t,
+		"{\"type\":\"response.created\"}\n{\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\"}}",
+		att1.ResponseBody.Data,
+	)
+
+	// Round 2: reused connection (no new handshake)
+	c2, info2 := newResponsesSocketTestContext(t)
+	info2.ChannelType = 2
+	session2 := trafficcapture.NewSession(4096, true)
+	common2.SetContextKey(c2, constant2.ContextKeyTrafficCapture, session2)
+
+	resp2, served2, err := DoResponsesSocketRequest(adaptor, c2, info2, turn, strings.NewReader(`{"model":"gpt-5","input":"again","stream":true}`))
+	require.NoError(t, err)
+	require.True(t, served2)
+	_ = readSSEDataLines(t, resp2.Body)
+	require.NoError(t, resp2.Body.Close())
+
+	rec2 := session2.BuildRecord(trafficcapture.RecordMeta{}, trafficcapture.ClientInput{})
+	require.Len(t, rec2.Upstream, 1)
+	att2 := rec2.Upstream[0]
+	require.Equal(t, trafficcapture.MethodWebSocket, att2.Method)
+	require.True(t, strings.HasPrefix(att2.Url, "ws://"))
+	require.Contains(t, att2.Url, "key=***WXYZ")
+	require.Empty(t, att2.RequestHeaders)
+	require.Empty(t, att2.ResponseHeaders)
+	require.Equal(t, http.StatusOK, att2.Status)
+	require.Equal(t, "again", gjson.Get(att2.RequestBody.Data, "input").String())
+	require.Equal(t,
+		"{\"type\":\"response.created\"}\n{\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\"}}",
+		att2.ResponseBody.Data,
+	)
+}
+
+func TestDoResponsesSocketRequestCapturesDialFailureWithHandshakeResponse(t *testing.T) {
+	rejectingServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Upstream-Trace", "trace-404")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":"websocket unsupported"}`))
+	}))
+	defer rejectingServer.Close()
+
+	adaptor := &fakeResponsesSocketAdaptor{url: rejectingServer.URL + "/v1/responses"}
+	turn := &relaycommon.ResponsesSocketTurn{Upstream: relaycommon.NewResponsesUpstreamSocket()}
+	defer turn.Upstream.Close()
+
+	c, info := newResponsesSocketTestContext(t)
+	info.RetryIndex = 0
+	info.ChannelType = 1
+	session := trafficcapture.NewSession(4096, true)
+	common2.SetContextKey(c, constant2.ContextKeyTrafficCapture, session)
+
+	resp, served, err := DoResponsesSocketRequest(adaptor, c, info, turn, strings.NewReader(`{"model":"gpt-5"}`))
+	require.NoError(t, err)
+	require.False(t, served)
+	require.Nil(t, resp)
+
+	rec := session.BuildRecord(trafficcapture.RecordMeta{}, trafficcapture.ClientInput{})
+	require.Len(t, rec.Upstream, 1)
+	att := rec.Upstream[0]
+	require.Equal(t, trafficcapture.MethodWebSocket, att.Method)
+	require.True(t, strings.HasPrefix(att.Url, "ws://"))
+	require.Equal(t, http.StatusNotFound, att.Status)
+	require.Contains(t, att.Error, "websocket handshake rejected with status 404")
+	require.Equal(t, []string{"***-key"}, att.RequestHeaders["Authorization"])
+	require.Equal(t, []string{"trace-404"}, att.ResponseHeaders["X-Upstream-Trace"])
+	require.Equal(t, `{"error":"websocket unsupported"}`, att.ResponseBody.Data)
+
+	// Once the channel is marked HTTP-only, subsequent turns make no dial attempt and record none.
+	c2, info2 := newResponsesSocketTestContext(t)
+	session2 := trafficcapture.NewSession(4096, true)
+	common2.SetContextKey(c2, constant2.ContextKeyTrafficCapture, session2)
+	_, served2, err := DoResponsesSocketRequest(adaptor, c2, info2, turn, strings.NewReader(`{"model":"gpt-5"}`))
+	require.NoError(t, err)
+	require.False(t, served2)
+	require.Empty(t, session2.BuildRecord(trafficcapture.RecordMeta{}, trafficcapture.ClientInput{}).Upstream)
+}
+
+func TestDoResponsesSocketRequestCapturesContinuationRetryAsTwoAttempts(t *testing.T) {
+	upstream := newFakeResponsesSocketUpstream(t)
+	upstream.setReplyFor(func(frame []byte) []string {
+		if gjson.GetBytes(frame, "previous_response_id").Exists() {
+			return []string{`{"type":"error","status":404,"error":{"code":"previous_response_not_found","message":"unknown response"}}`}
+		}
+		return []string{
+			`{"type":"response.created"}`,
+			`{"type":"response.completed","response":{"id":"resp_1"}}`,
+		}
+	})
+	adaptor := &fakeResponsesSocketAdaptor{url: upstream.url()}
+	turn := &relaycommon.ResponsesSocketTurn{Upstream: relaycommon.NewResponsesUpstreamSocket()}
+	defer turn.Upstream.Close()
+
+	runResponsesSocketTurn(t, adaptor, turn, 7, firstTurnBody)
+	turn.Continuation = &relaycommon.ResponsesSocketContinuation{PreviousResponseID: "resp_1", NewInput: []byte(secondTurnNew)}
+
+	c, info := newResponsesSocketTestContext(t)
+	session := trafficcapture.NewSession(4096, true)
+	common2.SetContextKey(c, constant2.ContextKeyTrafficCapture, session)
+
+	resp, served, err := DoResponsesSocketRequest(adaptor, c, info, turn, strings.NewReader(secondTurnBody))
+	require.NoError(t, err)
+	require.True(t, served)
+	_ = readSSEDataLines(t, resp.Body)
+	require.NoError(t, resp.Body.Close())
+
+	rec := session.BuildRecord(trafficcapture.RecordMeta{}, trafficcapture.ClientInput{})
+	require.Len(t, rec.Upstream, 2)
+
+	require.Equal(t, http.StatusNotFound, rec.Upstream[0].Status)
+	require.Equal(t, "resp_1", gjson.Get(rec.Upstream[0].RequestBody.Data, "previous_response_id").String())
+	require.Contains(t, rec.Upstream[0].ResponseBody.Data, "previous_response_not_found")
+
+	require.Equal(t, http.StatusOK, rec.Upstream[1].Status)
+	require.False(t, gjson.Get(rec.Upstream[1].RequestBody.Data, "previous_response_id").Exists())
+	require.Equal(t, "{\"type\":\"response.created\"}\n{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\"}}", rec.Upstream[1].ResponseBody.Data)
+}
+
+func TestDoResponsesSocketRequestCapturesErrorEventAndMidStreamDisconnect(t *testing.T) {
+	t.Run("error event captures status and raw payload", func(t *testing.T) {
+		errorFrame := `{"type":"error","status":429,"error":{"type":"rate_limit_error","message":"slow down"}}`
+		upstream := newFakeResponsesSocketUpstream(t, errorFrame)
+		adaptor := &fakeResponsesSocketAdaptor{url: upstream.url()}
+		turn := &relaycommon.ResponsesSocketTurn{Upstream: relaycommon.NewResponsesUpstreamSocket()}
+		defer turn.Upstream.Close()
+
+		c, info := newResponsesSocketTestContext(t)
+		session := trafficcapture.NewSession(4096, true)
+		common2.SetContextKey(c, constant2.ContextKeyTrafficCapture, session)
+
+		resp, served, err := DoResponsesSocketRequest(adaptor, c, info, turn, strings.NewReader(`{"model":"gpt-5"}`))
+		require.NoError(t, err)
+		require.True(t, served)
+		require.Equal(t, http.StatusTooManyRequests, resp.StatusCode)
+		_, _ = io.ReadAll(resp.Body)
+		require.NoError(t, resp.Body.Close())
+
+		rec := session.BuildRecord(trafficcapture.RecordMeta{}, trafficcapture.ClientInput{})
+		require.Len(t, rec.Upstream, 1)
+		require.Equal(t, http.StatusTooManyRequests, rec.Upstream[0].Status)
+		require.Empty(t, rec.Upstream[0].Error)
+		require.Equal(t, errorFrame, rec.Upstream[0].ResponseBody.Data)
+	})
+
+	t.Run("mid-stream disconnect records partial frames and error", func(t *testing.T) {
+		upgrader := websocket.Upgrader{}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+			_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created"}`))
+		}))
+		defer server.Close()
+
+		adaptor := &fakeResponsesSocketAdaptor{url: server.URL}
+		turn := &relaycommon.ResponsesSocketTurn{Upstream: relaycommon.NewResponsesUpstreamSocket()}
+		defer turn.Upstream.Close()
+
+		c, info := newResponsesSocketTestContext(t)
+		session := trafficcapture.NewSession(4096, true)
+		common2.SetContextKey(c, constant2.ContextKeyTrafficCapture, session)
+
+		resp, served, err := DoResponsesSocketRequest(adaptor, c, info, turn, strings.NewReader(`{"model":"gpt-5"}`))
+		require.NoError(t, err)
+		require.True(t, served)
+		_, readErr := io.ReadAll(resp.Body)
+		require.Error(t, readErr)
+		require.NoError(t, resp.Body.Close())
+
+		rec := session.BuildRecord(trafficcapture.RecordMeta{}, trafficcapture.ClientInput{})
+		require.Len(t, rec.Upstream, 1)
+		require.Equal(t, http.StatusOK, rec.Upstream[0].Status)
+		require.Equal(t, `{"type":"response.created"}`, rec.Upstream[0].ResponseBody.Data)
+		require.NotEmpty(t, rec.Upstream[0].Error)
+	})
 }

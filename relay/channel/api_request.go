@@ -427,9 +427,25 @@ func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		return nil, err
 	}
 	targetHeader.Set("Content-Type", c.Request.Header.Get("Content-Type"))
-	targetConn, _, err := websocket.DefaultDialer.Dial(fullRequestURL, targetHeader)
+	var upstreamCapture *trafficcapture.UpstreamRecorder
+	if session := getTrafficCaptureSession(c); session != nil {
+		upstreamCapture = session.BeginUpstreamExchange(trafficcapture.MethodWebSocket, fullRequestURL, targetHeader, info.RetryIndex, info.ChannelId, info.ChannelType)
+	}
+	targetConn, handshakeResp, err := websocket.DefaultDialer.Dial(fullRequestURL, targetHeader)
+	if handshakeResp != nil {
+		upstreamCapture.SetStatus(handshakeResp.StatusCode)
+		upstreamCapture.SetResponseHeaders(handshakeResp.Header)
+		if handshakeResp.Body != nil {
+			if err != nil {
+				upstreamCapture.CopyResponseBody(handshakeResp.Body)
+			}
+			_ = handshakeResp.Body.Close()
+		}
+	}
 	if err != nil {
-		return nil, fmt.Errorf("dial failed to %s: %w", fullRequestURL, err)
+		dialErr := fmt.Errorf("dial failed to %s: %w", fullRequestURL, err)
+		upstreamCapture.SetError(dialErr)
+		return nil, dialErr
 	}
 	// send request body
 	//all, err := io.ReadAll(requestBody)

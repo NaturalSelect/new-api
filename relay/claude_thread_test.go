@@ -1,0 +1,189 @@
+package relay
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/types"
+
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
+)
+
+const (
+	threadHelperCreateBody   = `{"model":"claude","max_tokens":10,"system":"be brief","messages":[{"role":"user","content":"hello"}],"thread":{"type":"create"}}`
+	threadHelperContinueBody = `{"model":"claude","max_tokens":10,"messages":[{"role":"user","content":"again"}],"thread":{"type":"continue","previous_message_id":"msg_h1"}}`
+)
+
+type threadUpstreamRequest struct {
+	beta string
+	body string
+}
+
+// threadUpstream answers every request with the next scripted status and an error body.
+type threadUpstream struct {
+	mu       sync.Mutex
+	statuses []int
+	requests []threadUpstreamRequest
+}
+
+func (u *threadUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	status := u.statuses[min(len(u.requests), len(u.statuses)-1)]
+	u.requests = append(u.requests, threadUpstreamRequest{beta: r.Header.Get("anthropic-beta"), body: string(body)})
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"refused"}}`))
+}
+
+func startThreadUpstream(t *testing.T, statuses ...int) (*threadUpstream, string) {
+	t.Helper()
+	upstream := &threadUpstream{statuses: statuses}
+	server := httptest.NewServer(upstream)
+	t.Cleanup(server.Close)
+	return upstream, server.URL
+}
+
+func threadChannelInfo(channelID int, key string, enabled bool) *relaycommon.RelayInfo {
+	return &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
+		ChannelId:      channelID,
+		ApiKey:         key,
+		ApiType:        constant.APITypeAnthropic,
+		ChannelSetting: dto.ChannelSettings{MessageThreadsEnabled: enabled},
+	}}
+}
+
+// completeThreadOnChannel answers a new thread as if channel had served it, so it becomes the holder of message msg_h1.
+func completeThreadOnChannel(t *testing.T, userID int, channel *relaycommon.RelayInfo) {
+	t.Helper()
+	_, turn := newMessageThreadContext(t, userID, threadHelperCreateBody)
+	require.Nil(t, turn.BeginAttempt(channel))
+	turn.Observe([]byte(`{"type":"message","id":"msg_h1","role":"assistant","content":[{"type":"text","text":"hi"}]}`))
+	turn.Commit()
+}
+
+// runClaudeHelper sends a thread request through ClaudeHelper to the Anthropic channel 12 served by upstreamURL.
+func runClaudeHelper(t *testing.T, userID int, upstreamURL string, channelSwitchOn bool, body string) *types.NewAPIError {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	service.InitHttpClient()
+	c := newThreadRequestContext(userID, body)
+	_, apiErr := service.BeginMessageThreadTurn(c)
+	require.Nil(t, apiErr)
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeAnthropic)
+	common.SetContextKey(c, constant.ContextKeyChannelId, 12)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstreamURL)
+	common.SetContextKey(c, constant.ContextKeyChannelKey, "sk-a")
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "claude")
+	common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{MessageThreadsEnabled: channelSwitchOn})
+
+	request, err := helper.GetAndValidateRequest(c, types.RelayFormatClaude)
+	require.NoError(t, err)
+	return ClaudeHelper(c, relaycommon.GenRelayInfoClaude(c, request))
+}
+
+func requireThreadHelperError(t *testing.T, apiErr *types.NewAPIError, status int, errorCode string) {
+	t.Helper()
+	require.NotNil(t, apiErr)
+	require.Equal(t, status, apiErr.StatusCode)
+	require.Equal(t, errorCode, gjson.GetBytes(apiErr.ToClaudeError().Details, "error_code").String())
+}
+
+func TestClaudeHelperSendsOnlyNewMessagesToTheChannelHoldingTheThread(t *testing.T) {
+	const userID = 7421
+	completeThreadOnChannel(t, userID, threadChannelInfo(12, "sk-a", true))
+	upstream, upstreamURL := startThreadUpstream(t, http.StatusNotFound, http.StatusBadRequest)
+
+	apiErr := runClaudeHelper(t, userID, upstreamURL, true, threadHelperContinueBody)
+
+	require.NotNil(t, apiErr)
+	require.Len(t, upstream.requests, 2, "the refused incremental request is resent once")
+
+	incremental := upstream.requests[0]
+	require.Contains(t, incremental.beta, messageThreadBeta)
+	require.Equal(t, "continue", gjson.Get(incremental.body, "thread.type").String())
+	require.Equal(t, "msg_h1", gjson.Get(incremental.body, "thread.previous_message_id").String())
+	require.JSONEq(t, `[{"role":"user","content":"again"}]`, gjson.Get(incremental.body, "messages").Raw)
+	require.False(t, gjson.Get(incremental.body, "system").Exists())
+	require.Equal(t, "claude", gjson.Get(incremental.body, "model").String())
+
+	full := upstream.requests[1]
+	require.Contains(t, full.beta, messageThreadBeta)
+	require.Equal(t, "create", gjson.Get(full.body, "thread.type").String())
+	require.Len(t, gjson.Get(full.body, "messages").Array(), 3)
+	require.Equal(t, "be brief", gjson.Get(full.body, "system").String())
+}
+
+func TestClaudeHelperSendsFullConversationToAChannelWithoutTheSwitch(t *testing.T) {
+	const userID = 7422
+	completeThreadOnChannel(t, userID, threadChannelInfo(99, "sk-z", false))
+	upstream, upstreamURL := startThreadUpstream(t, http.StatusBadRequest)
+
+	apiErr := runClaudeHelper(t, userID, upstreamURL, false, threadHelperContinueBody)
+
+	require.NotNil(t, apiErr)
+	require.Len(t, upstream.requests, 1)
+	request := upstream.requests[0]
+	require.Empty(t, request.beta, "a channel that does not take threads must not see the beta")
+	require.False(t, gjson.Get(request.body, "thread").Exists())
+	require.Len(t, gjson.Get(request.body, "messages").Array(), 3)
+	require.Equal(t, "be brief", gjson.Get(request.body, "system").String())
+}
+
+func TestClaudeHelperStartsANewThreadOnAChannelThatDoesNotHoldIt(t *testing.T) {
+	const userID = 7423
+	completeThreadOnChannel(t, userID, threadChannelInfo(99, "sk-z", true))
+	upstream, upstreamURL := startThreadUpstream(t, http.StatusBadRequest)
+
+	apiErr := runClaudeHelper(t, userID, upstreamURL, true, threadHelperContinueBody)
+
+	require.NotNil(t, apiErr)
+	require.Len(t, upstream.requests, 1)
+	require.Contains(t, upstream.requests[0].beta, messageThreadBeta)
+	require.Equal(t, "create", gjson.Get(upstream.requests[0].body, "thread.type").String())
+	require.Len(t, gjson.Get(upstream.requests[0].body, "messages").Array(), 3)
+}
+
+func TestClaudeHelperRefusesToContinueAnUnknownThreadWithoutTheSwitch(t *testing.T) {
+	upstream, upstreamURL := startThreadUpstream(t, http.StatusOK)
+
+	apiErr := runClaudeHelper(t, 7424, upstreamURL, false, threadHelperContinueBody)
+
+	requireThreadHelperError(t, apiErr, http.StatusNotFound, "thread_not_found")
+	require.Empty(t, upstream.requests)
+}
+
+func TestClaudeHelperPassesAnUnknownThreadToAChannelWithTheSwitch(t *testing.T) {
+	upstream, upstreamURL := startThreadUpstream(t, http.StatusNotFound)
+
+	apiErr := runClaudeHelper(t, 7425, upstreamURL, true, threadHelperContinueBody)
+
+	requireThreadHelperError(t, apiErr, http.StatusNotFound, "thread_not_found")
+	require.Len(t, upstream.requests, 1, "the gateway has no conversation to resend")
+	require.Equal(t, "continue", gjson.Get(upstream.requests[0].body, "thread.type").String())
+	require.Contains(t, upstream.requests[0].beta, messageThreadBeta)
+}
+
+func TestClaudeHelperLeavesRequestsWithoutThreadAlone(t *testing.T) {
+	upstream, upstreamURL := startThreadUpstream(t, http.StatusBadRequest)
+	body := strings.Replace(threadHelperCreateBody, `,"thread":{"type":"create"}`, "", 1)
+
+	apiErr := runClaudeHelper(t, 7426, upstreamURL, true, body)
+
+	require.NotNil(t, apiErr)
+	require.Len(t, upstream.requests, 1)
+	require.False(t, gjson.Get(upstream.requests[0].body, "thread").Exists())
+}

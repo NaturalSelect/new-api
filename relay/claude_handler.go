@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
@@ -24,6 +25,11 @@ import (
 func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 
 	info.InitChannelMeta(c)
+
+	threadTurn := service.MessageThreadTurnFrom(c)
+	if threadErr := threadTurn.BeginAttempt(info); threadErr != nil {
+		return threadErr
+	}
 
 	claudeReq, ok := info.Request.(*dto.ClaudeRequest)
 
@@ -149,6 +155,8 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	}
 
 	var requestBody io.Reader
+	// fullThreadJSON is set only when the body sent upstream was cut down to the new messages of a thread.
+	var fullThreadJSON []byte
 	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
@@ -187,6 +195,14 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 				return newAPIErrorFromParamOverride(err)
 			}
 		}
+		shapedJSON, incremental, err := threadTurn.ShapeUpstreamBody(jsonData)
+		if err != nil {
+			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+		}
+		if incremental {
+			fullThreadJSON = jsonData
+		}
+		jsonData = shapedJSON
 		relaycommon.ExtractUpstreamIdentity(jsonData, info)
 
 		logger.LogDebug(c, "requestBody: %s", jsonData)
@@ -209,6 +225,16 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 
 	if resp != nil {
 		httpResp = resp.(*http.Response)
+		if fullThreadJSON != nil && httpResp.StatusCode != http.StatusOK {
+			var resendCloser io.Closer
+			httpResp, resendCloser, newAPIError = resendRejectedThreadInFull(c, info, adaptor, threadTurn, httpResp, fullThreadJSON)
+			if resendCloser != nil {
+				defer resendCloser.Close()
+			}
+			if newAPIError != nil {
+				return newAPIError
+			}
+		}
 		info.IsStream = info.IsStream || strings.HasPrefix(httpResp.Header.Get("Content-Type"), "text/event-stream")
 		if httpResp.StatusCode != http.StatusOK {
 			newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
@@ -227,4 +253,34 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 
 	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
 	return nil
+}
+
+// resendRejectedThreadInFull answers an upstream that refused a request carrying only the new messages of a thread.
+// It returns the response to go on with, and the closer of the body it sent, which the caller closes after the response is read.
+func resendRejectedThreadInFull(c *gin.Context, info *relaycommon.RelayInfo, adaptor channel.Adaptor, threadTurn *service.MessageThreadTurn, rejected *http.Response, fullJSON []byte) (*http.Response, io.Closer, *types.NewAPIError) {
+	resendInFull, threadErr := threadTurn.RecoverRejectedContinue(rejected.StatusCode)
+	if threadErr != nil {
+		service.CloseResponseBodyGracefully(rejected)
+		return nil, nil, threadErr
+	}
+	if !resendInFull {
+		return rejected, nil, nil
+	}
+	// NOTE: Upstream may no longer hold the thread, so retry once with the full conversation.
+	service.CloseResponseBodyGracefully(rejected)
+	jsonData, _, err := threadTurn.ShapeUpstreamBody(fullJSON)
+	if err != nil {
+		return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	}
+	body, size, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
+	if err != nil {
+		return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	}
+	info.UpstreamRequestBodySize = size
+	resp, err := adaptor.DoRequest(c, info, body)
+	if err != nil {
+		closer.Close()
+		return nil, nil, types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+	}
+	return resp.(*http.Response), closer, nil
 }

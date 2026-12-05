@@ -129,6 +129,24 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 	}()
 
+	if relayFormat == types.RelayFormatClaude {
+		threadTurn, threadErr := service.BeginMessageThreadTurn(c)
+		if threadErr != nil {
+			newAPIError = threadErr
+			return
+		}
+		if threadTurn != nil {
+			finishThreadReply := relay.ObserveMessageThreadReply(c, threadTurn)
+			defer func() {
+				// NOTE: Runs before the error renderer above, which needs the client's own writer back.
+				finishThreadReply()
+				if newAPIError == nil {
+					threadTurn.Commit()
+				}
+			}()
+		}
+	}
+
 	request, err := helper.GetAndValidateRequest(c, relayFormat)
 	if err != nil {
 		// Map "request body too large" to 413 so clients can handle it correctly

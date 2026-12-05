@@ -19,6 +19,8 @@ type ChannelSettings struct {
 	SystemOneNoulJevForm *bool `json:"system_one_noul_jev_form,omitempty"` // 仅 Gemini 渠道的 System One 请求生效：noul 问题与答案按 jev 形式归一化；nil 视为开启
 
 	ResponsesWebSocketEnabled bool `json:"responses_websocket_enabled,omitempty"` // 仅 OpenAI / Codex 渠道生效：Responses WebSocket 会话使用上游 WebSocket，默认关闭即走 HTTP
+
+	MessageThreadsEnabled bool `json:"message_threads_enabled,omitempty"` // 仅 Anthropic 渠道生效：上游支持 message-threads-2026-08-12，续接线程只发新消息；默认关闭即由网关补全完整对话
 }
 
 func (s ChannelSettings) IsSystemOneNoulJevForm() bool {

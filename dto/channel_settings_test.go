@@ -51,6 +51,26 @@ func TestResponsesWebSocketEnabledDefaultsToOff(t *testing.T) {
 	})
 }
 
+func TestMessageThreadsEnabledDefaultsToOff(t *testing.T) {
+	t.Run("absent in JSON is off", func(t *testing.T) {
+		var s ChannelSettings
+		assert.NoError(t, common.Unmarshal([]byte(`{}`), &s))
+		assert.False(t, s.MessageThreadsEnabled)
+	})
+
+	t.Run("explicit true in JSON is on", func(t *testing.T) {
+		var s ChannelSettings
+		assert.NoError(t, common.Unmarshal([]byte(`{"message_threads_enabled":true}`), &s))
+		assert.True(t, s.MessageThreadsEnabled)
+	})
+
+	t.Run("off is omitted when saved", func(t *testing.T) {
+		saved, err := common.Marshal(ChannelSettings{})
+		assert.NoError(t, err)
+		assert.NotContains(t, string(saved), "message_threads_enabled")
+	})
+}
+
 // TestEffectiveClaudeCodeDisguiseMode verifies the three-branch fallback logic:
 //   - mode pointer set (even to 0) → use it directly, never fall back to legacy bool
 //   - mode pointer nil + legacy bool true → full disguise

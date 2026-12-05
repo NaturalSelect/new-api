@@ -1,0 +1,383 @@
+package service
+
+import (
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/types"
+
+	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
+)
+
+const messageThreadsBeta = "message-threads-2026-08-12"
+
+// messageThreadUpstream names the channel and key that hold a thread upstream. The key is hashed so it is never cached.
+type messageThreadUpstream struct {
+	ChannelID int    `json:"channel_id"`
+	KeyHash   string `json:"key"`
+}
+
+type messageThreadField struct {
+	Type              string `json:"type"`
+	PreviousMessageID string `json:"previous_message_id,omitempty"`
+}
+
+// MessageThreadTurn follows one /v1/messages request that carries a thread, from its body to the message it completes.
+type MessageThreadTurn struct {
+	store             *responsesConversationStore
+	userID            int
+	known             bool
+	continued         bool
+	previousMessageID string
+	newMessages       []byte
+	newMessageCount   int
+	system            []byte
+	tools             []byte
+	holder            messageThreadUpstream
+	reply             messageThreadReply
+
+	acceptsThread   bool
+	attemptUpstream messageThreadUpstream
+}
+
+// BeginMessageThreadTurn rewrites a request that carries the message-threads beta and a thread into a plain request with
+// the full conversation. It returns nil when the request is not a thread request, which then goes through untouched.
+func BeginMessageThreadTurn(c *gin.Context) (*MessageThreadTurn, *types.NewAPIError) {
+	if !slices.Contains(messageThreadBetaTokens(c.Request.Header), messageThreadsBeta) {
+		return nil, nil
+	}
+	storage, err := common.GetBodyStorage(c)
+	if err != nil {
+		return nil, nil
+	}
+	body, err := storage.Bytes()
+	if err != nil {
+		return nil, nil
+	}
+	turn, rewritten, apiErr := beginMessageThreadTurn(getResponsesConversationStore(), common.GetContextKeyInt(c, constant.ContextKeyUserId), body)
+	if apiErr != nil || turn == nil {
+		return nil, apiErr
+	}
+	if err := common.ReplaceRequestBody(c, rewritten); err != nil {
+		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusInternalServerError, types.ErrOptionWithSkipRetry())
+	}
+	// NOTE: The beta moves upstream only when the chosen channel takes the thread, see SetUpstreamBeta.
+	removeMessageThreadsBeta(c.Request.Header)
+	common.SetContextKey(c, constant.ContextKeyMessageThreadTurn, turn)
+	return turn, nil
+}
+
+// MessageThreadTurnFrom returns the turn BeginMessageThreadTurn stored for this request, or nil.
+func MessageThreadTurnFrom(c *gin.Context) *MessageThreadTurn {
+	turn, _ := common.GetContextKeyType[*MessageThreadTurn](c, constant.ContextKeyMessageThreadTurn)
+	return turn
+}
+
+func beginMessageThreadTurn(store *responsesConversationStore, userID int, body []byte) (*MessageThreadTurn, []byte, *types.NewAPIError) {
+	thread := gjson.GetBytes(body, "thread")
+	if !thread.Exists() || thread.Type == gjson.Null {
+		return nil, nil, nil
+	}
+	rest, err := sjson.DeleteBytes(body, "thread")
+	if err != nil {
+		return nil, nil, messageThreadRequestError("The request body could not be read.")
+	}
+	messages := gjson.GetBytes(rest, "messages")
+	if messages.Exists() && !messages.IsArray() {
+		return nil, nil, messageThreadRequestError("messages must be an array.")
+	}
+	turn := &MessageThreadTurn{store: store, userID: userID}
+	messages.ForEach(func(_, message gjson.Result) bool {
+		turn.newMessages = appendCommaSeparated(turn.newMessages, message.Raw)
+		turn.newMessageCount++
+		return true
+	})
+
+	switch thread.Get("type").String() {
+	case "create":
+		turn.known = true
+		turn.system = presentField(rest, "system")
+		turn.tools = presentField(rest, "tools")
+		return turn, rest, nil
+	case "continue":
+		return turn.beginContinue(thread, rest)
+	}
+	return nil, nil, messageThreadRequestError(`thread.type must be "create" or "continue".`)
+}
+
+func (t *MessageThreadTurn) beginContinue(thread gjson.Result, body []byte) (*MessageThreadTurn, []byte, *types.NewAPIError) {
+	t.previousMessageID = thread.Get("previous_message_id").String()
+	if t.previousMessageID == "" {
+		return nil, nil, messageThreadRequestError("thread.previous_message_id is required to continue a thread.")
+	}
+	if gjson.GetBytes(body, "system").Exists() || gjson.GetBytes(body, "tools").Exists() {
+		return nil, nil, messageThreadRequestError("A request that continues a thread must not carry system or tools.")
+	}
+	t.continued = true
+
+	history, found := t.store.load(messageThreadKey(t.userID, t.previousMessageID))
+	if found {
+		expanded, holder, err := expandMessageThreadBody(body, history, t.newMessages)
+		if err == nil {
+			t.known = true
+			t.holder = holder
+			return t, expanded, nil
+		}
+		common.SysError("failed to expand message thread: " + err.Error())
+	}
+	// NOTE: Without a cached conversation only an upstream that holds the thread can continue it, and it needs a new message to do so.
+	if t.newMessageCount == 0 {
+		return nil, nil, messageThreadNotFoundError()
+	}
+	return t, body, nil
+}
+
+// BeginAttempt records whether the channel of this attempt takes the thread upstream. It fails when only such a channel could continue the thread.
+func (t *MessageThreadTurn) BeginAttempt(info *relaycommon.RelayInfo) *types.NewAPIError {
+	if t == nil {
+		return nil
+	}
+	t.acceptsThread = acceptsMessageThread(info)
+	t.attemptUpstream = messageThreadUpstream{}
+	if t.acceptsThread {
+		t.attemptUpstream = messageThreadUpstream{ChannelID: info.ChannelId, KeyHash: common.GenerateHMAC(info.ApiKey)}
+	}
+	if !t.known && !t.acceptsThread {
+		return messageThreadNotFoundError()
+	}
+	return nil
+}
+
+// ShapeUpstreamBody turns the full request body of this attempt into the body to send upstream. incremental is true when
+// only the new messages go out because the upstream channel already holds the previous message.
+func (t *MessageThreadTurn) ShapeUpstreamBody(fullBody []byte) (body []byte, incremental bool, err error) {
+	if t == nil || !t.acceptsThread {
+		return fullBody, false, nil
+	}
+	if t.continued && (!t.known || t.holder == t.attemptUpstream) {
+		body, err = t.incrementalBody(fullBody)
+		return body, err == nil, err
+	}
+	body, err = setMessageThreadField(fullBody, messageThreadField{Type: "create"})
+	return body, false, err
+}
+
+func (t *MessageThreadTurn) incrementalBody(fullBody []byte) ([]byte, error) {
+	messages := gjson.GetBytes(fullBody, "messages").Array()
+	if len(messages) > t.newMessageCount {
+		messages = messages[len(messages)-t.newMessageCount:]
+	}
+	var items []byte
+	for _, message := range messages {
+		items = appendCommaSeparated(items, message.Raw)
+	}
+	body, err := sjson.SetRawBytes(fullBody, "messages", bracketConversationItems(items))
+	if err != nil {
+		return nil, err
+	}
+	// NOTE: A continue request must not carry system or tools, the thread already holds them.
+	for _, field := range []string{"system", "tools"} {
+		if body, err = sjson.DeleteBytes(body, field); err != nil {
+			return nil, err
+		}
+	}
+	return setMessageThreadField(body, messageThreadField{Type: "continue", PreviousMessageID: t.previousMessageID})
+}
+
+// RecoverRejectedContinue decides what to do when the upstream refused an incremental request. resendInFull asks for
+// one more attempt with the full conversation, and apiErr is the error to return instead when the gateway cannot do that.
+func (t *MessageThreadTurn) RecoverRejectedContinue(statusCode int) (resendInFull bool, apiErr *types.NewAPIError) {
+	if t == nil || (statusCode != http.StatusBadRequest && statusCode != http.StatusNotFound) {
+		return false, nil
+	}
+	if t.known {
+		t.holder = messageThreadUpstream{}
+		return true, nil
+	}
+	if statusCode == http.StatusNotFound {
+		return false, messageThreadNotFoundError()
+	}
+	return false, nil
+}
+
+// SetUpstreamBeta adds the message-threads beta to the headers of an upstream request that carries a thread.
+func (t *MessageThreadTurn) SetUpstreamBeta(header http.Header) {
+	if t == nil || !t.acceptsThread {
+		return
+	}
+	tokens := messageThreadBetaTokens(header)
+	if slices.Contains(tokens, messageThreadsBeta) {
+		return
+	}
+	header.Set("anthropic-beta", strings.Join(append(tokens, messageThreadsBeta), ","))
+}
+
+// Observe takes every response payload the client received.
+func (t *MessageThreadTurn) Observe(payload []byte) {
+	if t == nil || !t.known {
+		return
+	}
+	t.reply.observe(payload)
+}
+
+// Commit caches the conversation under the id of the completed message; nothing is cached when the reply was not complete.
+func (t *MessageThreadTurn) Commit() {
+	if t == nil || !t.known {
+		return
+	}
+	messageID, assistant, ok := t.reply.message()
+	if !ok {
+		return
+	}
+	record, err := t.buildRecord(assistant)
+	if err != nil {
+		common.SysError("failed to build message thread record: " + err.Error())
+		return
+	}
+	key := messageThreadKey(t.userID, messageID)
+	if !t.continued {
+		t.store.create(key, record)
+		return
+	}
+	t.store.extend(messageThreadKey(t.userID, t.previousMessageID), key, record)
+}
+
+func (t *MessageThreadTurn) buildRecord(assistant []byte) ([]byte, error) {
+	record := []byte{'{'}
+	if len(t.system) > 0 {
+		record = append(append(record, `"system":`...), t.system...)
+		record = append(record, ',')
+	}
+	if len(t.tools) > 0 {
+		record = append(append(record, `"tools":`...), t.tools...)
+		record = append(record, ',')
+	}
+	if t.acceptsThread {
+		upstream, err := common.Marshal(t.attemptUpstream)
+		if err != nil {
+			return nil, err
+		}
+		record = append(append(record, `"upstream":`...), upstream...)
+		record = append(record, ',')
+	}
+	record = append(append(record, `"messages":`...), bracketConversationItems(joinConversationItems(t.newMessages, assistant))...)
+	return append(record, '}'), nil
+}
+
+func acceptsMessageThread(info *relaycommon.RelayInfo) bool {
+	return info.ChannelMeta != nil &&
+		info.ChannelSetting.MessageThreadsEnabled &&
+		info.ApiType == constant.APITypeAnthropic &&
+		!model_setting.GetGlobalSettings().PassThroughRequestEnabled &&
+		!info.ChannelSetting.PassThroughBodyEnabled
+}
+
+// expandMessageThreadBody puts the cached conversation in front of the new messages, and restores the system and tools
+// the thread was created with. holder is the upstream the latest cached turn was sent to.
+func expandMessageThreadBody(body, history, newMessages []byte) (expanded []byte, holder messageThreadUpstream, err error) {
+	var messages []byte
+	var system, tools gjson.Result
+	for i, record := range gjson.ParseBytes(bracketConversationItems(history)).Array() {
+		if i == 0 {
+			system, tools = record.Get("system"), record.Get("tools")
+		}
+		record.Get("messages").ForEach(func(_, message gjson.Result) bool {
+			messages = appendCommaSeparated(messages, message.Raw)
+			return true
+		})
+		holder = messageThreadUpstream{
+			ChannelID: int(record.Get("upstream.channel_id").Int()),
+			KeyHash:   record.Get("upstream.key").String(),
+		}
+	}
+	expanded, err = sjson.SetRawBytes(body, "messages", bracketConversationItems(joinConversationItems(messages, newMessages)))
+	if err != nil {
+		return nil, holder, err
+	}
+	for _, field := range []struct {
+		name  string
+		value gjson.Result
+	}{{"system", system}, {"tools", tools}} {
+		if !field.value.Exists() {
+			continue
+		}
+		if expanded, err = sjson.SetRawBytes(expanded, field.name, []byte(field.value.Raw)); err != nil {
+			return nil, holder, err
+		}
+	}
+	return expanded, holder, nil
+}
+
+func setMessageThreadField(body []byte, field messageThreadField) ([]byte, error) {
+	raw, err := common.Marshal(field)
+	if err != nil {
+		return nil, err
+	}
+	return sjson.SetRawBytes(body, "thread", raw)
+}
+
+func messageThreadKey(userID int, messageID string) string {
+	return strconv.Itoa(userID) + ":thread:" + messageID
+}
+
+// presentField returns the raw JSON of a request field, or nil when it is absent or null.
+func presentField(body []byte, path string) []byte {
+	field := gjson.GetBytes(body, path)
+	if !field.Exists() || field.Type == gjson.Null {
+		return nil
+	}
+	return []byte(field.Raw)
+}
+
+func appendCommaSeparated(items []byte, raw string) []byte {
+	if len(items) > 0 {
+		items = append(items, ',')
+	}
+	return append(items, raw...)
+}
+
+// messageThreadBetaTokens lists the beta names of every anthropic-beta header value.
+func messageThreadBetaTokens(header http.Header) []string {
+	var tokens []string
+	for _, value := range header.Values("anthropic-beta") {
+		for _, token := range strings.Split(value, ",") {
+			if token = strings.TrimSpace(token); token != "" {
+				tokens = append(tokens, token)
+			}
+		}
+	}
+	return tokens
+}
+
+func removeMessageThreadsBeta(header http.Header) {
+	remaining := slices.DeleteFunc(messageThreadBetaTokens(header), func(token string) bool { return token == messageThreadsBeta })
+	header.Del("anthropic-beta")
+	if len(remaining) > 0 {
+		header.Set("anthropic-beta", strings.Join(remaining, ","))
+	}
+}
+
+func messageThreadNotFoundError() *types.NewAPIError {
+	return types.WithClaudeError(types.ClaudeError{
+		Type:    "not_found_error",
+		Message: "The thread to continue is not available. Resend the full conversation with thread type create.",
+		Details: json.RawMessage(`{"error_code":"thread_not_found"}`),
+	}, http.StatusNotFound, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+}
+
+func messageThreadRequestError(message string) *types.NewAPIError {
+	return types.WithClaudeError(types.ClaudeError{
+		Type:    "invalid_request_error",
+		Message: message,
+		Details: json.RawMessage(`{"error_code":"thread_unsupported_request"}`),
+	}, http.StatusBadRequest, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+}

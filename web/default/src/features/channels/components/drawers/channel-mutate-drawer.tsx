@@ -232,6 +232,7 @@ function hasAdvancedSettingsValues(values: ChannelFormValues): boolean {
     values.disable_chat_completions ||
     values.system_one_noul_jev_form === false ||
     values.responses_websocket_enabled ||
+    values.message_threads_enabled ||
     values.claude_beta_query ||
     Boolean(values.claude_code_disguise_mode) ||
     values.codex_disguise ||
@@ -3453,6 +3454,31 @@ export function ChannelMutateDrawer({
                                 <FormDescription>
                                   {t(
                                     'Use an upstream WebSocket for /v1/responses WebSocket sessions. When off, requests go over HTTP and generate=false warmups are rejected (OpenAI-compatible and Codex channels only)'
+                                  )}
+                                </FormDescription>
+                              </div>
+                              <FormControl>
+                                <Switch
+                                  checked={field.value}
+                                  onCheckedChange={field.onChange}
+                                />
+                              </FormControl>
+                            </FormItem>
+                          )}
+                        />
+
+                        <FormField
+                          control={form.control}
+                          name='message_threads_enabled'
+                          render={({ field }) => (
+                            <FormItem className='flex items-center justify-between px-4 py-3'>
+                              <div className='space-y-0.5'>
+                                <FormLabel>
+                                  {t('Message threads upstream')}
+                                </FormLabel>
+                                <FormDescription>
+                                  {t(
+                                    'Enable when the upstream supports the message-threads-2026-08-12 beta so continuation requests send only the new messages; when off, the full conversation is sent (Anthropic channels only)'
                                   )}
                                 </FormDescription>
                               </div>

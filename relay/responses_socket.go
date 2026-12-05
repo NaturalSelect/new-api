@@ -217,7 +217,7 @@ type responsesSocketTurnWriter struct {
 	status      int
 	wroteHeader bool
 	eventStream bool
-	pendingLine []byte
+	lines       sseDataLines
 	errorBody   bytes.Buffer
 	terminated  bool
 }
@@ -246,31 +246,14 @@ func (w *responsesSocketTurnWriter) Write(p []byte) (int, error) {
 		}
 		return len(p), nil
 	}
-	w.pendingLine = append(w.pendingLine, p...)
-	for {
-		end := bytes.IndexByte(w.pendingLine, '\n')
-		if end < 0 {
-			break
-		}
-		w.handleLine(w.pendingLine[:end])
-		w.pendingLine = w.pendingLine[end+1:]
-	}
+	w.lines.write(p, w.handlePayload)
 	return len(p), nil
 }
 
 // Flush is a no-op because every complete line is forwarded as soon as it is written; gin still requires the method.
 func (w *responsesSocketTurnWriter) Flush() {}
 
-func (w *responsesSocketTurnWriter) handleLine(line []byte) {
-	line = bytes.TrimSuffix(line, []byte("\r"))
-	payload, ok := bytes.CutPrefix(line, []byte("data:"))
-	if !ok {
-		return
-	}
-	payload = bytes.TrimSpace(payload)
-	if len(payload) == 0 || string(payload) == "[DONE]" {
-		return
-	}
+func (w *responsesSocketTurnWriter) handlePayload(payload []byte) {
 	event := payload
 	if !gjson.GetBytes(payload, "type").Exists() {
 		// NOTE: In-stream relay errors are written as {"error": {...}} without an event type.
@@ -294,10 +277,7 @@ func (w *responsesSocketTurnWriter) send(event []byte) {
 func (w *responsesSocketTurnWriter) finish() {
 	switch {
 	case w.eventStream:
-		if len(w.pendingLine) > 0 {
-			w.handleLine(w.pendingLine)
-			w.pendingLine = nil
-		}
+		w.lines.flush(w.handlePayload)
 	case w.status >= http.StatusBadRequest || w.errorBody.Len() > 0:
 		status := w.status
 		if status < http.StatusBadRequest {

@@ -197,6 +197,7 @@ const EditChannelModal = (props) => {
     disable_chat_completions: false,
     system_one_noul_jev_form: true,
     responses_websocket_enabled: false,
+    message_threads_enabled: false,
     thinking_to_content: false,
     proxy: '',
     pass_through_body_enabled: false,
@@ -525,6 +526,7 @@ const EditChannelModal = (props) => {
     disable_chat_completions: false,
     system_one_noul_jev_form: true,
     responses_websocket_enabled: false,
+    message_threads_enabled: false,
     thinking_to_content: false,
     proxy: '',
     pass_through_body_enabled: false,
@@ -882,6 +884,8 @@ const EditChannelModal = (props) => {
             parsedSettings.system_one_noul_jev_form !== false;
           data.responses_websocket_enabled =
             parsedSettings.responses_websocket_enabled || false;
+          data.message_threads_enabled =
+            parsedSettings.message_threads_enabled || false;
           data.thinking_to_content =
             parsedSettings.thinking_to_content || false;
           data.proxy = parsedSettings.proxy || '';
@@ -900,6 +904,7 @@ const EditChannelModal = (props) => {
           data.disable_chat_completions = false;
           data.system_one_noul_jev_form = true;
           data.responses_websocket_enabled = false;
+          data.message_threads_enabled = false;
           data.thinking_to_content = false;
           data.proxy = '';
           data.pass_through_body_enabled = false;
@@ -913,6 +918,7 @@ const EditChannelModal = (props) => {
         data.disable_chat_completions = false;
         data.system_one_noul_jev_form = true;
         data.responses_websocket_enabled = false;
+        data.message_threads_enabled = false;
         data.thinking_to_content = false;
         data.proxy = '';
         data.pass_through_body_enabled = false;
@@ -1027,6 +1033,7 @@ const EditChannelModal = (props) => {
         disable_chat_completions: data.disable_chat_completions,
         system_one_noul_jev_form: data.system_one_noul_jev_form,
         responses_websocket_enabled: data.responses_websocket_enabled,
+        message_threads_enabled: data.message_threads_enabled,
         thinking_to_content: data.thinking_to_content,
         proxy: data.proxy,
         pass_through_body_enabled: data.pass_through_body_enabled,
@@ -1078,6 +1085,7 @@ const EditChannelModal = (props) => {
         data.disable_chat_completions ||
         data.system_one_noul_jev_form === false ||
         data.responses_websocket_enabled ||
+        data.message_threads_enabled ||
         data.request_compression_algorithm ||
         data.claude_beta_query ||
         data.system_prompt_override;
@@ -1425,6 +1433,7 @@ const EditChannelModal = (props) => {
       disable_chat_completions: false,
       system_one_noul_jev_form: true,
       responses_websocket_enabled: false,
+      message_threads_enabled: false,
       thinking_to_content: false,
       proxy: '',
       pass_through_body_enabled: false,
@@ -1805,6 +1814,7 @@ const EditChannelModal = (props) => {
       system_one_noul_jev_form: localInputs.system_one_noul_jev_form !== false,
       responses_websocket_enabled:
         localInputs.responses_websocket_enabled || false,
+      message_threads_enabled: localInputs.message_threads_enabled || false,
       thinking_to_content: localInputs.thinking_to_content || false,
       proxy: localInputs.proxy || '',
       pass_through_body_enabled: localInputs.pass_through_body_enabled || false,
@@ -1899,6 +1909,7 @@ const EditChannelModal = (props) => {
     delete localInputs.disable_chat_completions;
     delete localInputs.system_one_noul_jev_form;
     delete localInputs.responses_websocket_enabled;
+    delete localInputs.message_threads_enabled;
     delete localInputs.thinking_to_content;
     delete localInputs.proxy;
     delete localInputs.pass_through_body_enabled;
@@ -2605,6 +2616,7 @@ const EditChannelModal = (props) => {
                   <Form.Switch field='thinking_to_content' label={t('思考内容转换')} checkedText={t('开')} uncheckedText={t('关')} onChange={(value) => handleChannelSettingsChange('thinking_to_content', value)} extraText={t('将 reasoning_content 转换为 <think> 标签拼接到内容中')} />
                   <Form.Switch field='pass_through_body_enabled' label={t('透传请求体')} checkedText={t('开')} uncheckedText={t('关')} onChange={(value) => handleChannelSettingsChange('pass_through_body_enabled', value)} extraText={t('启用请求体透传功能')} />
                   <Form.Switch field='responses_websocket_enabled' label={t('Responses WebSocket 上游')} checkedText={t('开')} uncheckedText={t('关')} onChange={(value) => handleChannelSettingsChange('responses_websocket_enabled', value)} extraText={t('开启后，通过 WebSocket 调用 /v1/responses 时，该渠道优先使用上游 WebSocket；关闭则改走 HTTP，且不支持 generate=false 预热。仅对 OpenAI 兼容渠道与 Codex 渠道生效')} />
+                  <Form.Switch field='message_threads_enabled' label={t('消息线程上游')} checkedText={t('开')} uncheckedText={t('关')} onChange={(value) => handleChannelSettingsChange('message_threads_enabled', value)} extraText={t('上游支持 message-threads-2026-08-12 beta 时开启，续写请求仅向上游发送新增消息；关闭则发送完整对话。仅对 Anthropic 渠道生效')} />
 
                   <Form.Select
                     field='request_compression_algorithm'

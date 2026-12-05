@@ -356,6 +356,7 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	}
 	applyHeaderOverrideToRequest(req, headerOverride)
 	applyDisguiseHeaderProtection(req.Header, info)
+	service.MessageThreadTurnFrom(c).SetUpstreamBeta(req.Header)
 	resp, err := doRequest(c, req, info)
 	if err != nil {
 		return nil, fmt.Errorf("do request failed: %w", err)

@@ -94,4 +94,8 @@ const (
 
 	// ContextKeyClaudeSignatureModel stores the resolved Claude model name used to bind encrypted thinking signatures.
 	ContextKeyClaudeSignatureModel ContextKey = "claude_signature_model"
+
+	// ContextKeyMessageThreadTurn stores the *service.MessageThreadTurn of a /v1/messages request that carries a thread.
+	// It is absent for every other request, so readers must treat a missing key as "no thread".
+	ContextKeyMessageThreadTurn ContextKey = "message_thread_turn"
 )

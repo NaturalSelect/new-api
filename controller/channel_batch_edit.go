@@ -41,7 +41,9 @@ type ChannelBatchEdit struct {
 	PassThroughBodyEnabled *bool   `json:"pass_through_body_enabled"`
 	ForceFormat            *bool   `json:"force_format"`
 
-	ResponsesWebSocketEnabled *bool `json:"responses_websocket_enabled"`
+	ResponsesWebSocketEnabled        *bool `json:"responses_websocket_enabled"`
+	ResponsesPreviousResponseEnabled *bool `json:"responses_previous_response_enabled"`
+	MessageThreadsEnabled            *bool `json:"message_threads_enabled"`
 
 	RequestCompressionAlgorithm *string `json:"request_compression_algorithm"`
 	RequestCompressionLevel     *int    `json:"request_compression_level"`
@@ -163,6 +165,9 @@ func buildChannelBatchEditParams(req *ChannelBatchEdit) (model.ChannelBatchEditP
 		UpstreamCheckEnabled:      req.UpstreamModelUpdateCheckEnabled,
 		UpstreamAutoSyncEnabled:   req.UpstreamModelUpdateAutoSync,
 		IgnoredModelsMode:         req.IgnoredModelsMode,
+
+		ResponsesPreviousResponseEnabled: req.ResponsesPreviousResponseEnabled,
+		MessageThreadsEnabled:            req.MessageThreadsEnabled,
 	}
 
 	if !isValidBatchModelsMode(req.ModelsMode) {

@@ -271,6 +271,58 @@ func TestBatchEditChannels_ResponsesWebSocketEnabledIsPatched(t *testing.T) {
 	assert.Equal(t, false, decodeJSONObject(t, *reloadChannel(t, c2.Id).Setting)["responses_websocket_enabled"])
 }
 
+func TestBatchEditChannels_ResponsesContinuationAndMessageThreadsArePatched(t *testing.T) {
+	truncateTables(t)
+	openai := insertBatchEditChannelOfType(t, "openai", 1, `{"proxy":"keep"}`, `{}`)
+	claude := insertBatchEditChannelOfType(t, "claude", 14, `{"proxy":"keep"}`, `{}`)
+
+	_, err := BatchEditChannels([]int{openai.Id, claude.Id}, ChannelBatchEditParams{ResponsesPreviousResponseEnabled: boolPtr(true)})
+	require.NoError(t, err)
+	_, err = BatchEditChannels([]int{claude.Id}, ChannelBatchEditParams{MessageThreadsEnabled: boolPtr(true)})
+	require.NoError(t, err)
+
+	openaiSetting := decodeJSONObject(t, *reloadChannel(t, openai.Id).Setting)
+	assert.Equal(t, true, openaiSetting["responses_previous_response_enabled"])
+	assert.Equal(t, "keep", openaiSetting["proxy"])
+	assert.NotContains(t, openaiSetting, "message_threads_enabled")
+
+	claudeSetting := decodeJSONObject(t, *reloadChannel(t, claude.Id).Setting)
+	assert.Equal(t, true, claudeSetting["responses_previous_response_enabled"])
+	assert.Equal(t, true, claudeSetting["message_threads_enabled"])
+
+	_, err = BatchEditChannels([]int{claude.Id}, ChannelBatchEditParams{
+		ResponsesPreviousResponseEnabled: boolPtr(false),
+		MessageThreadsEnabled:            boolPtr(false),
+	})
+	require.NoError(t, err)
+	claudeSetting = decodeJSONObject(t, *reloadChannel(t, claude.Id).Setting)
+	assert.Equal(t, false, claudeSetting["responses_previous_response_enabled"])
+	assert.Equal(t, false, claudeSetting["message_threads_enabled"])
+}
+
+func TestBatchEditChannels_MessageThreadsOnlyForAnthropicChannels(t *testing.T) {
+	truncateTables(t)
+	openai := insertBatchEditChannelOfType(t, "openai", 1, `{"proxy":"keep"}`, `{}`)
+	claude := insertBatchEditChannelOfType(t, "claude", 14, `{"proxy":"keep"}`, `{}`)
+	poe := insertBatchEditChannelOfType(t, "poe", 59, `{"proxy":"keep"}`, `{}`)
+
+	_, err := BatchEditChannels([]int{claude.Id, poe.Id}, ChannelBatchEditParams{MessageThreadsEnabled: boolPtr(true)})
+	require.NoError(t, err)
+
+	_, err = BatchEditChannels([]int{claude.Id, openai.Id}, ChannelBatchEditParams{
+		Proxy:                 strPtr("http://changed"),
+		MessageThreadsEnabled: boolPtr(false),
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "does not support")
+
+	assert.Equal(t, true, decodeJSONObject(t, *reloadChannel(t, claude.Id).Setting)["message_threads_enabled"])
+	for _, id := range []int{openai.Id, claude.Id} {
+		assert.Equal(t, "keep", decodeJSONObject(t, *reloadChannel(t, id).Setting)["proxy"])
+	}
+	assert.NotContains(t, decodeJSONObject(t, *reloadChannel(t, openai.Id).Setting), "message_threads_enabled")
+}
+
 func TestBatchEditChannels_SettingZeroValuesAreWritten(t *testing.T) {
 	truncateTables(t)
 	c1 := insertBatchEditChannelOfType(t, "c1", 1, `{"retry_on_429":5,"thinking_to_content":true}`, `{}`)

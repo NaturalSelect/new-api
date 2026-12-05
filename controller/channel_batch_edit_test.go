@@ -114,6 +114,21 @@ func TestBuildChannelBatchEditParams_ResponsesWebSocketEnabled(t *testing.T) {
 	assert.Nil(t, params.ResponsesWebSocketEnabled)
 }
 
+func TestBuildChannelBatchEditParams_ResponsesContinuationAndMessageThreads(t *testing.T) {
+	off := false
+	params, err := buildChannelBatchEditParams(&ChannelBatchEdit{ResponsesPreviousResponseEnabled: &off, MessageThreadsEnabled: &off})
+	require.NoError(t, err)
+	require.NotNil(t, params.ResponsesPreviousResponseEnabled)
+	assert.False(t, *params.ResponsesPreviousResponseEnabled)
+	require.NotNil(t, params.MessageThreadsEnabled)
+	assert.False(t, *params.MessageThreadsEnabled)
+
+	params, err = buildChannelBatchEditParams(&ChannelBatchEdit{})
+	require.NoError(t, err)
+	assert.Nil(t, params.ResponsesPreviousResponseEnabled)
+	assert.Nil(t, params.MessageThreadsEnabled)
+}
+
 func TestBuildChannelBatchEditParams_RequestCompression(t *testing.T) {
 	t.Run("boundary level is kept", func(t *testing.T) {
 		params, err := buildChannelBatchEditParams(&ChannelBatchEdit{

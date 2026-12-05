@@ -339,6 +339,8 @@ export interface BatchEditChannelsParams {
   thinking_to_content?: boolean
   pass_through_body_enabled?: boolean
   responses_websocket_enabled?: boolean
+  responses_previous_response_enabled?: boolean
+  message_threads_enabled?: boolean
   request_compression_algorithm?: string
   request_compression_level?: number
   force_format?: boolean
@@ -372,11 +374,13 @@ export type BatchEditFieldKey =
   | 'thinkingToContent'
   | 'passThroughBody'
   | 'responsesWebSocket'
+  | 'responsesPreviousResponse'
   | 'requestCompression'
   | 'forceFormat'
   | 'codexDisguise'
   | 'claudeDisguiseMode'
   | 'claudeBetaQuery'
+  | 'messageThreads'
   | 'autoCacheControl'
   | 'upstreamCheck'
   | 'upstreamAutoSync'

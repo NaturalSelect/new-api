@@ -97,6 +97,7 @@ const TAB_FIELDS: Record<TabKey, BatchEditFieldKey[]> = {
     'thinkingToContent',
     'passThroughBody',
     'responsesWebSocket',
+    'responsesPreviousResponse',
     'requestCompression',
   ],
   specific: [
@@ -104,6 +105,7 @@ const TAB_FIELDS: Record<TabKey, BatchEditFieldKey[]> = {
     'codexDisguise',
     'claudeDisguiseMode',
     'claudeBetaQuery',
+    'messageThreads',
     'autoCacheControl',
     'upstreamCheck',
     'upstreamAutoSync',
@@ -601,6 +603,24 @@ export function BatchEditChannelsDialog({
               </>
             )}
             {row(
+              'responsesPreviousResponse',
+              t('Responses continuation upstream'),
+              <>
+                <SwitchValue
+                  checked={values.responsesPreviousResponseEnabled}
+                  onChange={(v) =>
+                    setValue('responsesPreviousResponseEnabled', v)
+                  }
+                  disabled={isSaving}
+                />
+                {hint(
+                  t(
+                    'Enable when the upstream keeps responses and accepts previous_response_id over HTTP, so continuation requests send only the new input; when off, the full input is sent (OpenAI channels only)'
+                  )
+                )}
+              </>
+            )}
+            {row(
               'requestCompression',
               t('Request compression'),
               <>
@@ -677,6 +697,22 @@ export function BatchEditChannelsDialog({
                 onChange={(v) => setValue('claudeBetaQuery', v)}
                 disabled={isSaving}
               />
+            )}
+            {row(
+              'messageThreads',
+              t('Message threads upstream'),
+              <>
+                <SwitchValue
+                  checked={values.messageThreadsEnabled}
+                  onChange={(v) => setValue('messageThreadsEnabled', v)}
+                  disabled={isSaving}
+                />
+                {hint(
+                  t(
+                    'Enable when the upstream supports the message-threads-2026-08-12 beta so continuation requests send only the new messages; when off, the full conversation is sent (Anthropic channels only)'
+                  )
+                )}
+              </>
             )}
             {row(
               'autoCacheControl',

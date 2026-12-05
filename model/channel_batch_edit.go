@@ -29,6 +29,7 @@ var batchEditFieldTypes = map[string][]int{
 	"claude_code_disguise_mode": {14, 59},
 	"claude_beta_query":         {14, 59},
 	"auto_cache_control":        {1, 14, 58, 59},
+	"message_threads_enabled":   {14, 59},
 	"upstream_model_update":     batchEditFetchableTypes,
 }
 
@@ -57,7 +58,9 @@ type ChannelBatchEditParams struct {
 	PassThroughBodyEnabled *bool
 	ForceFormat            *bool
 
-	ResponsesWebSocketEnabled *bool
+	ResponsesWebSocketEnabled        *bool
+	ResponsesPreviousResponseEnabled *bool
+	MessageThreadsEnabled            *bool
 
 	// NOTE: Algorithm and level are patched as a unit; a nil level resets to the algorithm default.
 	RequestCompressionAlgorithm *string
@@ -77,7 +80,8 @@ type ChannelBatchEditParams struct {
 func (p *ChannelBatchEditParams) hasSettingChanges() bool {
 	return p.Proxy != nil || p.SystemPrompt != nil || p.SystemPromptOverride != nil ||
 		p.RetryOn429 != nil || p.ThinkingToContent != nil || p.PassThroughBodyEnabled != nil ||
-		p.ForceFormat != nil || p.ResponsesWebSocketEnabled != nil || p.RequestCompressionAlgorithm != nil
+		p.ForceFormat != nil || p.ResponsesWebSocketEnabled != nil || p.ResponsesPreviousResponseEnabled != nil ||
+		p.MessageThreadsEnabled != nil || p.RequestCompressionAlgorithm != nil
 }
 
 func (p *ChannelBatchEditParams) hasOtherSettingsChanges() bool {
@@ -107,6 +111,9 @@ func (p *ChannelBatchEditParams) restrictedFields() []string {
 	}
 	if p.ClaudeBetaQuery != nil {
 		fields = append(fields, "claude_beta_query")
+	}
+	if p.MessageThreadsEnabled != nil {
+		fields = append(fields, "message_threads_enabled")
 	}
 	if p.AutoCacheControl != nil {
 		fields = append(fields, "auto_cache_control")
@@ -205,6 +212,12 @@ func applySettingPatch(obj map[string]any, p *ChannelBatchEditParams) {
 	}
 	if p.ResponsesWebSocketEnabled != nil {
 		obj["responses_websocket_enabled"] = *p.ResponsesWebSocketEnabled
+	}
+	if p.ResponsesPreviousResponseEnabled != nil {
+		obj["responses_previous_response_enabled"] = *p.ResponsesPreviousResponseEnabled
+	}
+	if p.MessageThreadsEnabled != nil {
+		obj["message_threads_enabled"] = *p.MessageThreadsEnabled
 	}
 	if p.RequestCompressionAlgorithm != nil {
 		delete(obj, "request_compression_algorithm")

@@ -36,6 +36,7 @@ const BATCH_EDIT_FIELD_TYPES: Partial<
   codexDisguise: new Set([1]),
   claudeDisguiseMode: new Set([14, 59]),
   claudeBetaQuery: new Set([14, 59]),
+  messageThreads: new Set([14, 59]),
   autoCacheControl: new Set([1, 14, 58, 59]),
   upstreamCheck: MODEL_FETCHABLE_TYPES,
   upstreamAutoSync: MODEL_FETCHABLE_TYPES,
@@ -76,12 +77,14 @@ export type BatchEditValues = {
   thinkingToContent: boolean
   passThroughBody: boolean
   responsesWebSocketEnabled: boolean
+  responsesPreviousResponseEnabled: boolean
   requestCompressionAlgorithm: RequestCompressionAlgorithm | ''
   requestCompressionLevel?: number
   forceFormat: boolean
   codexDisguise: boolean
   claudeDisguiseMode: number
   claudeBetaQuery: boolean
+  messageThreadsEnabled: boolean
   autoCacheControl: boolean
   upstreamCheck: boolean
   upstreamAutoSync: boolean
@@ -110,12 +113,14 @@ export const DEFAULT_BATCH_EDIT_VALUES: BatchEditValues = {
   thinkingToContent: false,
   passThroughBody: false,
   responsesWebSocketEnabled: false,
+  responsesPreviousResponseEnabled: false,
   requestCompressionAlgorithm: '',
   requestCompressionLevel: undefined,
   forceFormat: false,
   codexDisguise: false,
   claudeDisguiseMode: 0,
   claudeBetaQuery: false,
+  messageThreadsEnabled: false,
   autoCacheControl: false,
   upstreamCheck: false,
   upstreamAutoSync: false,
@@ -145,11 +150,13 @@ export const ALL_BATCH_FIELDS_OFF: BatchEditEnabled = {
   thinkingToContent: false,
   passThroughBody: false,
   responsesWebSocket: false,
+  responsesPreviousResponse: false,
   requestCompression: false,
   forceFormat: false,
   codexDisguise: false,
   claudeDisguiseMode: false,
   claudeBetaQuery: false,
+  messageThreads: false,
   autoCacheControl: false,
   upstreamCheck: false,
   upstreamAutoSync: false,
@@ -299,6 +306,10 @@ export function buildBatchEditParams(
   if (on('responsesWebSocket')) {
     params.responses_websocket_enabled = values.responsesWebSocketEnabled
   }
+  if (on('responsesPreviousResponse')) {
+    params.responses_previous_response_enabled =
+      values.responsesPreviousResponseEnabled
+  }
   if (on('requestCompression')) {
     if (
       !isValidRequestCompressionLevel(
@@ -323,6 +334,9 @@ export function buildBatchEditParams(
     params.claude_code_disguise_mode = values.claudeDisguiseMode
   }
   if (on('claudeBetaQuery')) params.claude_beta_query = values.claudeBetaQuery
+  if (on('messageThreads')) {
+    params.message_threads_enabled = values.messageThreadsEnabled
+  }
   if (on('autoCacheControl')) {
     params.auto_cache_control = values.autoCacheControl
   }

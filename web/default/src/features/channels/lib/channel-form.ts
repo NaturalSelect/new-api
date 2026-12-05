@@ -554,7 +554,9 @@ function buildSettingJSON(formData: ChannelFormValues): string {
     disable_chat_completions: formData.disable_chat_completions || false,
     system_one_noul_jev_form: formData.system_one_noul_jev_form ?? true,
     responses_websocket_enabled: formData.responses_websocket_enabled || false,
-    message_threads_enabled: formData.message_threads_enabled || false,
+    message_threads_enabled:
+      ([14, 59].includes(formData.type) && formData.message_threads_enabled) ||
+      false,
     responses_previous_response_enabled:
       formData.responses_previous_response_enabled || false,
   }

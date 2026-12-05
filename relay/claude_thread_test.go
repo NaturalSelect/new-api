@@ -83,9 +83,13 @@ func runClaudeHelper(t *testing.T, userID int, upstreamURL string, channelSwitch
 
 func runClaudeHelperWithSettings(t *testing.T, userID int, upstreamURL string, setting dto.ChannelSettings, other dto.ChannelOtherSettings, body string) *types.NewAPIError {
 	t.Helper()
+	return runClaudeHelperOn(t, newThreadRequestContext(userID, body), upstreamURL, setting, other)
+}
+
+func runClaudeHelperOn(t *testing.T, c *gin.Context, upstreamURL string, setting dto.ChannelSettings, other dto.ChannelOtherSettings) *types.NewAPIError {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	service.InitHttpClient()
-	c := newThreadRequestContext(userID, body)
 	_, apiErr := service.BeginMessageThreadTurn(c)
 	require.Nil(t, apiErr)
 	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeAnthropic)
@@ -236,5 +240,37 @@ func TestClaudeHelperAutoCacheControlFollowsHowTheRequestGoesUpstream(t *testing
 		require.False(t, gjson.Get(body, "cache_control").Exists())
 		require.True(t, gjson.Get(body, "system.0.cache_control").Exists())
 		require.True(t, gjson.Get(body, "messages.0.content.0.cache_control").Exists())
+	})
+}
+
+func TestClaudeHelperKeepsTheThreadBetaOutOfHeaderPassthrough(t *testing.T) {
+	const otherBeta = "files-api-2025-04-14"
+	passEverything := map[string]any{"*": true}
+	run := func(t *testing.T, userID int, channelSwitchOn bool) threadUpstreamRequest {
+		t.Helper()
+		upstream, upstreamURL := startThreadUpstream(t, http.StatusBadRequest)
+		c := newThreadRequestContext(userID, threadHelperCreateBody)
+		c.Request.Header.Set("anthropic-beta", otherBeta+", "+messageThreadBeta)
+		common.SetContextKey(c, constant.ContextKeyChannelHeaderOverride, passEverything)
+
+		apiErr := runClaudeHelperOn(t, c, upstreamURL, dto.ChannelSettings{MessageThreadsEnabled: channelSwitchOn}, dto.ChannelOtherSettings{})
+
+		require.NotNil(t, apiErr)
+		require.Len(t, upstream.requests, 1)
+		return upstream.requests[0]
+	}
+
+	t.Run("a channel that takes threads sees the thread beta once", func(t *testing.T) {
+		request := run(t, 7430, true)
+
+		require.Equal(t, otherBeta+","+messageThreadBeta, request.beta)
+		require.Equal(t, "create", gjson.Get(request.body, "thread.type").String())
+	})
+
+	t.Run("a channel that does not take threads sees no thread beta", func(t *testing.T) {
+		request := run(t, 7431, false)
+
+		require.Equal(t, otherBeta, request.beta)
+		require.False(t, gjson.Get(request.body, "thread").Exists())
 	})
 }

@@ -1824,7 +1824,10 @@ const EditChannelModal = (props) => {
       system_one_noul_jev_form: localInputs.system_one_noul_jev_form !== false,
       responses_websocket_enabled:
         localInputs.responses_websocket_enabled || false,
-      message_threads_enabled: localInputs.message_threads_enabled || false,
+      message_threads_enabled:
+        ([14, 59].includes(localInputs.type) &&
+          localInputs.message_threads_enabled) ||
+        false,
       responses_previous_response_enabled:
         localInputs.responses_previous_response_enabled || false,
       thinking_to_content: localInputs.thinking_to_content || false,
@@ -2629,7 +2632,9 @@ const EditChannelModal = (props) => {
                   <Form.Switch field='thinking_to_content' label={t('思考内容转换')} checkedText={t('开')} uncheckedText={t('关')} onChange={(value) => handleChannelSettingsChange('thinking_to_content', value)} extraText={t('将 reasoning_content 转换为 <think> 标签拼接到内容中')} />
                   <Form.Switch field='pass_through_body_enabled' label={t('透传请求体')} checkedText={t('开')} uncheckedText={t('关')} onChange={(value) => handleChannelSettingsChange('pass_through_body_enabled', value)} extraText={t('启用请求体透传功能')} />
                   <Form.Switch field='responses_websocket_enabled' label={t('Responses WebSocket 上游')} checkedText={t('开')} uncheckedText={t('关')} onChange={(value) => handleChannelSettingsChange('responses_websocket_enabled', value)} extraText={t('开启后，通过 WebSocket 调用 /v1/responses 时，该渠道优先使用上游 WebSocket；关闭则改走 HTTP，且不支持 generate=false 预热。仅对 OpenAI 兼容渠道与 Codex 渠道生效')} />
-                  <Form.Switch field='message_threads_enabled' label={t('消息线程上游')} checkedText={t('开')} uncheckedText={t('关')} onChange={(value) => handleChannelSettingsChange('message_threads_enabled', value)} extraText={t('上游支持 message-threads-2026-08-12 beta 时开启，续写请求仅向上游发送新增消息；关闭则发送完整对话。仅对 Anthropic 渠道生效')} />
+                  {[14, 59].includes(inputs.type) && (
+                    <Form.Switch field='message_threads_enabled' label={t('消息线程上游')} checkedText={t('开')} uncheckedText={t('关')} onChange={(value) => handleChannelSettingsChange('message_threads_enabled', value)} extraText={t('上游支持 message-threads-2026-08-12 beta 时开启，续写请求仅向上游发送新增消息；关闭则发送完整对话。仅对 Anthropic 渠道生效')} />
+                  )}
                   <Form.Switch field='responses_previous_response_enabled' label={t('Responses 上游续接')} checkedText={t('开')} uncheckedText={t('关')} onChange={(value) => handleChannelSettingsChange('responses_previous_response_enabled', value)} extraText={t('上游 HTTP 支持 previous_response_id 时开启，续接请求只发送新的 input；关闭时由网关发送完整 input（仅 OpenAI 渠道生效）')} />
 
                   <Form.Select

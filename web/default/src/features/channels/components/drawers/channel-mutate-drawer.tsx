@@ -3468,30 +3468,32 @@ export function ChannelMutateDrawer({
                           )}
                         />
 
-                        <FormField
-                          control={form.control}
-                          name='message_threads_enabled'
-                          render={({ field }) => (
-                            <FormItem className='flex items-center justify-between px-4 py-3'>
-                              <div className='space-y-0.5'>
-                                <FormLabel>
-                                  {t('Message threads upstream')}
-                                </FormLabel>
-                                <FormDescription>
-                                  {t(
-                                    'Enable when the upstream supports the message-threads-2026-08-12 beta so continuation requests send only the new messages; when off, the full conversation is sent (Anthropic channels only)'
-                                  )}
-                                </FormDescription>
-                              </div>
-                              <FormControl>
-                                <Switch
-                                  checked={field.value}
-                                  onCheckedChange={field.onChange}
-                                />
-                              </FormControl>
-                            </FormItem>
-                          )}
-                        />
+                        {[14, 59].includes(currentType) && (
+                          <FormField
+                            control={form.control}
+                            name='message_threads_enabled'
+                            render={({ field }) => (
+                              <FormItem className='flex items-center justify-between px-4 py-3'>
+                                <div className='space-y-0.5'>
+                                  <FormLabel>
+                                    {t('Message threads upstream')}
+                                  </FormLabel>
+                                  <FormDescription>
+                                    {t(
+                                      'Enable when the upstream supports the message-threads-2026-08-12 beta so continuation requests send only the new messages; when off, the full conversation is sent (Anthropic channels only)'
+                                    )}
+                                  </FormDescription>
+                                </div>
+                                <FormControl>
+                                  <Switch
+                                    checked={field.value}
+                                    onCheckedChange={field.onChange}
+                                  />
+                                </FormControl>
+                              </FormItem>
+                            )}
+                          />
+                        )}
 
                         <FormField
                           control={form.control}

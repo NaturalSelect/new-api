@@ -20,12 +20,6 @@ import (
 
 const messageThreadsBeta = "message-threads-2026-08-12"
 
-// messageThreadUpstream names the channel and key that hold a thread upstream. The key is hashed so it is never cached.
-type messageThreadUpstream struct {
-	ChannelID int    `json:"channel_id"`
-	KeyHash   string `json:"key"`
-}
-
 type messageThreadField struct {
 	Type              string `json:"type"`
 	PreviousMessageID string `json:"previous_message_id,omitempty"`
@@ -42,11 +36,11 @@ type MessageThreadTurn struct {
 	newMessageCount   int
 	system            []byte
 	tools             []byte
-	holder            messageThreadUpstream
+	holder            conversationUpstream
 	reply             messageThreadReply
 
 	acceptsThread   bool
-	attemptUpstream messageThreadUpstream
+	attemptUpstream conversationUpstream
 }
 
 // BeginMessageThreadTurn rewrites a request that carries the message-threads beta and a thread into a plain request with
@@ -124,9 +118,9 @@ func (t *MessageThreadTurn) beginContinue(thread gjson.Result, body []byte) (*Me
 	}
 	t.continued = true
 
-	history, found := t.store.load(messageThreadKey(t.userID, t.previousMessageID))
+	history, holder, found := t.store.load(messageThreadKey(t.userID, t.previousMessageID))
 	if found {
-		expanded, holder, err := expandMessageThreadBody(body, history, t.newMessages)
+		expanded, err := expandMessageThreadBody(body, history, t.newMessages)
 		if err == nil {
 			t.known = true
 			t.holder = holder
@@ -147,9 +141,9 @@ func (t *MessageThreadTurn) BeginAttempt(info *relaycommon.RelayInfo) *types.New
 		return nil
 	}
 	t.acceptsThread = acceptsMessageThread(info)
-	t.attemptUpstream = messageThreadUpstream{}
+	t.attemptUpstream = conversationUpstream{}
 	if t.acceptsThread {
-		t.attemptUpstream = messageThreadUpstream{ChannelID: info.ChannelId, KeyHash: common.GenerateHMAC(info.ApiKey)}
+		t.attemptUpstream = conversationUpstream{ChannelID: info.ChannelId, KeyHash: common.GenerateHMAC(info.ApiKey)}
 	}
 	if !t.known && !t.acceptsThread {
 		return messageThreadNotFoundError()
@@ -200,7 +194,7 @@ func (t *MessageThreadTurn) RecoverRejectedContinue(statusCode int) (resendInFul
 		return false, nil
 	}
 	if t.known {
-		t.holder = messageThreadUpstream{}
+		t.holder = conversationUpstream{}
 		return true, nil
 	}
 	if statusCode == http.StatusNotFound {
@@ -238,20 +232,16 @@ func (t *MessageThreadTurn) Commit() {
 	if !ok {
 		return
 	}
-	record, err := t.buildRecord(assistant)
-	if err != nil {
-		common.SysError("failed to build message thread record: " + err.Error())
-		return
-	}
+	record := t.buildRecord(assistant)
 	key := messageThreadKey(t.userID, messageID)
 	if !t.continued {
-		t.store.create(key, record)
+		t.store.create(key, record, t.attemptUpstream)
 		return
 	}
-	t.store.extend(messageThreadKey(t.userID, t.previousMessageID), key, record)
+	t.store.extend(messageThreadKey(t.userID, t.previousMessageID), key, record, t.attemptUpstream)
 }
 
-func (t *MessageThreadTurn) buildRecord(assistant []byte) ([]byte, error) {
+func (t *MessageThreadTurn) buildRecord(assistant []byte) []byte {
 	record := []byte{'{'}
 	if len(t.system) > 0 {
 		record = append(append(record, `"system":`...), t.system...)
@@ -261,16 +251,8 @@ func (t *MessageThreadTurn) buildRecord(assistant []byte) ([]byte, error) {
 		record = append(append(record, `"tools":`...), t.tools...)
 		record = append(record, ',')
 	}
-	if t.acceptsThread {
-		upstream, err := common.Marshal(t.attemptUpstream)
-		if err != nil {
-			return nil, err
-		}
-		record = append(append(record, `"upstream":`...), upstream...)
-		record = append(record, ',')
-	}
 	record = append(append(record, `"messages":`...), bracketConversationItems(joinConversationItems(t.newMessages, assistant))...)
-	return append(record, '}'), nil
+	return append(record, '}')
 }
 
 func acceptsMessageThread(info *relaycommon.RelayInfo) bool {
@@ -282,8 +264,8 @@ func acceptsMessageThread(info *relaycommon.RelayInfo) bool {
 }
 
 // expandMessageThreadBody puts the cached conversation in front of the new messages, and restores the system and tools
-// the thread was created with. holder is the upstream the latest cached turn was sent to.
-func expandMessageThreadBody(body, history, newMessages []byte) (expanded []byte, holder messageThreadUpstream, err error) {
+// the thread was created with.
+func expandMessageThreadBody(body, history, newMessages []byte) ([]byte, error) {
 	var messages []byte
 	var system, tools gjson.Result
 	for i, record := range gjson.ParseBytes(bracketConversationItems(history)).Array() {
@@ -294,14 +276,10 @@ func expandMessageThreadBody(body, history, newMessages []byte) (expanded []byte
 			messages = appendCommaSeparated(messages, message.Raw)
 			return true
 		})
-		holder = messageThreadUpstream{
-			ChannelID: int(record.Get("upstream.channel_id").Int()),
-			KeyHash:   record.Get("upstream.key").String(),
-		}
 	}
-	expanded, err = sjson.SetRawBytes(body, "messages", bracketConversationItems(joinConversationItems(messages, newMessages)))
+	expanded, err := sjson.SetRawBytes(body, "messages", bracketConversationItems(joinConversationItems(messages, newMessages)))
 	if err != nil {
-		return nil, holder, err
+		return nil, err
 	}
 	for _, field := range []struct {
 		name  string
@@ -311,10 +289,10 @@ func expandMessageThreadBody(body, history, newMessages []byte) (expanded []byte
 			continue
 		}
 		if expanded, err = sjson.SetRawBytes(expanded, field.name, []byte(field.value.Raw)); err != nil {
-			return nil, holder, err
+			return nil, err
 		}
 	}
-	return expanded, holder, nil
+	return expanded, nil
 }
 
 func setMessageThreadField(body []byte, field messageThreadField) ([]byte, error) {
@@ -336,13 +314,6 @@ func presentField(body []byte, path string) []byte {
 		return nil
 	}
 	return []byte(field.Raw)
-}
-
-func appendCommaSeparated(items []byte, raw string) []byte {
-	if len(items) > 0 {
-		items = append(items, ',')
-	}
-	return append(items, raw...)
 }
 
 // messageThreadBetaTokens lists the beta names of every anthropic-beta header value.

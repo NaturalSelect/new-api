@@ -21,10 +21,22 @@ const (
 	responsesConversationDefaultCacheMB = 256
 )
 
+// conversationUpstream names the channel and key that hold a conversation upstream. The key is hashed so it is never cached.
+type conversationUpstream struct {
+	ChannelID int
+	KeyHash   string
+}
+
+func (u conversationUpstream) isSet() bool {
+	return u != conversationUpstream{}
+}
+
 type responsesConversation struct {
 	key  string
 	data []byte
 	path string
+	// holder is the upstream the latest turn was sent to, and is unset when that turn did not keep the conversation upstream.
+	holder conversationUpstream
 	// size is the stored snappy byte count, which the memory budget and disk accounting follow.
 	size int64
 	// rawSize is the uncompressed byte count, which the single-conversation cap follows.
@@ -92,16 +104,16 @@ func (s *responsesConversationStore) sweep() {
 	}
 }
 
-func (s *responsesConversationStore) load(key string) ([]byte, bool) {
+func (s *responsesConversationStore) load(key string) ([]byte, conversationUpstream, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, ok := s.entries[key]
 	if !ok {
-		return nil, false
+		return nil, conversationUpstream{}, false
 	}
 	if !s.now().Before(c.expiresAt) {
 		s.remove(c)
-		return nil, false
+		return nil, conversationUpstream{}, false
 	}
 	stored := c.data
 	if c.path != "" {
@@ -109,19 +121,19 @@ func (s *responsesConversationStore) load(key string) ([]byte, bool) {
 		if stored, err = common.ReadDiskCacheFile(c.path); err != nil {
 			common.SysError("failed to read responses conversation file: " + err.Error())
 			s.remove(c)
-			return nil, false
+			return nil, conversationUpstream{}, false
 		}
 	}
 	items, err := decompressConversation(stored)
 	if err != nil {
 		common.SysError("failed to decompress responses conversation: " + err.Error())
 		s.remove(c)
-		return nil, false
+		return nil, conversationUpstream{}, false
 	}
-	return items, true
+	return items, c.holder, true
 }
 
-func (s *responsesConversationStore) create(key string, joinedItems []byte) {
+func (s *responsesConversationStore) create(key string, joinedItems []byte, holder conversationUpstream) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if old, ok := s.entries[key]; ok {
@@ -136,7 +148,7 @@ func (s *responsesConversationStore) create(key string, joinedItems []byte) {
 		common.SysError("failed to compress responses conversation: " + err.Error())
 		return
 	}
-	c := &responsesConversation{key: key, size: int64(len(stored)), rawSize: rawSize, expiresAt: s.now().Add(s.ttl)}
+	c := &responsesConversation{key: key, holder: holder, size: int64(len(stored)), rawSize: rawSize, expiresAt: s.now().Add(s.ttl)}
 	if common.IsDiskCacheAvailable(c.size) {
 		path, err := common.WriteDiskCacheFile(common.DiskCacheTypeConversation, stored)
 		if err == nil {
@@ -157,7 +169,7 @@ func (s *responsesConversationStore) create(key string, joinedItems []byte) {
 	s.evictOverBudget(c)
 }
 
-func (s *responsesConversationStore) extend(previousKey, key string, appendedItems []byte) bool {
+func (s *responsesConversationStore) extend(previousKey, key string, appendedItems []byte, holder conversationUpstream) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, ok := s.entries[previousKey]
@@ -206,6 +218,7 @@ func (s *responsesConversationStore) extend(previousKey, key string, appendedIte
 	}
 	c.size = newSize
 	c.rawSize = newRawSize
+	c.holder = holder
 	delete(s.entries, previousKey)
 	if other, ok := s.entries[key]; ok {
 		s.remove(other)

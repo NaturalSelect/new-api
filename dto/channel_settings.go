@@ -21,6 +21,8 @@ type ChannelSettings struct {
 	ResponsesWebSocketEnabled bool `json:"responses_websocket_enabled,omitempty"` // 仅 OpenAI / Codex 渠道生效：Responses WebSocket 会话使用上游 WebSocket，默认关闭即走 HTTP
 
 	MessageThreadsEnabled bool `json:"message_threads_enabled,omitempty"` // 仅 Anthropic 渠道生效：上游支持 message-threads-2026-08-12，续接线程只发新消息；默认关闭即由网关补全完整对话
+
+	ResponsesPreviousResponseEnabled bool `json:"responses_previous_response_enabled,omitempty"` // 仅 OpenAI 渠道生效：上游 HTTP 支持 previous_response_id，续接只发新 input；默认关闭即由网关补全完整 input
 }
 
 func (s ChannelSettings) IsSystemOneNoulJevForm() bool {

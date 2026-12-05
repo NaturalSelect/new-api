@@ -78,10 +78,10 @@ type failingWriter struct{ gin.ResponseWriter }
 func (failingWriter) Write([]byte) (int, error)       { return 0, errors.New("client is gone") }
 func (failingWriter) WriteString(string) (int, error) { return 0, errors.New("client is gone") }
 
-func TestObserveMessageThreadReplyCachesStreamedReply(t *testing.T) {
+func TestObserveClientReplyCachesStreamedReply(t *testing.T) {
 	const userID = 7410
 	c, turn := createThread(t, userID)
-	finish := ObserveMessageThreadReply(c, turn)
+	finish := ObserveClientReply(c, turn)
 	c.Writer.Header().Set("Content-Type", "text/event-stream")
 
 	for rest := messageThreadStream; rest != ""; {
@@ -98,10 +98,10 @@ func TestObserveMessageThreadReplyCachesStreamedReply(t *testing.T) {
 	require.JSONEq(t, `{"role":"assistant","content":[{"type":"text","text":"hello"}]}`, messages[1].Raw)
 }
 
-func TestObserveMessageThreadReplyCachesNonStreamingReply(t *testing.T) {
+func TestObserveClientReplyCachesNonStreamingReply(t *testing.T) {
 	const userID = 7411
 	c, turn := createThread(t, userID)
-	finish := ObserveMessageThreadReply(c, turn)
+	finish := ObserveClientReply(c, turn)
 
 	c.JSON(http.StatusOK, gin.H{"type": "message", "id": "msg_w2", "role": "assistant", "content": []gin.H{{"type": "text", "text": "plain"}}})
 	finish()
@@ -112,10 +112,10 @@ func TestObserveMessageThreadReplyCachesNonStreamingReply(t *testing.T) {
 	require.Equal(t, "plain", messages[1].Get("content.0.text").String())
 }
 
-func TestObserveMessageThreadReplyIgnoresErrorResponse(t *testing.T) {
+func TestObserveClientReplyIgnoresErrorResponse(t *testing.T) {
 	const userID = 7412
 	c, turn := createThread(t, userID)
-	finish := ObserveMessageThreadReply(c, turn)
+	finish := ObserveClientReply(c, turn)
 
 	c.JSON(http.StatusBadRequest, gin.H{"type": "message", "id": "msg_w3", "role": "assistant", "content": []gin.H{{"type": "text", "text": "x"}}})
 	finish()
@@ -124,11 +124,11 @@ func TestObserveMessageThreadReplyIgnoresErrorResponse(t *testing.T) {
 	require.Len(t, continuedMessages(t, userID, "msg_w3"), 1, "an unknown thread keeps only the new messages")
 }
 
-func TestObserveMessageThreadReplyIgnoresBytesTheClientNeverGot(t *testing.T) {
+func TestObserveClientReplyIgnoresBytesTheClientNeverGot(t *testing.T) {
 	const userID = 7413
 	c, turn := createThread(t, userID)
 	c.Writer = failingWriter{c.Writer}
-	finish := ObserveMessageThreadReply(c, turn)
+	finish := ObserveClientReply(c, turn)
 	c.Writer.Header().Set("Content-Type", "text/event-stream")
 
 	_, err := c.Writer.WriteString(messageThreadStream)
@@ -139,21 +139,21 @@ func TestObserveMessageThreadReplyIgnoresBytesTheClientNeverGot(t *testing.T) {
 	require.Len(t, continuedMessages(t, userID, "msg_w1"), 1)
 }
 
-func TestObserveMessageThreadReplyRestoresWriter(t *testing.T) {
+func TestObserveClientReplyRestoresWriter(t *testing.T) {
 	c, turn := createThread(t, 7414)
 	original := c.Writer
 
-	finish := ObserveMessageThreadReply(c, turn)
+	finish := ObserveClientReply(c, turn)
 	require.NotSame(t, original, c.Writer)
 	finish()
 
 	require.Same(t, original, c.Writer)
 }
 
-func TestObserveMessageThreadReplyHandlesUnterminatedLastLine(t *testing.T) {
+func TestObserveClientReplyHandlesUnterminatedLastLine(t *testing.T) {
 	const userID = 7415
 	c, turn := createThread(t, userID)
-	finish := ObserveMessageThreadReply(c, turn)
+	finish := ObserveClientReply(c, turn)
 	c.Writer.Header().Set("Content-Type", "text/event-stream")
 
 	_, err := c.Writer.WriteString(strings.TrimSuffix(messageThreadStream, "\n\n"))
@@ -162,4 +162,69 @@ func TestObserveMessageThreadReplyHandlesUnterminatedLastLine(t *testing.T) {
 	turn.Commit()
 
 	require.Len(t, continuedMessages(t, userID, "msg_w1"), 3)
+}
+
+const responsesReplyStream = `event: response.output_item.done
+data: {"type":"response.output_item.done","item":{"id":"msg_r1","type":"message","role":"assistant","content":[{"type":"output_text","text":"hi"}]}}
+
+event: response.completed
+data: {"type":"response.completed","response":{"id":"resp_w1"}}
+
+`
+
+func beginResponsesReply(t *testing.T, userID int, body string) (*gin.Context, *service.ResponsesConversationTurn) {
+	t.Helper()
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set(string(constant.ContextKeyUserId), userID)
+	turn, apiErr := service.BeginResponsesHTTPConversationTurn(c)
+	require.Nil(t, apiErr)
+	require.NotNil(t, turn)
+	return c, turn
+}
+
+func continuedResponsesInput(t *testing.T, userID int, previousResponseID string) []gjson.Result {
+	t.Helper()
+	c, _ := beginResponsesReply(t, userID, `{"previous_response_id":"`+previousResponseID+`","input":"more"}`)
+	storage, err := common.GetBodyStorage(c)
+	require.NoError(t, err)
+	body, err := storage.Bytes()
+	require.NoError(t, err)
+	return gjson.GetBytes(body, "input").Array()
+}
+
+func TestObserveClientReplyCachesStreamedResponsesReply(t *testing.T) {
+	const userID = 7450
+	c, turn := beginResponsesReply(t, userID, `{"input":"hello"}`)
+	finish := ObserveClientReply(c, turn)
+	c.Writer.Header().Set("Content-Type", "text/event-stream")
+
+	_, err := c.Writer.WriteString(responsesReplyStream)
+	require.NoError(t, err)
+	finish()
+	_, committed := turn.Commit()
+
+	require.True(t, committed)
+	input := continuedResponsesInput(t, userID, "resp_w1")
+	require.Len(t, input, 3)
+	require.JSONEq(t, `{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hi"}]}`, input[1].Raw)
+}
+
+func TestObserveClientReplyCachesNonStreamingResponsesReply(t *testing.T) {
+	const userID = 7451
+	c, turn := beginResponsesReply(t, userID, `{"input":"hello"}`)
+	finish := ObserveClientReply(c, turn)
+
+	c.JSON(http.StatusOK, gin.H{
+		"id": "resp_w2", "object": "response", "status": "completed",
+		"output": []gin.H{{"id": "msg_r2", "type": "message", "role": "assistant", "content": []gin.H{{"type": "output_text", "text": "plain"}}}},
+	})
+	finish()
+	_, committed := turn.Commit()
+
+	require.True(t, committed)
+	input := continuedResponsesInput(t, userID, "resp_w2")
+	require.Len(t, input, 3)
+	require.Equal(t, "plain", input[1].Get("content.0.text").String())
 }

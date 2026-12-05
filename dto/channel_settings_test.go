@@ -71,6 +71,26 @@ func TestMessageThreadsEnabledDefaultsToOff(t *testing.T) {
 	})
 }
 
+func TestResponsesPreviousResponseEnabledDefaultsToOff(t *testing.T) {
+	t.Run("absent in JSON is off", func(t *testing.T) {
+		var s ChannelSettings
+		assert.NoError(t, common.Unmarshal([]byte(`{}`), &s))
+		assert.False(t, s.ResponsesPreviousResponseEnabled)
+	})
+
+	t.Run("explicit true in JSON is on", func(t *testing.T) {
+		var s ChannelSettings
+		assert.NoError(t, common.Unmarshal([]byte(`{"responses_previous_response_enabled":true}`), &s))
+		assert.True(t, s.ResponsesPreviousResponseEnabled)
+	})
+
+	t.Run("off is omitted when saved", func(t *testing.T) {
+		saved, err := common.Marshal(ChannelSettings{})
+		assert.NoError(t, err)
+		assert.NotContains(t, string(saved), "responses_previous_response_enabled")
+	})
+}
+
 // TestEffectiveClaudeCodeDisguiseMode verifies the three-branch fallback logic:
 //   - mode pointer set (even to 0) → use it directly, never fall back to legacy bool
 //   - mode pointer nil + legacy bool true → full disguise

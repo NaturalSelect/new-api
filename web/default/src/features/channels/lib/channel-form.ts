@@ -195,6 +195,7 @@ export const channelFormSchema = z
     system_one_noul_jev_form: z.boolean().optional(),
     responses_websocket_enabled: z.boolean().optional(),
     message_threads_enabled: z.boolean().optional(),
+    responses_previous_response_enabled: z.boolean().optional(),
     request_compression_algorithm: z
       .enum(['', 'gzip', 'deflate', 'br', 'zstd', 'snappy'])
       .optional(),
@@ -340,6 +341,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   system_one_noul_jev_form: true,
   responses_websocket_enabled: false,
   message_threads_enabled: false,
+  responses_previous_response_enabled: false,
   request_compression_algorithm: '',
   request_compression_level: undefined,
   // Type-specific settings
@@ -386,6 +388,7 @@ export function transformChannelToFormDefaults(
     system_one_noul_jev_form: true,
     responses_websocket_enabled: false,
     message_threads_enabled: false,
+    responses_previous_response_enabled: false,
   }
   let requestCompressionAlgorithm: RequestCompressionAlgorithm | '' = ''
   let requestCompressionLevel: number | undefined
@@ -406,6 +409,8 @@ export function transformChannelToFormDefaults(
         responses_websocket_enabled:
           parsed.responses_websocket_enabled || false,
         message_threads_enabled: parsed.message_threads_enabled || false,
+        responses_previous_response_enabled:
+          parsed.responses_previous_response_enabled || false,
       }
       const compression = REQUEST_COMPRESSION_ALGORITHMS.find(
         (item) => item.value === parsed.request_compression_algorithm
@@ -550,6 +555,8 @@ function buildSettingJSON(formData: ChannelFormValues): string {
     system_one_noul_jev_form: formData.system_one_noul_jev_form ?? true,
     responses_websocket_enabled: formData.responses_websocket_enabled || false,
     message_threads_enabled: formData.message_threads_enabled || false,
+    responses_previous_response_enabled:
+      formData.responses_previous_response_enabled || false,
   }
   // NOTE: Omit the keys when off, and the level when empty (algorithm default).
   if (formData.request_compression_algorithm) {

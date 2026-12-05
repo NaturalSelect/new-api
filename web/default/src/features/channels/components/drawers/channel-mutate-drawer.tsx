@@ -233,6 +233,7 @@ function hasAdvancedSettingsValues(values: ChannelFormValues): boolean {
     values.system_one_noul_jev_form === false ||
     values.responses_websocket_enabled ||
     values.message_threads_enabled ||
+    values.responses_previous_response_enabled ||
     values.claude_beta_query ||
     Boolean(values.claude_code_disguise_mode) ||
     values.codex_disguise ||
@@ -3479,6 +3480,31 @@ export function ChannelMutateDrawer({
                                 <FormDescription>
                                   {t(
                                     'Enable when the upstream supports the message-threads-2026-08-12 beta so continuation requests send only the new messages; when off, the full conversation is sent (Anthropic channels only)'
+                                  )}
+                                </FormDescription>
+                              </div>
+                              <FormControl>
+                                <Switch
+                                  checked={field.value}
+                                  onCheckedChange={field.onChange}
+                                />
+                              </FormControl>
+                            </FormItem>
+                          )}
+                        />
+
+                        <FormField
+                          control={form.control}
+                          name='responses_previous_response_enabled'
+                          render={({ field }) => (
+                            <FormItem className='flex items-center justify-between px-4 py-3'>
+                              <div className='space-y-0.5'>
+                                <FormLabel>
+                                  {t('Responses continuation upstream')}
+                                </FormLabel>
+                                <FormDescription>
+                                  {t(
+                                    'Enable when the upstream keeps responses and accepts previous_response_id over HTTP, so continuation requests send only the new input; when off, the full input is sent (OpenAI channels only)'
                                   )}
                                 </FormDescription>
                               </div>

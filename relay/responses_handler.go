@@ -74,7 +74,11 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		return types.NewError(fmt.Errorf("invalid api type: %d", info.ApiType), types.ErrorCodeInvalidApiType, types.ErrOptionWithSkipRetry())
 	}
 	adaptor.Init(info)
+	conversationTurn := service.ResponsesConversationTurnFrom(c)
+	conversationTurn.BeginAttempt(info, supportsUpstreamPreviousResponse(info))
 	var requestBody io.Reader
+	// fullConversationJSON is set only when the body sent upstream was cut down to the new input of a conversation.
+	var fullConversationJSON []byte
 	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
@@ -111,6 +115,14 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 				return newAPIErrorFromParamOverride(err)
 			}
 		}
+		shapedJSON, incremental, err := conversationTurn.ShapeUpstreamBody(jsonData)
+		if err != nil {
+			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+		}
+		if incremental {
+			fullConversationJSON = jsonData
+		}
+		jsonData = shapedJSON
 		relaycommon.ExtractUpstreamIdentity(jsonData, info)
 
 		logger.LogDebug(c, "requestBody: %s", jsonData)
@@ -132,6 +144,16 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 	statusCodeMappingStr := c.GetString("status_code_mapping")
 
 	httpResp := resp
+	if fullConversationJSON != nil && httpResp != nil && httpResp.StatusCode != http.StatusOK {
+		var resendCloser io.Closer
+		httpResp, resendCloser, newAPIError = resendRejectedContinuationInFull(c, info, adaptor, conversationTurn, httpResp, fullConversationJSON)
+		if resendCloser != nil {
+			defer resendCloser.Close()
+		}
+		if newAPIError != nil {
+			return newAPIError
+		}
+	}
 	if httpResp != nil && httpResp.StatusCode != http.StatusOK {
 		newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
 		// reset status code 重置状态码
@@ -217,4 +239,14 @@ func supportsResponsesSocket(info *relaycommon.RelayInfo) bool {
 		return !openaichannel.ShouldServeResponsesViaChat(info)
 	}
 	return false
+}
+
+// supportsUpstreamPreviousResponse reports whether the upstream of this attempt keeps a response and continues it from previous_response_id over HTTP.
+func supportsUpstreamPreviousResponse(info *relaycommon.RelayInfo) bool {
+	return info.ChannelSetting.ResponsesPreviousResponseEnabled &&
+		info.RelayMode == relayconstant.RelayModeResponses &&
+		info.ApiType == appconstant.APITypeOpenAI &&
+		!openaichannel.ShouldServeResponsesViaChat(info) &&
+		!model_setting.GetGlobalSettings().PassThroughRequestEnabled &&
+		!info.ChannelSetting.PassThroughBodyEnabled
 }

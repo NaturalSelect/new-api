@@ -98,4 +98,8 @@ const (
 	// ContextKeyMessageThreadTurn stores the *service.MessageThreadTurn of a /v1/messages request that carries a thread.
 	// It is absent for every other request, so readers must treat a missing key as "no thread".
 	ContextKeyMessageThreadTurn ContextKey = "message_thread_turn"
+
+	// ContextKeyResponsesConversationTurn stores the *service.ResponsesConversationTurn of a /v1/responses request whose conversation the gateway caches.
+	// It is absent for every other request, so readers must treat a missing key as "not cached".
+	ContextKeyResponsesConversationTurn ContextKey = "responses_conversation_turn"
 )

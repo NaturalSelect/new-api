@@ -11,7 +11,6 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
-	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
@@ -227,7 +226,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		httpResp = resp.(*http.Response)
 		if fullThreadJSON != nil && httpResp.StatusCode != http.StatusOK {
 			var resendCloser io.Closer
-			httpResp, resendCloser, newAPIError = resendRejectedThreadInFull(c, info, adaptor, threadTurn, httpResp, fullThreadJSON)
+			httpResp, resendCloser, newAPIError = resendRejectedContinuationInFull(c, info, adaptor, threadTurn, httpResp, fullThreadJSON)
 			if resendCloser != nil {
 				defer resendCloser.Close()
 			}
@@ -253,34 +252,4 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 
 	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
 	return nil
-}
-
-// resendRejectedThreadInFull answers an upstream that refused a request carrying only the new messages of a thread.
-// It returns the response to go on with, and the closer of the body it sent, which the caller closes after the response is read.
-func resendRejectedThreadInFull(c *gin.Context, info *relaycommon.RelayInfo, adaptor channel.Adaptor, threadTurn *service.MessageThreadTurn, rejected *http.Response, fullJSON []byte) (*http.Response, io.Closer, *types.NewAPIError) {
-	resendInFull, threadErr := threadTurn.RecoverRejectedContinue(rejected.StatusCode)
-	if threadErr != nil {
-		service.CloseResponseBodyGracefully(rejected)
-		return nil, nil, threadErr
-	}
-	if !resendInFull {
-		return rejected, nil, nil
-	}
-	// NOTE: Upstream may no longer hold the thread, so retry once with the full conversation.
-	service.CloseResponseBodyGracefully(rejected)
-	jsonData, _, err := threadTurn.ShapeUpstreamBody(fullJSON)
-	if err != nil {
-		return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
-	}
-	body, size, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
-	if err != nil {
-		return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
-	}
-	info.UpstreamRequestBodySize = size
-	resp, err := adaptor.DoRequest(c, info, body)
-	if err != nil {
-		closer.Close()
-		return nil, nil, types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
-	}
-	return resp.(*http.Response), closer, nil
 }

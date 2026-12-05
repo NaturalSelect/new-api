@@ -136,12 +136,30 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			return
 		}
 		if threadTurn != nil {
-			finishThreadReply := relay.ObserveMessageThreadReply(c, threadTurn)
+			finishThreadReply := relay.ObserveClientReply(c, threadTurn)
 			defer func() {
 				// NOTE: Runs before the error renderer above, which needs the client's own writer back.
 				finishThreadReply()
 				if newAPIError == nil {
 					threadTurn.Commit()
+				}
+			}()
+		}
+	}
+
+	if relayFormat == types.RelayFormatOpenAIResponses {
+		conversationTurn, conversationErr := service.BeginResponsesHTTPConversationTurn(c)
+		if conversationErr != nil {
+			newAPIError = conversationErr
+			return
+		}
+		if conversationTurn != nil {
+			finishConversationReply := relay.ObserveClientReply(c, conversationTurn)
+			defer func() {
+				// NOTE: Runs before the error renderer above, which needs the client's own writer back.
+				finishConversationReply()
+				if newAPIError == nil {
+					conversationTurn.Commit()
 				}
 			}()
 		}

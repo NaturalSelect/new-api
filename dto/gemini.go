@@ -473,11 +473,49 @@ func (c *GeminiChatGenerationConfig) UnmarshalJSON(data []byte) error {
 
 type MediaResolution string
 
+type GeminiGroundingWeb struct {
+	URI   string `json:"uri,omitempty"`
+	Title string `json:"title,omitempty"`
+}
+
+type GeminiGroundingChunk struct {
+	Web *GeminiGroundingWeb `json:"web,omitempty"`
+}
+
+type GeminiGroundingSegment struct {
+	PartIndex  *int   `json:"partIndex,omitempty"`
+	StartIndex *int   `json:"startIndex,omitempty"`
+	EndIndex   *int   `json:"endIndex,omitempty"`
+	Text       string `json:"text,omitempty"`
+}
+
+type GeminiGroundingSupport struct {
+	Segment               *GeminiGroundingSegment `json:"segment,omitempty"`
+	GroundingChunkIndices []int                   `json:"groundingChunkIndices,omitempty"`
+}
+
+type GeminiGroundingMetadata struct {
+	WebSearchQueries  []string                 `json:"webSearchQueries,omitempty"`
+	GroundingChunks   []GeminiGroundingChunk   `json:"groundingChunks,omitempty"`
+	GroundingSupports []GeminiGroundingSupport `json:"groundingSupports,omitempty"`
+}
+
+type GeminiUrlMetadata struct {
+	RetrievedURL       string `json:"retrievedUrl,omitempty"`
+	URLRetrievalStatus string `json:"urlRetrievalStatus,omitempty"`
+}
+
+type GeminiUrlContextMetadata struct {
+	UrlMetadata []GeminiUrlMetadata `json:"urlMetadata,omitempty"`
+}
+
 type GeminiChatCandidate struct {
-	Content       GeminiChatContent        `json:"content"`
-	FinishReason  *string                  `json:"finishReason"`
-	Index         int64                    `json:"index"`
-	SafetyRatings []GeminiChatSafetyRating `json:"safetyRatings"`
+	Content            GeminiChatContent         `json:"content"`
+	FinishReason       *string                   `json:"finishReason"`
+	Index              int64                     `json:"index"`
+	SafetyRatings      []GeminiChatSafetyRating  `json:"safetyRatings"`
+	GroundingMetadata  *GeminiGroundingMetadata  `json:"groundingMetadata,omitempty"`
+	UrlContextMetadata *GeminiUrlContextMetadata `json:"urlContextMetadata,omitempty"`
 }
 
 type GeminiChatSafetyRating struct {

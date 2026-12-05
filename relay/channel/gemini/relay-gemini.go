@@ -1099,6 +1099,80 @@ func buildUsageFromGeminiMetadata(metadata dto.GeminiUsageMetadata, fallbackProm
 	return usage
 }
 
+func extractGeminiAnnotations(candidate dto.GeminiChatCandidate) []dto.ChatAnnotation {
+	var annotations []dto.ChatAnnotation
+	seen := make(map[string]struct{})
+
+	if candidate.GroundingMetadata != nil {
+		segmentByChunk := make(map[int]*dto.GeminiGroundingSegment)
+		for _, support := range candidate.GroundingMetadata.GroundingSupports {
+			if support.Segment == nil {
+				continue
+			}
+			for _, idx := range support.GroundingChunkIndices {
+				if _, exists := segmentByChunk[idx]; !exists {
+					segmentByChunk[idx] = support.Segment
+				}
+			}
+		}
+
+		for idx, chunk := range candidate.GroundingMetadata.GroundingChunks {
+			if chunk.Web == nil {
+				continue
+			}
+			uri := strings.TrimSpace(chunk.Web.URI)
+			if uri == "" {
+				continue
+			}
+			if _, exists := seen[uri]; exists {
+				continue
+			}
+			seen[uri] = struct{}{}
+
+			citation := &dto.ChatAnnotationURLCitation{
+				URL:   uri,
+				Title: strings.TrimSpace(chunk.Web.Title),
+			}
+			if seg := segmentByChunk[idx]; seg != nil {
+				citation.StartIndex = seg.StartIndex
+				citation.EndIndex = seg.EndIndex
+			}
+			annotations = append(annotations, dto.ChatAnnotation{
+				Type:        "url_citation",
+				URLCitation: citation,
+			})
+		}
+	}
+
+	if candidate.UrlContextMetadata != nil {
+		for _, item := range candidate.UrlContextMetadata.UrlMetadata {
+			if item.URLRetrievalStatus != "" && item.URLRetrievalStatus != "URL_RETRIEVAL_STATUS_SUCCESS" {
+				continue
+			}
+			uri := strings.TrimSpace(item.RetrievedURL)
+			if uri == "" {
+				continue
+			}
+			if _, exists := seen[uri]; exists {
+				continue
+			}
+			seen[uri] = struct{}{}
+
+			annotations = append(annotations, dto.ChatAnnotation{
+				Type: "url_citation",
+				URLCitation: &dto.ChatAnnotationURLCitation{
+					URL: uri,
+				},
+			})
+		}
+	}
+
+	if len(annotations) == 0 {
+		return nil
+	}
+	return annotations
+}
+
 func responseGeminiChat2OpenAI(c *gin.Context, response *dto.GeminiChatResponse) *dto.OpenAITextResponse {
 	fullTextResponse := dto.OpenAITextResponse{
 		Id:      helper.GetResponseID(c),
@@ -1226,6 +1300,9 @@ func responseGeminiChat2OpenAI(c *gin.Context, response *dto.GeminiChatResponse)
 		if isToolCall {
 			choice.FinishReason = constant.FinishReasonToolCalls
 		}
+		if annotations := extractGeminiAnnotations(candidate); len(annotations) > 0 {
+			choice.Message.Annotations = annotations
+		}
 
 		fullTextResponse.Choices = append(fullTextResponse.Choices, choice)
 	}
@@ -1348,6 +1425,9 @@ func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 		}
 		if isTools {
 			choice.FinishReason = &constant.FinishReasonToolCalls
+		}
+		if annotations := extractGeminiAnnotations(candidate); len(annotations) > 0 {
+			choice.Delta.Annotations = annotations
 		}
 		choices = append(choices, choice)
 	}

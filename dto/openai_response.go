@@ -85,12 +85,25 @@ type ChatCompletionsStreamResponseChoice struct {
 	Index        int                                      `json:"index"`
 }
 
+type ChatAnnotation struct {
+	Type        string                     `json:"type"`
+	URLCitation *ChatAnnotationURLCitation `json:"url_citation,omitempty"`
+}
+
+type ChatAnnotationURLCitation struct {
+	URL        string `json:"url"`
+	Title      string `json:"title,omitempty"`
+	StartIndex *int   `json:"start_index,omitempty"`
+	EndIndex   *int   `json:"end_index,omitempty"`
+}
+
 type ChatCompletionsStreamResponseChoiceDelta struct {
 	Content          *string            `json:"content,omitempty"`
 	ReasoningContent *string            `json:"reasoning_content,omitempty"`
 	Reasoning        *string            `json:"reasoning,omitempty"`
 	Role             string             `json:"role,omitempty"`
 	ToolCalls        []ToolCallResponse `json:"tool_calls,omitempty"`
+	Annotations      []ChatAnnotation   `json:"annotations,omitempty"`
 }
 
 func (c *ChatCompletionsStreamResponseChoiceDelta) SetContentString(s string) {

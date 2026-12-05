@@ -93,22 +93,13 @@ func Distribute() func(c *gin.Context) {
 				}
 				var selectGroup string
 				usingGroup := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
-				// check path is /pg/chat/completions
-				if strings.HasPrefix(c.Request.URL.Path, "/pg/chat/completions") {
-					playgroundRequest := &dto.PlayGroundRequest{}
-					err = common.UnmarshalBodyReusable(c, playgroundRequest)
-					if err != nil {
-						abortWithOpenAiMessage(c, http.StatusBadRequest, i18n.T(c, i18n.MsgDistributorInvalidPlayground, map[string]any{"Error": err.Error()}))
+				if strings.HasPrefix(c.Request.URL.Path, "/pg/") {
+					resolvedGroup, statusCode, errMsg := resolvePlaygroundGroup(c, usingGroup)
+					if statusCode != 0 {
+						abortWithOpenAiMessage(c, statusCode, errMsg)
 						return
 					}
-					if playgroundRequest.Group != "" {
-						if !service.GroupInUserUsableGroups(usingGroup, playgroundRequest.Group) && playgroundRequest.Group != usingGroup {
-							abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorGroupAccessDenied))
-							return
-						}
-						usingGroup = playgroundRequest.Group
-						common.SetContextKey(c, constant.ContextKeyUsingGroup, usingGroup)
-					}
+					usingGroup = resolvedGroup
 				}
 
 				preferredChannelID, affinityFound := service.GetPreferredChannelByAffinity(c, modelRequest.Model, usingGroup)
@@ -165,6 +156,28 @@ func Distribute() func(c *gin.Context) {
 			service.RecordChannelAffinity(c, channel.Id)
 		}
 	}
+}
+
+// resolvePlaygroundGroup resolves and validates the target group for /pg/* requests.
+// NOTE: Checks New-Api-Group header first so multipart/image bodies never need a custom group field.
+func resolvePlaygroundGroup(c *gin.Context, defaultGroup string) (string, int, string) {
+	requestedGroup := strings.TrimSpace(c.GetHeader("New-Api-Group"))
+	if requestedGroup == "" && strings.HasPrefix(c.Request.URL.Path, "/pg/chat/completions") {
+		playgroundRequest := &dto.PlayGroundRequest{}
+		if err := common.UnmarshalBodyReusable(c, playgroundRequest); err != nil {
+			return "", http.StatusBadRequest, i18n.T(c, i18n.MsgDistributorInvalidPlayground, map[string]any{"Error": err.Error()})
+		}
+		requestedGroup = strings.TrimSpace(playgroundRequest.Group)
+	}
+	if requestedGroup == "" {
+		return defaultGroup, 0, ""
+	}
+	if !service.GroupInUserUsableGroups(defaultGroup, requestedGroup) && requestedGroup != defaultGroup {
+		return "", http.StatusForbidden, i18n.T(c, i18n.MsgDistributorGroupAccessDenied)
+	}
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, requestedGroup)
+	common.SetContextKey(c, constant.ContextKeyTokenGroup, requestedGroup)
+	return requestedGroup, 0, ""
 }
 
 // selectGroupForChannel returns the group through which channelID serves modelName.
@@ -422,9 +435,9 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 			modelRequest.Model = c.Param("model")
 		}
 	}
-	if strings.HasPrefix(c.Request.URL.Path, "/v1/images/generations") {
+	if strings.HasPrefix(c.Request.URL.Path, "/v1/images/generations") || strings.HasPrefix(c.Request.URL.Path, "/pg/images/generations") {
 		modelRequest.Model = common.GetStringIfEmpty(modelRequest.Model, "dall-e")
-	} else if strings.HasPrefix(c.Request.URL.Path, "/v1/images/edits") {
+	} else if strings.HasPrefix(c.Request.URL.Path, "/v1/images/edits") || strings.HasPrefix(c.Request.URL.Path, "/pg/images/edits") {
 		//modelRequest.Model = common.GetStringIfEmpty(c.PostForm("model"), "gpt-image-1")
 		contentType := c.ContentType()
 		if slices.Contains([]string{gin.MIMEPOSTForm, gin.MIMEMultipartPOSTForm}, contentType) {
@@ -464,7 +477,9 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 		}
 		modelRequest.Model = req.Model
 		modelRequest.Group = req.Group
-		common.SetContextKey(c, constant.ContextKeyTokenGroup, modelRequest.Group)
+		if modelRequest.Group != "" {
+			common.SetContextKey(c, constant.ContextKeyTokenGroup, modelRequest.Group)
+		}
 	}
 
 	if strings.HasPrefix(c.Request.URL.Path, "/v1/responses/compact") && modelRequest.Model != "" {

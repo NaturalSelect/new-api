@@ -16,14 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { PlaygroundConfig, ParameterEnabled } from './types'
-
-// Message constants
-export const MESSAGE_ROLES = {
-  USER: 'user',
-  ASSISTANT: 'assistant',
-  SYSTEM: 'system',
-} as const
+import type { ParameterEnabled, SessionConfig } from './types'
 
 export const MESSAGE_STATUS = {
   LOADING: 'loading',
@@ -32,70 +25,146 @@ export const MESSAGE_STATUS = {
   ERROR: 'error',
 } as const
 
-// API endpoints
 export const API_ENDPOINTS = {
   CHAT_COMPLETIONS: '/pg/chat/completions',
+  IMAGES_GENERATIONS: '/pg/images/generations',
+  IMAGES_EDITS: '/pg/images/edits',
   USER_MODELS: '/api/user/models',
+  USER_MODELS_META: '/api/user/models/meta',
   USER_GROUPS: '/api/user/self/groups',
 } as const
 
-// Default group — uses 'default' as the safe fallback; auto-group is
-// only selected when the backend confirms it is available for the user.
 export const DEFAULT_GROUP = 'default' as const
 
-// Default configuration
-export const DEFAULT_CONFIG: PlaygroundConfig = {
-  model: 'gpt-4o',
-  group: DEFAULT_GROUP,
-  temperature: 0.7,
-  top_p: 1,
-  max_tokens: 4096,
-  frequency_penalty: 0,
-  presence_penalty: 0,
-  seed: null,
-  stream: true,
-}
+export const MAX_ATTACHMENT_SIZE_BYTES = 20 * 1024 * 1024 // 20 MB
 
 export const DEFAULT_PARAMETER_ENABLED: ParameterEnabled = {
-  temperature: true,
-  top_p: true,
+  temperature: false,
+  top_p: false,
+  top_k: false,
   max_tokens: false,
-  frequency_penalty: true,
-  presence_penalty: true,
+  frequency_penalty: false,
+  presence_penalty: false,
   seed: false,
+  stop: false,
 }
 
-// Storage keys
-export const STORAGE_KEYS = {
+export const DEFAULT_SCHEMA_TEMPLATE = JSON.stringify(
+  {
+    type: 'object',
+    properties: {
+      summary: { type: 'string', description: 'Short summary' },
+      items: {
+        type: 'array',
+        items: { type: 'string' },
+      },
+    },
+    required: ['summary', 'items'],
+    additionalProperties: false,
+  },
+  null,
+  2
+)
+
+export const DEFAULT_FUNCTION_PARAMETERS_TEMPLATE = JSON.stringify(
+  {
+    type: 'object',
+    properties: {
+      location: { type: 'string', description: 'City and country' },
+    },
+    required: ['location'],
+  },
+  null,
+  2
+)
+
+export function createDefaultSessionConfig(
+  overrides?: Partial<SessionConfig>
+): SessionConfig {
+  return {
+    model: '',
+    group: DEFAULT_GROUP,
+    systemInstruction: '',
+    stream: true,
+    temperature: 1.0,
+    top_p: 0.95,
+    top_k: 40,
+    max_tokens: 8192,
+    frequency_penalty: 0,
+    presence_penalty: 0,
+    seed: null,
+    stopSequences: [],
+    parameterEnabled: { ...DEFAULT_PARAMETER_ENABLED },
+    thinking: {
+      mode: 'default',
+      effort: 'medium',
+      budget: 8192,
+      includeThoughts: true,
+    },
+    tools: {
+      webSearch: false,
+      searchContextSize: 'medium',
+      codeExecution: false,
+      urlContext: false,
+      functions: [],
+      toolChoice: 'auto',
+    },
+    structuredOutput: {
+      mode: 'off',
+      schemaName: 'response',
+      strict: true,
+      schemaJson: DEFAULT_SCHEMA_TEMPLATE,
+    },
+    imageConfig: {
+      aspectRatio: '1:1',
+      imageSize: '1K',
+      size: '1024x1024',
+      quality: 'auto',
+      n: 1,
+    },
+    ...overrides,
+  }
+}
+
+// Legacy localStorage keys for one-time migration into IndexedDB
+export const LEGACY_STORAGE_KEYS = {
   CONFIG: 'playground_config',
   MESSAGES: 'playground_messages',
   PARAMETER_ENABLED: 'playground_parameter_enabled',
 } as const
 
-// Error messages
-export const ERROR_MESSAGES = {
-  API_REQUEST_ERROR: 'Request error occurred',
-  NETWORK_ERROR: 'Network connection failed or server not responding',
-  PARSE_ERROR: 'Error parsing response data',
-  STREAM_START_ERROR: 'Error establishing connection',
-  CONNECTION_CLOSED: 'Connection closed',
-  INTERRUPTED: 'Generation was interrupted',
-} as const
+export const IMAGE_ASPECT_RATIOS = [
+  '1:1',
+  '16:9',
+  '9:16',
+  '4:3',
+  '3:4',
+  '3:2',
+  '2:3',
+  '21:9',
+] as const
 
-// Message action button styles
+export const GEMINI_IMAGE_RESOLUTIONS = ['1K', '2K', '4K'] as const
+
+export const DEDICATED_IMAGE_SIZES = [
+  '1024x1024',
+  '1536x1024',
+  '1024x1536',
+  '1792x1024',
+  '1024x1792',
+] as const
+
+export const DEDICATED_IMAGE_QUALITIES = [
+  'auto',
+  'low',
+  'medium',
+  'high',
+  'standard',
+  'hd',
+] as const
+
 export const MESSAGE_ACTION_BUTTON_STYLES = {
   BASE: 'size-7 text-muted-foreground hover:text-foreground',
   DELETE: 'size-7 text-muted-foreground hover:text-destructive',
-  ICON: 'size-4',
-} as const
-
-// Message action labels
-export const MESSAGE_ACTION_LABELS = {
-  COPY: 'Copy',
-  COPIED: 'Copied!',
-  REGENERATE: 'Regenerate',
-  EDIT: 'Edit',
-  DELETE: 'Delete',
-  NO_CONTENT: 'No content to copy',
-  WAIT_GENERATION: 'Please wait for the current generation to complete',
+  ICON: 'size-3.5',
 } as const

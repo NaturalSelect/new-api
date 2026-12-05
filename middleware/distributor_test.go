@@ -7,7 +7,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -135,4 +139,113 @@ func TestGetModelRequestGeminiDecision(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, shouldSelect)
 	require.Equal(t, "gemini-decision-1", modelRequest.Model)
+}
+
+func TestGetModelRequestPlaygroundPaths(t *testing.T) {
+	t.Run("pg images generations explicit model", func(t *testing.T) {
+		c := newTypeSafeModelContext(t, "/pg/images/generations", "application/json", []byte(`{"model":"imagen-3.0-generate-002","prompt":"sunset"}`))
+		req, shouldSelect, err := getModelRequest(c)
+		require.NoError(t, err)
+		require.True(t, shouldSelect)
+		require.Equal(t, "imagen-3.0-generate-002", req.Model)
+	})
+
+	t.Run("pg images generations default model fallback", func(t *testing.T) {
+		c := newTypeSafeModelContext(t, "/pg/images/generations", "application/json", []byte(`{"prompt":"sunset"}`))
+		req, shouldSelect, err := getModelRequest(c)
+		require.NoError(t, err)
+		require.True(t, shouldSelect)
+		require.Equal(t, "dall-e", req.Model)
+	})
+
+	t.Run("pg images edits multipart form", func(t *testing.T) {
+		var body bytes.Buffer
+		w := multipart.NewWriter(&body)
+		require.NoError(t, w.WriteField("model", "gpt-image-1"))
+		require.NoError(t, w.WriteField("prompt", "add clouds"))
+		part, err := w.CreateFormFile("image", "src.png")
+		require.NoError(t, err)
+		_, err = part.Write([]byte("PNG"))
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+
+		c := newTypeSafeModelContext(t, "/pg/images/edits", w.FormDataContentType(), body.Bytes())
+		req, shouldSelect, err := getModelRequest(c)
+		require.NoError(t, err)
+		require.True(t, shouldSelect)
+		require.Equal(t, "gpt-image-1", req.Model)
+	})
+
+	t.Run("pg chat completions model extraction", func(t *testing.T) {
+		c := newTypeSafeModelContext(t, "/pg/chat/completions", "application/json", []byte(`{"model":"gemini-2.5-pro","messages":[]}`))
+		req, shouldSelect, err := getModelRequest(c)
+		require.NoError(t, err)
+		require.True(t, shouldSelect)
+		require.Equal(t, "gemini-2.5-pro", req.Model)
+	})
+}
+
+func TestResolvePlaygroundGroup(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	origJSON := setting.UserUsableGroups2JSONString()
+	t.Cleanup(func() {
+		_ = setting.UpdateUserUsableGroupsByJSONString(origJSON)
+	})
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"default group","vip":"vip group"}`))
+
+	t.Run("header selects allowed group for image route", func(t *testing.T) {
+		c := newTypeSafeModelContext(t, "/pg/images/generations", "application/json", []byte(`{"model":"gpt-image-1","prompt":"cat"}`))
+		c.Request.Header.Set("New-Api-Group", "vip")
+
+		group, statusCode, errMsg := resolvePlaygroundGroup(c, "default")
+		require.Equal(t, 0, statusCode)
+		require.Empty(t, errMsg)
+		require.Equal(t, "vip", group)
+		require.Equal(t, "vip", common.GetContextKeyString(c, constant.ContextKeyUsingGroup))
+		require.Equal(t, "vip", common.GetContextKeyString(c, constant.ContextKeyTokenGroup))
+	})
+
+	t.Run("header rejects forbidden group", func(t *testing.T) {
+		c := newTypeSafeModelContext(t, "/pg/images/edits", "multipart/form-data; boundary=x", nil)
+		c.Request.Header.Set("New-Api-Group", "secret-admin-group")
+
+		_, statusCode, errMsg := resolvePlaygroundGroup(c, "default")
+		require.Equal(t, http.StatusForbidden, statusCode)
+		require.NotEmpty(t, errMsg)
+	})
+
+	t.Run("header takes precedence over body group on chat route", func(t *testing.T) {
+		c := newTypeSafeModelContext(t, "/pg/chat/completions", "application/json", []byte(`{"model":"gpt-4o","group":"default"}`))
+		c.Request.Header.Set("New-Api-Group", "vip")
+
+		group, statusCode, errMsg := resolvePlaygroundGroup(c, "default")
+		require.Equal(t, 0, statusCode)
+		require.Empty(t, errMsg)
+		require.Equal(t, "vip", group)
+	})
+
+	t.Run("falls back to body group on chat route when header absent", func(t *testing.T) {
+		c := newTypeSafeModelContext(t, "/pg/chat/completions", "application/json", []byte(`{"model":"gpt-4o","group":"vip"}`))
+
+		group, statusCode, errMsg := resolvePlaygroundGroup(c, "default")
+		require.Equal(t, 0, statusCode)
+		require.Empty(t, errMsg)
+		require.Equal(t, "vip", group)
+		require.Equal(t, "vip", common.GetContextKeyString(c, constant.ContextKeyUsingGroup))
+	})
+
+	t.Run("keeps default group when neither header nor body group is set", func(t *testing.T) {
+		c := newTypeSafeModelContext(t, "/pg/images/generations", "application/json", []byte(`{"model":"gpt-image-1"}`))
+
+		group, statusCode, errMsg := resolvePlaygroundGroup(c, "default")
+		require.Equal(t, 0, statusCode)
+		require.Empty(t, errMsg)
+		require.Equal(t, "default", group)
+	})
+}
+
+func TestPath2RelayModePlaygroundPaths(t *testing.T) {
+	require.Equal(t, relayconstant.RelayModeChatCompletions, relayconstant.Path2RelayMode("/pg/chat/completions"))
+	require.Equal(t, relayconstant.RelayModeImagesGenerations, relayconstant.Path2RelayMode("/pg/images/generations"))
+	require.Equal(t, relayconstant.RelayModeImagesEdits, relayconstant.Path2RelayMode("/pg/images/edits"))
 }

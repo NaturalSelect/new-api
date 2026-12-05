@@ -16,52 +16,391 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { MESSAGE_STATUS } from '../constants'
+import { getActiveVersion } from '../store/use-playground-store'
 import type {
-  ChatCompletionRequest,
-  Message,
-  PlaygroundConfig,
-  ParameterEnabled,
+  ChatCompletionMessageWire,
+  ChatCompletionRequestWire,
+  ChatContentPart,
+  ChatToolCallWire,
+  ImageGenerationRequestWire,
+  ModelCapabilities,
+  PlaygroundAttachment,
+  PlaygroundMessage,
+  SessionConfig,
 } from '../types'
-import { formatMessageForAPI, isValidMessage } from './message-utils'
+import {
+  dataUrlToFile,
+  getAudioFormatFromMime,
+  stripDataUrlPrefix,
+} from './media-utils'
 
-/**
- * Build API request payload from messages and config
- */
+function attachmentToContentPart(att: PlaygroundAttachment): ChatContentPart {
+  switch (att.kind) {
+    case 'image':
+      return {
+        type: 'image_url',
+        image_url: { url: att.dataUrl },
+      }
+    case 'audio': {
+      const { base64 } = stripDataUrlPrefix(att.dataUrl)
+      return {
+        type: 'input_audio',
+        input_audio: {
+          data: base64,
+          format: getAudioFormatFromMime(att.mimeType, att.name),
+        },
+      }
+    }
+    case 'video':
+      return {
+        type: 'video_url',
+        video_url: { url: att.dataUrl },
+      }
+    case 'file':
+    default:
+      return {
+        type: 'file',
+        file: {
+          filename: att.name,
+          file_data: att.dataUrl,
+        },
+      }
+  }
+}
+
 export function buildChatCompletionPayload(
-  messages: Message[],
-  config: PlaygroundConfig,
-  parameterEnabled: ParameterEnabled
-): ChatCompletionRequest {
-  // Filter and format valid messages
-  const processedMessages = messages
-    .filter(isValidMessage)
-    .map(formatMessageForAPI)
+  messages: PlaygroundMessage[],
+  config: SessionConfig,
+  capabilities: ModelCapabilities
+): ChatCompletionRequestWire {
+  const wireMessages: ChatCompletionMessageWire[] = []
 
-  const payload: ChatCompletionRequest = {
+  const systemInstruction = config.systemInstruction.trim()
+  if (systemInstruction) {
+    wireMessages.push({
+      role: 'system',
+      content: systemInstruction,
+    })
+  }
+
+  for (const msg of messages) {
+    const version = getActiveVersion(msg)
+    if (
+      version.status === MESSAGE_STATUS.ERROR ||
+      version.status === MESSAGE_STATUS.LOADING
+    ) {
+      continue
+    }
+
+    if (msg.role === 'user') {
+      const attachments = version.attachments ?? []
+      if (attachments.length > 0) {
+        const parts: ChatContentPart[] = []
+        if (version.content.trim()) {
+          parts.push({ type: 'text', text: version.content })
+        }
+        for (const att of attachments) {
+          parts.push(attachmentToContentPart(att))
+        }
+        wireMessages.push({
+          role: 'user',
+          content: parts,
+        })
+      } else if (version.content.trim()) {
+        wireMessages.push({
+          role: 'user',
+          content: version.content,
+        })
+      }
+      continue
+    }
+
+    if (msg.role === 'assistant') {
+      const textParts: string[] = []
+      if (version.content) {
+        textParts.push(version.content)
+      }
+      // NOTE: Re-embed inline images so Gemini native multi-turn editing sees prior turns' output.
+      if (
+        capabilities.supportsNativeImageOutput &&
+        version.generatedImages &&
+        version.generatedImages.length > 0
+      ) {
+        for (const img of version.generatedImages) {
+          if (img.url) {
+            textParts.push(`![image](${img.url})`)
+          }
+        }
+      }
+
+      const contentStr = textParts.join('\n')
+      const submittedToolCalls = (version.toolCalls ?? []).filter(
+        (tc) => tc.status === 'submitted'
+      )
+
+      if (submittedToolCalls.length > 0) {
+        const wireToolCalls: ChatToolCallWire[] = submittedToolCalls.map(
+          (tc) => ({
+            id: tc.id,
+            type: 'function',
+            function: {
+              name: tc.name,
+              arguments: tc.arguments,
+            },
+            ...(tc.extraContent ? { extra_content: tc.extraContent } : {}),
+          })
+        )
+
+        wireMessages.push({
+          role: 'assistant',
+          content: contentStr || null,
+          tool_calls: wireToolCalls,
+          ...(version.extraContent
+            ? { extra_content: version.extraContent }
+            : {}),
+        })
+
+        for (const tc of submittedToolCalls) {
+          wireMessages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            content: tc.result ?? '{}',
+          })
+        }
+      } else if (contentStr) {
+        wireMessages.push({
+          role: 'assistant',
+          content: contentStr,
+          ...(version.extraContent
+            ? { extra_content: version.extraContent }
+            : {}),
+        })
+      }
+    }
+  }
+
+  const payload: ChatCompletionRequestWire = {
     model: config.model,
-    group: config.group,
-    messages: processedMessages,
+    messages: wireMessages,
     stream: config.stream,
   }
 
-  // Add enabled parameters
-  const parameterKeys: Array<keyof ParameterEnabled> = [
-    'temperature',
-    'top_p',
-    'max_tokens',
-    'frequency_penalty',
-    'presence_penalty',
-    'seed',
-  ]
+  if (config.stream) {
+    payload.stream_options = { include_usage: true }
+  }
 
-  parameterKeys.forEach((key) => {
-    if (parameterEnabled[key]) {
-      const value = config[key as keyof PlaygroundConfig]
-      if (value !== undefined && value !== null) {
-        ;(payload as unknown as Record<string, unknown>)[key] = value
+  const enabled = config.parameterEnabled
+  if (enabled.temperature) {
+    payload.temperature = config.temperature
+  }
+  if (enabled.top_p) {
+    payload.top_p = config.top_p
+  }
+  if (enabled.top_k) {
+    payload.top_k = config.top_k
+  }
+  if (enabled.max_tokens && config.max_tokens > 0) {
+    payload.max_tokens = config.max_tokens
+  }
+  if (enabled.frequency_penalty) {
+    payload.frequency_penalty = config.frequency_penalty
+  }
+  if (enabled.presence_penalty) {
+    payload.presence_penalty = config.presence_penalty
+  }
+  if (enabled.seed && config.seed !== null && Number.isFinite(config.seed)) {
+    payload.seed = config.seed
+  }
+  if (enabled.stop && config.stopSequences.length > 0) {
+    const cleaned = config.stopSequences.map((s) => s.trim()).filter(Boolean)
+    if (cleaned.length > 0) {
+      payload.stop = cleaned
+    }
+  }
+
+  const googleExtra: NonNullable<
+    NonNullable<ChatCompletionRequestWire['extra_body']>['google']
+  > = {}
+
+  if (capabilities.supportsThinking && config.thinking.mode !== 'default') {
+    const { mode, effort, budget, includeThoughts } = config.thinking
+    if (capabilities.providerFamily === 'gemini') {
+      if (mode === 'off') {
+        googleExtra.thinking_config = {
+          thinking_budget: 0,
+          include_thoughts: false,
+        }
+      } else if (mode === 'effort') {
+        googleExtra.thinking_config = {
+          thinking_level: effort,
+          include_thoughts: includeThoughts,
+        }
+      } else if (mode === 'budget') {
+        googleExtra.thinking_config = {
+          thinking_budget: budget,
+          include_thoughts: includeThoughts,
+        }
+      }
+    } else if (capabilities.providerFamily === 'claude') {
+      if (mode === 'off') {
+        payload.thinking = { type: 'disabled' }
+      } else if (mode === 'budget') {
+        payload.thinking = {
+          type: 'enabled',
+          budget_tokens: Math.max(1024, budget),
+        }
+      } else if (mode === 'effort') {
+        payload.reasoning_effort = effort
+      }
+    } else {
+      if (mode === 'effort') {
+        payload.reasoning_effort = effort
+      } else if (mode === 'off') {
+        payload.reasoning_effort = 'minimal'
+      } else if (mode === 'budget') {
+        payload.reasoning_effort =
+          budget <= 2048 ? 'low' : budget <= 8192 ? 'medium' : 'high'
       }
     }
-  })
+  }
+
+  // NOTE: relay-gemini.go expects snake_case keys under extra_body.google.image_config.
+  if (capabilities.supportsNativeImageOutput) {
+    googleExtra.image_config = {
+      aspect_ratio: config.imageConfig.aspectRatio,
+      image_size: config.imageConfig.imageSize,
+    }
+  }
+
+  if (Object.keys(googleExtra).length > 0) {
+    payload.extra_body = { google: googleExtra }
+  }
+
+  const wireTools: NonNullable<ChatCompletionRequestWire['tools']> = []
+
+  if (capabilities.supportsGoogleTools) {
+    if (config.tools.webSearch) {
+      wireTools.push({
+        type: 'function',
+        function: { name: 'googleSearch' },
+      })
+    }
+    if (config.tools.codeExecution) {
+      wireTools.push({
+        type: 'function',
+        function: { name: 'codeExecution' },
+      })
+    }
+    if (config.tools.urlContext) {
+      wireTools.push({
+        type: 'function',
+        function: { name: 'urlContext' },
+      })
+    }
+  } else if (config.tools.webSearch) {
+    payload.web_search_options = {
+      search_context_size: config.tools.searchContextSize,
+    }
+  }
+
+  let hasCustomFunctions = false
+  for (const fn of config.tools.functions) {
+    if (!fn.enabled || !fn.name.trim()) continue
+    let parameters: Record<string, unknown> = {
+      type: 'object',
+      properties: {},
+    }
+    try {
+      const parsed: unknown = JSON.parse(fn.parametersJson)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        parameters = parsed as Record<string, unknown>
+      }
+    } catch {
+      // Keep default empty schema if JSON is invalid
+    }
+    wireTools.push({
+      type: 'function',
+      function: {
+        name: fn.name.trim(),
+        description: fn.description.trim() || undefined,
+        parameters,
+      },
+    })
+    hasCustomFunctions = true
+  }
+
+  if (wireTools.length > 0) {
+    payload.tools = wireTools
+  }
+  if (hasCustomFunctions) {
+    payload.tool_choice = config.tools.toolChoice
+  }
+
+  if (config.structuredOutput.mode === 'json_object') {
+    payload.response_format = { type: 'json_object' }
+  } else if (config.structuredOutput.mode === 'json_schema') {
+    try {
+      const parsed: unknown = JSON.parse(config.structuredOutput.schemaJson)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        payload.response_format = {
+          type: 'json_schema',
+          json_schema: {
+            name: config.structuredOutput.schemaName.trim() || 'response',
+            strict: config.structuredOutput.strict,
+            schema: parsed as Record<string, unknown>,
+          },
+        }
+      }
+    } catch {
+      // Skip invalid JSON schema
+    }
+  }
 
   return payload
+}
+
+export function buildImageGenerationPayload(
+  prompt: string,
+  config: SessionConfig
+): ImageGenerationRequestWire {
+  const payload: ImageGenerationRequestWire = {
+    model: config.model,
+    prompt,
+    n: Math.min(Math.max(1, config.imageConfig.n), 4),
+    size: config.imageConfig.size,
+  }
+  if (config.imageConfig.quality && config.imageConfig.quality !== 'auto') {
+    payload.quality = config.imageConfig.quality
+  }
+  return payload
+}
+
+export async function buildImageEditFormData(
+  prompt: string,
+  referenceImages: PlaygroundAttachment[],
+  config: SessionConfig
+): Promise<FormData> {
+  const formData = new FormData()
+  formData.append('model', config.model)
+  formData.append('prompt', prompt)
+  formData.append(
+    'n',
+    String(Math.min(Math.max(1, config.imageConfig.n), 4))
+  )
+  if (config.imageConfig.size) {
+    formData.append('size', config.imageConfig.size)
+  }
+  if (config.imageConfig.quality && config.imageConfig.quality !== 'auto') {
+    formData.append('quality', config.imageConfig.quality)
+  }
+
+  const fieldName = referenceImages.length > 1 ? 'image[]' : 'image'
+  for (let i = 0; i < referenceImages.length; i++) {
+    const att = referenceImages[i]
+    const file = await dataUrlToFile(att.dataUrl, att.name || `image-${i}.png`)
+    formData.append(fieldName, file)
+  }
+
+  return formData
 }

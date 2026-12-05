@@ -16,21 +16,32 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Copy, Check, RefreshCw, Edit, Trash2 } from 'lucide-react'
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Edit,
+  RefreshCw,
+  Trash2,
+} from 'lucide-react'
+import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
+import { Button } from '@/components/ui/button'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { MESSAGE_ACTION_LABELS } from '../constants'
+import { MESSAGE_STATUS } from '../constants'
 import { useMessageActionGuard } from '../hooks/use-message-action-guard'
-import type { Message } from '../types'
+import { getActiveVersion } from '../store/use-playground-store'
+import type { PlaygroundMessage } from '../types'
 import { MessageActionButton } from './message-action-button'
 
 interface MessageActionsProps {
-  message: Message
-  onCopy?: (message: Message) => void
-  onRegenerate?: (message: Message) => void
-  onEdit?: (message: Message) => void
-  onDelete?: (message: Message) => void
+  message: PlaygroundMessage
+  onRegenerate?: () => void
+  onEdit?: () => void
+  onDelete?: () => void
+  onSelectVersion?: (index: number) => void
   isGenerating?: boolean
   alwaysVisible?: boolean
   className?: string
@@ -38,85 +49,109 @@ interface MessageActionsProps {
 
 export function MessageActions({
   message,
-  onCopy,
   onRegenerate,
   onEdit,
   onDelete,
+  onSelectVersion,
   isGenerating = false,
   alwaysVisible = false,
   className = '',
 }: MessageActionsProps) {
+  const { t } = useTranslation()
   const { copiedText, copyToClipboard } = useCopyToClipboard()
   const { guardAction } = useMessageActionGuard(isGenerating)
 
-  const isAssistant = message.from === 'assistant'
-  const hasContent = message.versions.some((v) => v.content)
+  const version = getActiveVersion(message)
+  const isAssistant = message.role === 'assistant'
   const isLoading =
-    message.status === 'loading' || message.status === 'streaming'
-  const content = message.versions[0]?.content || ''
-  const isCopied = copiedText === content
+    version.status === MESSAGE_STATUS.LOADING ||
+    version.status === MESSAGE_STATUS.STREAMING
+  const content = version.content || ''
+  const isCopied = Boolean(content) && copiedText === content
+  const versionCount = message.versions.length
 
   const handleCopy = () => {
     if (!content) {
-      toast.warning(MESSAGE_ACTION_LABELS.NO_CONTENT)
+      toast.warning(t('No content to copy'))
       return
     }
     copyToClipboard(content)
-    onCopy?.(message)
   }
 
-  const handleRegenerate = guardAction(() => onRegenerate?.(message))
-  const handleEdit = guardAction(() => onEdit?.(message))
-  const handleDelete = guardAction(() => onDelete?.(message))
+  const handleRegenerate = guardAction(() => onRegenerate?.())
+  const handleEdit = guardAction(() => onEdit?.())
+  const handleDelete = guardAction(() => onDelete?.())
 
   const visibilityClass = alwaysVisible
     ? 'opacity-100'
-    : 'opacity-0 group-hover:opacity-100 max-md:opacity-100'
+    : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100 max-md:opacity-100'
 
   return (
     <TooltipProvider delay={300}>
       <div
         className={`flex items-center gap-0.5 transition-opacity ${visibilityClass} ${className}`}
       >
-        {/* Copy */}
-        {hasContent && (
+        {versionCount > 1 && onSelectVersion && (
+          <div className='text-muted-foreground mr-1 flex items-center gap-0.5 text-xs'>
+            <Button
+              type='button'
+              variant='ghost'
+              size='icon-xs'
+              disabled={message.activeVersionIndex <= 0}
+              onClick={() => onSelectVersion(message.activeVersionIndex - 1)}
+              aria-label={t('Previous version')}
+              className='size-6 rounded-full'
+            >
+              <ChevronLeft className='size-3.5' />
+            </Button>
+            <span className='min-w-8 text-center tabular-nums'>
+              {message.activeVersionIndex + 1} / {versionCount}
+            </span>
+            <Button
+              type='button'
+              variant='ghost'
+              size='icon-xs'
+              disabled={message.activeVersionIndex >= versionCount - 1}
+              onClick={() => onSelectVersion(message.activeVersionIndex + 1)}
+              aria-label={t('Next version')}
+              className='size-6 rounded-full'
+            >
+              <ChevronRight className='size-3.5' />
+            </Button>
+          </div>
+        )}
+
+        {content && (
           <MessageActionButton
             icon={isCopied ? Check : Copy}
-            label={
-              isCopied
-                ? MESSAGE_ACTION_LABELS.COPIED
-                : MESSAGE_ACTION_LABELS.COPY
-            }
+            label={isCopied ? t('Copied!') : t('Copy')}
             onClick={handleCopy}
             className={isCopied ? 'text-green-600' : ''}
           />
         )}
 
-        {/* Regenerate - only for assistant messages */}
         {isAssistant && !isLoading && onRegenerate && (
           <MessageActionButton
             icon={RefreshCw}
-            label={MESSAGE_ACTION_LABELS.REGENERATE}
+            label={t('Regenerate')}
             onClick={handleRegenerate}
             disabled={isGenerating}
           />
         )}
 
-        {/* Edit */}
-        {hasContent && onEdit && (
+        {!isLoading && onEdit && (
           <MessageActionButton
             icon={Edit}
-            label={MESSAGE_ACTION_LABELS.EDIT}
+            label={t('Edit')}
             onClick={handleEdit}
             disabled={isGenerating}
           />
         )}
 
-        {/* Delete */}
         {onDelete && (
           <MessageActionButton
             icon={Trash2}
-            label={MESSAGE_ACTION_LABELS.DELETE}
+            label={t('Delete')}
             onClick={handleDelete}
             disabled={isGenerating}
             variant='destructive'

@@ -22,30 +22,25 @@ import { useAuthStore } from '@/stores/auth-store'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { MESSAGE_STATUS } from '../constants'
-import type { Message } from '../types'
+import type { MessageVersion } from '../types'
 
 interface MessageErrorProps {
-  message: Message
+  version: MessageVersion
   className?: string
 }
 
-/**
- * Display error messages using Alert component
- * Following ai-elements pattern for error handling
- */
-export function MessageError({ message, className = '' }: MessageErrorProps) {
+export function MessageError({ version, className = '' }: MessageErrorProps) {
   const { t } = useTranslation()
   const user = useAuthStore((s) => s.auth.user)
   const isAdmin = user?.role != null && user.role >= 10
 
-  if (message.status !== MESSAGE_STATUS.ERROR) {
+  if (version.status !== MESSAGE_STATUS.ERROR) {
     return null
   }
 
-  const errorContent =
-    message.versions[0]?.content || 'An unknown error occurred'
+  const errorContent = version.content || t('An unknown error occurred')
 
-  if (message.errorCode === 'model_price_error') {
+  if (version.errorCode === 'model_price_error') {
     return (
       <Alert variant='default' className={className}>
         <AlertTriangle className='text-orange-500' />
@@ -73,7 +68,7 @@ export function MessageError({ message, className = '' }: MessageErrorProps) {
     <Alert variant='destructive' className={className}>
       <AlertCircle />
       <AlertTitle>{t('Error')}</AlertTitle>
-      <AlertDescription>{errorContent}</AlertDescription>
+      <AlertDescription className='break-words'>{errorContent}</AlertDescription>
     </Alert>
   )
 }

@@ -1,0 +1,300 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
+import { getPlaygroundModels, getUserGroups } from '../api'
+import { usePlaygroundRunner } from '../hooks/use-playground-runner'
+import { createRemoteImageAttachment } from '../lib/media-utils'
+import { resolveModelCapabilities } from '../lib/model-capabilities'
+import { usePlaygroundStore } from '../store/use-playground-store'
+import type { PlaygroundModelMeta } from '../types'
+import type { ModelCategoryFilter } from './model-picker'
+import { PlaygroundChat } from './playground-chat'
+import { PlaygroundComposer } from './playground-composer'
+import { PlaygroundHeader } from './playground-header'
+import { SessionSidebar } from './session-sidebar'
+import { StudioSettingsSheet } from './studio-settings-sheet'
+
+export function PlaygroundWorkspace() {
+  const { t } = useTranslation()
+
+  const hydrated = usePlaygroundStore((s) => s.hydrated)
+  const hydrate = usePlaygroundStore((s) => s.hydrate)
+  const sessions = usePlaygroundStore((s) => s.sessions)
+  const activeSessionId = usePlaygroundStore((s) => s.activeSessionId)
+  const createSession = usePlaygroundStore((s) => s.createSession)
+  const updateSessionConfig = usePlaygroundStore((s) => s.updateSessionConfig)
+  const resetSessionConfig = usePlaygroundStore((s) => s.resetSessionConfig)
+  const setActiveVersion = usePlaygroundStore((s) => s.setActiveVersion)
+  const editMessageContent = usePlaygroundStore((s) => s.editMessageContent)
+  const deleteMessage = usePlaygroundStore((s) => s.deleteMessage)
+  const submitToolCallResult = usePlaygroundStore((s) => s.submitToolCallResult)
+  const enqueueComposerAttachment = usePlaygroundStore(
+    (s) => s.enqueueComposerAttachment
+  )
+
+  const [draftText, setDraftText] = useState('')
+  const [modelPickerOpen, setModelPickerOpen] = useState(false)
+  const [modelPickerCategory, setModelPickerCategory] =
+    useState<ModelCategoryFilter>('all')
+
+  useEffect(() => {
+    void hydrate()
+  }, [hydrate])
+
+  const { data: models = [] } = useQuery({
+    queryKey: ['playground', 'models-meta'],
+    queryFn: getPlaygroundModels,
+    staleTime: 60_000,
+  })
+
+  const { data: groups = [] } = useQuery({
+    queryKey: ['playground', 'user-groups'],
+    queryFn: getUserGroups,
+    staleTime: 60_000,
+  })
+
+  const modelMetaMap = useMemo(() => {
+    const map = new Map<string, PlaygroundModelMeta>()
+    for (const m of models) {
+      map.set(m.model_name, m)
+    }
+    return map
+  }, [models])
+
+  const activeSession = useMemo(
+    () => sessions.find((s) => s.id === activeSessionId) ?? sessions[0],
+    [sessions, activeSessionId]
+  )
+
+  const activeConfig = activeSession.config
+  const activeModelMeta = modelMetaMap.get(activeConfig.model) ?? null
+  const capabilities = useMemo(
+    () => resolveModelCapabilities(activeModelMeta, activeConfig.model),
+    [activeModelMeta, activeConfig.model]
+  )
+
+  // Auto-heal model selection when available models load
+  useEffect(() => {
+    if (!hydrated || models.length === 0) return
+    const valid = models.some((m) => m.model_name === activeConfig.model)
+    if (!valid) {
+      const preferred =
+        models.find((m) => m.model_name.toLowerCase().includes('gemini-2.5')) ??
+        models.find((m) => m.model_name.toLowerCase().includes('gemini')) ??
+        models.find(
+          (m) => !resolveModelCapabilities(m, m.model_name).isDedicatedImageModel
+        ) ??
+        models[0]
+      if (preferred) {
+        updateSessionConfig({ model: preferred.model_name })
+      }
+    }
+  }, [hydrated, models, activeConfig.model, updateSessionConfig])
+
+  // Auto-heal group selection when available groups load
+  useEffect(() => {
+    if (!hydrated || groups.length === 0) return
+    const valid = groups.some((g) => g.value === activeConfig.group)
+    if (!valid) {
+      const fallback =
+        groups.find((g) => g.value === 'auto') ??
+        groups.find((g) => g.value === 'default') ??
+        groups[0]
+      if (fallback) {
+        updateSessionConfig({ group: fallback.value })
+      }
+    }
+  }, [hydrated, groups, activeConfig.group, updateSessionConfig])
+
+  const {
+    isGenerating,
+    sendMessage,
+    regenerateMessage,
+    editAndSubmitUserMessage,
+    continueAfterToolSubmit,
+    stopGeneration,
+  } = usePlaygroundRunner({ modelMetaMap })
+
+  const handleSaveEdit = useCallback(
+    (messageId: string, content: string, resubmit: boolean) => {
+      if (resubmit) {
+        void editAndSubmitUserMessage(messageId, content)
+      } else {
+        editMessageContent(activeSession.id, messageId, content)
+      }
+    },
+    [activeSession.id, editAndSubmitUserMessage, editMessageContent]
+  )
+
+  const handleRemixImage = useCallback(
+    (url: string) => {
+      const att = url.startsWith('data:')
+        ? {
+            id: `remix-${Date.now()}`,
+            kind: 'image' as const,
+            name: 'reference-image.png',
+            mimeType: 'image/png',
+            size: Math.round((url.length * 3) / 4),
+            dataUrl: url,
+          }
+        : createRemoteImageAttachment(url)
+      enqueueComposerAttachment(att)
+      toast.info(t('Attached image for editing'))
+    },
+    [enqueueComposerAttachment, t]
+  )
+
+  const handleSwitchToImageModel = useCallback(() => {
+    if (capabilities.supportsImageGeneration) {
+      return
+    }
+    const imageModels = models.filter(
+      (m) => resolveModelCapabilities(m, m.model_name).supportsImageGeneration
+    )
+    if (imageModels.length === 0) {
+      toast.info(t('No image-capable models are available in your account'))
+      return
+    }
+    // Prefer Gemini native image model if available, otherwise open filtered picker
+    const preferredNative = imageModels.find(
+      (m) => resolveModelCapabilities(m, m.model_name).supportsNativeImageOutput
+    )
+    if (imageModels.length === 1 || preferredNative) {
+      const chosen = preferredNative ?? imageModels[0]
+      updateSessionConfig({ model: chosen.model_name })
+      toast.success(
+        t('Switched to image model: {{model}}', { model: chosen.model_name })
+      )
+      return
+    }
+    setModelPickerCategory('image')
+    setModelPickerOpen(true)
+  }, [capabilities.supportsImageGeneration, models, updateSessionConfig, t])
+
+  const handleQuickCreateImage = useCallback(() => {
+    handleSwitchToImageModel()
+    setDraftText(
+      t('A serene Japanese garden at golden hour, studio photography lighting')
+    )
+  }, [handleSwitchToImageModel, t])
+
+  const handleQuickWebResearch = useCallback(
+    (prompt: string) => {
+      updateSessionConfig((prev) => ({
+        ...prev,
+        tools: { ...prev.tools, webSearch: true },
+      }))
+      void sendMessage(prompt)
+    },
+    [updateSessionConfig, sendMessage]
+  )
+
+  const handleQuickDeepThink = useCallback(
+    (prompt: string) => {
+      if (capabilities.supportsThinking) {
+        updateSessionConfig((prev) => ({
+          ...prev,
+          thinking: { ...prev.thinking, mode: 'effort', effort: 'high' },
+        }))
+      }
+      void sendMessage(prompt)
+    },
+    [capabilities.supportsThinking, updateSessionConfig, sendMessage]
+  )
+
+  return (
+    <div className='bg-background flex size-full min-h-0 overflow-hidden'>
+      <SessionSidebar disabled={isGenerating} />
+
+      <div className='flex min-w-0 flex-1 flex-col overflow-hidden'>
+        <PlaygroundHeader
+          models={models}
+          groups={groups}
+          config={activeConfig}
+          hasMessages={activeSession.messages.length > 0}
+          isGenerating={isGenerating}
+          modelPickerOpen={modelPickerOpen}
+          onModelPickerOpenChange={(open) => {
+            setModelPickerOpen(open)
+            if (!open) setModelPickerCategory('all')
+          }}
+          modelPickerCategory={modelPickerCategory}
+          onModelPickerCategoryChange={setModelPickerCategory}
+          onSelectModel={(modelName) =>
+            updateSessionConfig({ model: modelName })
+          }
+          onSelectGroup={(group) => updateSessionConfig({ group })}
+          onNewChat={() => createSession()}
+        />
+
+        <PlaygroundChat
+          messages={activeSession.messages}
+          modelMetaMap={modelMetaMap}
+          capabilities={capabilities}
+          isGenerating={isGenerating}
+          onRegenerate={(id) => void regenerateMessage(id)}
+          onSaveEdit={handleSaveEdit}
+          onDelete={(id) => deleteMessage(activeSession.id, id)}
+          onSelectVersion={(id, idx) =>
+            setActiveVersion(activeSession.id, id, idx)
+          }
+          onRemixImage={handleRemixImage}
+          onSubmitToolResult={(msgId, verId, toolCallId, result) =>
+            submitToolCallResult(
+              activeSession.id,
+              msgId,
+              verId,
+              toolCallId,
+              result
+            )
+          }
+          onContinueToolCalls={(msgId) => void continueAfterToolSubmit(msgId)}
+          onQuickPrompt={(prompt) => void sendMessage(prompt)}
+          onQuickCreateImage={handleQuickCreateImage}
+          onQuickWebResearch={handleQuickWebResearch}
+          onQuickDeepThink={handleQuickDeepThink}
+        />
+
+        <PlaygroundComposer
+          config={activeConfig}
+          capabilities={capabilities}
+          isGenerating={isGenerating}
+          draftText={draftText}
+          onDraftTextChange={setDraftText}
+          onSend={(text, atts) => void sendMessage(text, atts)}
+          onStop={stopGeneration}
+          onUpdateConfig={updateSessionConfig}
+          onRequestImageModelSwitch={handleSwitchToImageModel}
+        />
+      </div>
+
+      <StudioSettingsSheet
+        config={activeConfig}
+        groups={groups}
+        modelMeta={activeModelMeta}
+        capabilities={capabilities}
+        onUpdateConfig={updateSessionConfig}
+        onResetConfig={resetSessionConfig}
+      />
+    </div>
+  )
+}

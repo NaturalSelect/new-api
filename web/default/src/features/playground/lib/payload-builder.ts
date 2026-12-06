@@ -28,6 +28,7 @@ import type {
   PlaygroundAttachment,
   PlaygroundMessage,
   SessionConfig,
+  ThinkingEffort,
 } from '../types'
 import {
   dataUrlToFile,
@@ -229,18 +230,22 @@ export function buildChatCompletionPayload(
   > = {}
   const lowerModel = config.model.toLowerCase()
 
-  if (capabilities.supportsThinking && config.thinking.mode !== 'default') {
+  if (!capabilities.isDedicatedImageModel && config.thinking.mode !== 'default') {
     const { mode, effort, budget, includeThoughts } = config.thinking
     if (capabilities.providerFamily === 'gemini') {
       const isGemini3 = lowerModel.includes('gemini-3')
       const isGemini25Pro = lowerModel.includes('gemini-2.5-pro')
-      const effortToBudget: Record<string, number> = {
+      const effortToBudget: Record<ThinkingEffort, number> = {
+        none: isGemini25Pro ? 128 : 0,
         minimal: 1024,
         low: 2048,
         medium: 8192,
         high: 24576,
+        xhigh: 28672,
+        max: 32768,
       }
       if (mode === 'off') {
+        payload.reasoning_effort = 'none'
         if (isGemini3) {
           googleExtra.thinking_config = {
             thinking_level: 'minimal',
@@ -253,9 +258,24 @@ export function buildChatCompletionPayload(
           }
         }
       } else if (mode === 'effort') {
-        if (isGemini3) {
+        payload.reasoning_effort = effort
+        if (effort === 'none') {
+          if (isGemini3) {
+            googleExtra.thinking_config = {
+              thinking_level: 'minimal',
+              include_thoughts: false,
+            }
+          } else {
+            googleExtra.thinking_config = {
+              thinking_budget: isGemini25Pro ? 128 : 0,
+              include_thoughts: false,
+            }
+          }
+        } else if (isGemini3) {
+          const gemini3Level =
+            effort === 'xhigh' || effort === 'max' ? 'high' : effort
           googleExtra.thinking_config = {
-            thinking_level: effort,
+            thinking_level: gemini3Level,
             include_thoughts: includeThoughts,
           }
         } else {
@@ -271,23 +291,36 @@ export function buildChatCompletionPayload(
         }
       }
     } else if (capabilities.providerFamily === 'claude') {
-      if (mode === 'budget') {
+      if (mode === 'off') {
+        payload.reasoning_effort = 'none'
+      } else if (mode === 'budget') {
         payload.reasoning = {
           max_tokens: Math.max(1024, budget),
         }
       } else if (mode === 'effort') {
-        payload.reasoning_effort = effort === 'minimal' ? 'low' : effort
+        payload.reasoning_effort = effort
       }
     } else {
       const isOSeries = /(^|[/:_-])o[134]($|[-._])/.test(lowerModel)
       if (mode === 'effort') {
-        payload.reasoning_effort =
-          isOSeries && effort === 'minimal' ? 'low' : effort
+        payload.reasoning_effort = effort
       } else if (mode === 'off') {
-        payload.reasoning_effort = isOSeries ? 'low' : 'minimal'
+        payload.reasoning_effort = isOSeries ? 'low' : 'none'
       } else if (mode === 'budget') {
         payload.reasoning_effort =
-          budget <= 2048 ? 'low' : budget <= 8192 ? 'medium' : 'high'
+          budget <= 0
+            ? 'none'
+            : budget <= 1024
+              ? 'minimal'
+              : budget <= 2048
+                ? 'low'
+                : budget <= 8192
+                  ? 'medium'
+                  : budget <= 16384
+                    ? 'high'
+                    : budget <= 24576
+                      ? 'xhigh'
+                      : 'max'
       }
     }
   }

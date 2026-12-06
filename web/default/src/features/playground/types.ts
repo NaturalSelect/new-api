@@ -108,7 +108,14 @@ export interface ParameterEnabled {
 }
 
 export type ThinkingMode = 'default' | 'off' | 'effort' | 'budget'
-export type ThinkingEffort = 'minimal' | 'low' | 'medium' | 'high'
+export type ThinkingEffort =
+  | 'none'
+  | 'minimal'
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max'
 
 export interface ThinkingConfig {
   mode: ThinkingMode

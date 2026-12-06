@@ -21,6 +21,7 @@ import {
   ArrowUp,
   Brain,
   Camera,
+  Check,
   Code2,
   FileJson,
   FileText,
@@ -67,6 +68,7 @@ import {
   DEDICATED_IMAGE_SIZES,
   GEMINI_IMAGE_RESOLUTIONS,
   IMAGE_ASPECT_RATIOS,
+  THINKING_EFFORT_OPTIONS,
 } from '../constants'
 import {
   captureVideoFrameToAttachment,
@@ -79,7 +81,6 @@ import type {
   ModelCapabilities,
   PlaygroundAttachment,
   SessionConfig,
-  ThinkingEffort,
 } from '../types'
 import { CameraCaptureDialog } from './camera-capture-dialog'
 
@@ -408,12 +409,12 @@ export function PlaygroundComposer({
   const thinkingLabel = (() => {
     if (config.thinking.mode === 'off') return t('Think: Off')
     if (config.thinking.mode === 'effort') {
-      return `${t('Think')}: ${config.thinking.effort}`
+      return `${t('Effort')}: ${config.thinking.effort}`
     }
     if (config.thinking.mode === 'budget') {
       return `${t('Think')}: ${Math.round(config.thinking.budget / 1024)}K`
     }
-    return t('Thinking')
+    return t('Effort')
   })()
 
   const canSend = Boolean(draftText.trim() || attachments.length > 0)
@@ -804,8 +805,8 @@ export function PlaygroundComposer({
                 </Button>
               )}
 
-              {/* Thinking quick pill */}
-              {capabilities.supportsThinking && (
+              {/* Thinking / Effort quick pill */}
+              {!capabilities.isDedicatedImageModel && (
                 <DropdownMenu>
                   <DropdownMenuTrigger
                     render={
@@ -829,7 +830,7 @@ export function PlaygroundComposer({
                     <Brain className='size-3.5' />
                     <span className='hidden sm:inline'>{thinkingLabel}</span>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align='start' className='w-44'>
+                  <DropdownMenuContent align='start' className='w-48'>
                     <DropdownMenuItem
                       onClick={() =>
                         onUpdateConfig((prev) => ({
@@ -837,8 +838,12 @@ export function PlaygroundComposer({
                           thinking: { ...prev.thinking, mode: 'default' },
                         }))
                       }
+                      className='flex items-center justify-between'
                     >
-                      {t('Default')}
+                      <span>{t('Default')}</span>
+                      {config.thinking.mode === 'default' && (
+                        <Check className='text-primary size-3.5' />
+                      )}
                     </DropdownMenuItem>
                     <DropdownMenuItem
                       onClick={() =>
@@ -847,12 +852,19 @@ export function PlaygroundComposer({
                           thinking: { ...prev.thinking, mode: 'off' },
                         }))
                       }
+                      className='flex items-center justify-between'
                     >
-                      {t('Off')}
+                      <span>{t('Off')}</span>
+                      {config.thinking.mode === 'off' && (
+                        <Check className='text-primary size-3.5' />
+                      )}
                     </DropdownMenuItem>
                     <DropdownMenuSeparator />
-                    {(['low', 'medium', 'high'] as ThinkingEffort[]).map(
-                      (level) => (
+                    {THINKING_EFFORT_OPTIONS.map((level) => {
+                      const isSelected =
+                        config.thinking.mode === 'effort' &&
+                        config.thinking.effort === level
+                      return (
                         <DropdownMenuItem
                           key={level}
                           onClick={() =>
@@ -865,16 +877,26 @@ export function PlaygroundComposer({
                               },
                             }))
                           }
+                          className='flex items-center justify-between'
                         >
-                          {t('Effort')}: {level}
+                          <span>
+                            {t('Effort')}: {level}
+                          </span>
+                          {isSelected && (
+                            <Check className='text-primary size-3.5' />
+                          )}
                         </DropdownMenuItem>
                       )
-                    )}
+                    })}
                     <DropdownMenuSeparator />
                     <DropdownMenuItem
                       onClick={() => openStudioSettings('thinking')}
+                      className='flex items-center justify-between'
                     >
-                      {t('Custom Budget...')}
+                      <span>{t('Custom Budget...')}</span>
+                      {config.thinking.mode === 'budget' && (
+                        <Check className='text-primary size-3.5' />
+                      )}
                     </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>

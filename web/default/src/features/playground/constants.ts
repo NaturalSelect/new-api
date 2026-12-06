@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { ParameterEnabled, SessionConfig } from './types'
+import type { ParameterEnabled, SessionConfig, ThinkingEffort } from './types'
 
 export const MESSAGE_STATUS = {
   LOADING: 'loading',
@@ -33,6 +33,16 @@ export const API_ENDPOINTS = {
   USER_MODELS_META: '/api/user/models/meta',
   USER_GROUPS: '/api/user/self/groups',
 } as const
+
+export const THINKING_EFFORT_OPTIONS: readonly ThinkingEffort[] = [
+  'none',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+] as const
 
 export const DEFAULT_GROUP = 'default' as const
 

@@ -193,10 +193,13 @@ export function StudioSettingsSheet({
 
   const effortItems = useMemo(
     () => [
+      { value: 'none', label: t('None') },
       { value: 'minimal', label: t('Minimal') },
       { value: 'low', label: t('Low') },
       { value: 'medium', label: t('Medium') },
       { value: 'high', label: t('High') },
+      { value: 'xhigh', label: t('Extra High') },
+      { value: 'max', label: t('Max') },
     ],
     [t]
   )
@@ -566,7 +569,7 @@ export function StudioSettingsSheet({
             )}
 
             {/* Thinking Controls */}
-            {capabilities.supportsThinking && (
+            {!capabilities.isDedicatedImageModel && (
               <>
                 <Separator />
                 <section ref={thinkingRef} className='space-y-3'>
@@ -625,7 +628,7 @@ export function StudioSettingsSheet({
                           }
                         }}
                       >
-                        <SelectTrigger size='sm' className='w-32 text-xs'>
+                        <SelectTrigger size='sm' className='w-36 text-xs'>
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent alignItemWithTrigger={false}>

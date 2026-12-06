@@ -284,6 +284,7 @@ func migrateDB() error {
 		&PoeLog{},
 		&PoeLogSyncState{},
 		&TokenWindowBucket{},
+		&PlaygroundSession{},
 		// TokenStatsCache is derived from logs and always lives on LOG_DB. When
 		// LOG_SQL_DSN is unset, LOG_DB == DB and InitLogDB() returns early without
 		// calling migrateLOGDB() (see below) — so it must also be migrated here to
@@ -300,6 +301,9 @@ func migrateDB() error {
 		return err
 	}
 	if err := migrateWarningLogColumnsToLongText(DB, common.UsingMySQL); err != nil {
+		return err
+	}
+	if err := migratePlaygroundSessionColumnsToLongText(DB, common.UsingMySQL); err != nil {
 		return err
 	}
 	if common.UsingSQLite {
@@ -350,6 +354,7 @@ func migrateDBFast() error {
 		{&PoeLog{}, "PoeLog"},
 		{&PoeLogSyncState{}, "PoeLogSyncState"},
 		{&TokenWindowBucket{}, "TokenWindowBucket"},
+		{&PlaygroundSession{}, "PlaygroundSession"},
 		{&WarningLog{}, "WarningLog"},
 		{&TrafficCapture{}, "TrafficCapture"},
 	}
@@ -386,6 +391,9 @@ func migrateDBFast() error {
 		}
 	}
 	if err := migrateWarningLogColumnsToLongText(DB, common.UsingMySQL); err != nil {
+		return err
+	}
+	if err := migratePlaygroundSessionColumnsToLongText(DB, common.UsingMySQL); err != nil {
 		return err
 	}
 	common.SysLog("database migrated")
@@ -569,6 +577,34 @@ func migrateWarningLogColumnsToLongText(db *gorm.DB, isMySQL bool) error {
 			continue
 		}
 		alterSQL := fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s LONGTEXT", tableName, columnName)
+		if err := db.Exec(alterSQL).Error; err != nil {
+			return fmt.Errorf("failed to migrate %s.%s to longtext: %w", tableName, columnName, err)
+		}
+		common.SysLog(fmt.Sprintf("Successfully migrated %s.%s to longtext", tableName, columnName))
+	}
+	return nil
+}
+
+// NOTE: MySQL TEXT caps at 64 KB; upgrade Playground JSON columns to LONGTEXT for base64 attachments.
+func migratePlaygroundSessionColumnsToLongText(db *gorm.DB, isMySQL bool) error {
+	if !isMySQL {
+		return nil
+	}
+	tableName := "playground_sessions"
+	if !db.Migrator().HasTable(tableName) {
+		return nil
+	}
+	for _, columnName := range []string{"config_json", "messages_json"} {
+		var columnType string
+		if err := db.Raw(`SELECT COLUMN_TYPE FROM information_schema.columns
+				WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?`,
+			tableName, columnName).Scan(&columnType).Error; err != nil {
+			common.SysLog(fmt.Sprintf("Warning: failed to query metadata for %s.%s: %v", tableName, columnName, err))
+			continue
+		} else if strings.EqualFold(columnType, "longtext") {
+			continue
+		}
+		alterSQL := fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s LONGTEXT NOT NULL", tableName, columnName)
 		if err := db.Exec(alterSQL).Error; err != nil {
 			return fmt.Errorf("failed to migrate %s.%s to longtext: %w", tableName, columnName, err)
 		}

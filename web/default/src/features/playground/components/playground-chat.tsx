@@ -17,6 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useState } from 'react'
+import { Loader2 } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
 import {
   Conversation,
   ConversationContent,
@@ -37,6 +39,7 @@ interface PlaygroundChatProps {
   declaredToolNames: string[]
   capabilities: ModelCapabilities
   isGenerating: boolean
+  isLoadingSession?: boolean
   onRegenerate: (messageId: string) => void
   onSaveEdit: (messageId: string, content: string, resubmit: boolean) => void
   onDelete: (messageId: string) => void
@@ -66,6 +69,7 @@ export function PlaygroundChat({
   declaredToolNames,
   capabilities,
   isGenerating,
+  isLoadingSession = false,
   onRegenerate,
   onSaveEdit,
   onDelete,
@@ -79,11 +83,17 @@ export function PlaygroundChat({
   onQuickWebResearch,
   onQuickDeepThink,
 }: PlaygroundChatProps) {
+  const { t } = useTranslation()
   const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null)
 
   return (
     <>
-      {messages.length === 0 ? (
+      {isLoadingSession && messages.length === 0 ? (
+        <div className='text-muted-foreground flex min-h-0 flex-1 items-center justify-center gap-2 text-sm'>
+          <Loader2 className='size-4 animate-spin' />
+          <span>{t('Loading conversation...')}</span>
+        </div>
+      ) : messages.length === 0 ? (
         <div className='min-h-0 flex-1 overflow-y-auto'>
           <PlaygroundWelcome
             capabilities={capabilities}

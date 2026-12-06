@@ -33,13 +33,27 @@ import type {
 const IDB_NAME = 'new_api_playground_v2'
 const IDB_STORE = 'kv'
 const IDB_VERSION = 1
-const KEY_STATE = 'playground_state_v2'
-const FALLBACK_LS_KEY = 'playground_state_v2_fallback'
+const KEY_LEGACY_STATE = 'playground_state_v2'
+const FALLBACK_LS_PREFIX = 'playground_state_v2_fallback'
 
 export interface PersistedPlaygroundState {
   version: 2
   activeSessionId: string | null
   sessions: PlaygroundSession[]
+  dirtySessionIds?: string[]
+  pendingDeleteIds?: Record<string, number>
+}
+
+function getScopedStorageKey(userId: number | null): string {
+  return userId != null
+    ? `${KEY_LEGACY_STATE}_u_${userId}`
+    : `${KEY_LEGACY_STATE}_anon`
+}
+
+function getFallbackLsKey(storageKey: string): string {
+  return storageKey === KEY_LEGACY_STATE
+    ? FALLBACK_LS_PREFIX
+    : `${FALLBACK_LS_PREFIX}_${storageKey}`
 }
 
 function openDatabase(): Promise<IDBDatabase | null> {
@@ -67,7 +81,7 @@ async function idbGet<T>(key: string): Promise<T | null> {
   const db = await openDatabase()
   if (!db) {
     try {
-      const raw = localStorage.getItem(FALLBACK_LS_KEY)
+      const raw = localStorage.getItem(getFallbackLsKey(key))
       return raw ? (JSON.parse(raw) as T) : null
     } catch {
       return null
@@ -89,7 +103,7 @@ async function idbGet<T>(key: string): Promise<T | null> {
 async function idbSet<T>(key: string, value: T): Promise<void> {
   const db = await openDatabase()
   if (!db) {
-    localStorage.setItem(FALLBACK_LS_KEY, JSON.stringify(value))
+    localStorage.setItem(getFallbackLsKey(key), JSON.stringify(value))
     return
   }
   return new Promise((resolve, reject) => {
@@ -101,6 +115,29 @@ async function idbSet<T>(key: string, value: T): Promise<void> {
       req.onerror = () => reject(req.error ?? new Error('IndexedDB write failed'))
     } catch (err) {
       reject(err)
+    }
+  })
+}
+
+async function idbDelete(key: string): Promise<void> {
+  const db = await openDatabase()
+  if (!db) {
+    try {
+      localStorage.removeItem(getFallbackLsKey(key))
+    } catch {
+      // Ignore storage cleanup error
+    }
+    return
+  }
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite')
+      const store = tx.objectStore(IDB_STORE)
+      const req = store.delete(key)
+      req.onsuccess = () => resolve()
+      req.onerror = () => resolve()
+    } catch {
+      resolve()
     }
   })
 }
@@ -281,18 +318,63 @@ function migrateLegacyLocalStorage(): PlaygroundSession | null {
   }
 }
 
-export async function loadPlaygroundState(): Promise<PersistedPlaygroundState | null> {
-  const existing = await idbGet<PersistedPlaygroundState>(KEY_STATE)
+export function normalizeSession(
+  raw: Partial<PlaygroundSession> & { id: string }
+): PlaygroundSession {
+  const now = Date.now()
+  return {
+    id: raw.id,
+    title: typeof raw.title === 'string' ? raw.title : '',
+    pinned: Boolean(raw.pinned),
+    createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : now,
+    updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : now,
+    config: normalizeSessionConfig(raw.config),
+    messages: sanitizeMessagesOnLoad(
+      Array.isArray(raw.messages) ? raw.messages : []
+    ),
+  }
+}
+
+export async function loadPlaygroundState(
+  userId: number | null
+): Promise<PersistedPlaygroundState | null> {
+  const storageKey = getScopedStorageKey(userId)
+  const existing = await idbGet<PersistedPlaygroundState>(storageKey)
   if (existing && Array.isArray(existing.sessions)) {
-    const normalizedSessions = existing.sessions.map((s) => ({
-      ...s,
-      config: normalizeSessionConfig(s.config),
-      messages: sanitizeMessagesOnLoad(s.messages ?? []),
-    }))
     return {
       version: 2,
       activeSessionId: existing.activeSessionId,
-      sessions: normalizedSessions,
+      sessions: existing.sessions.map((s) => normalizeSession(s)),
+      dirtySessionIds: Array.isArray(existing.dirtySessionIds)
+        ? existing.dirtySessionIds
+        : [],
+      pendingDeleteIds:
+        existing.pendingDeleteIds &&
+        typeof existing.pendingDeleteIds === 'object'
+          ? existing.pendingDeleteIds
+          : {},
+    }
+  }
+
+  // NOTE: Migrate legacy unscoped IndexedDB state once into the first logged-in account.
+  if (userId != null) {
+    const legacy = await idbGet<PersistedPlaygroundState>(KEY_LEGACY_STATE)
+    if (legacy && Array.isArray(legacy.sessions) && legacy.sessions.length > 0) {
+      const normalizedSessions = legacy.sessions.map((s) => normalizeSession(s))
+      const migratedState: PersistedPlaygroundState = {
+        version: 2,
+        activeSessionId: legacy.activeSessionId,
+        sessions: normalizedSessions,
+        dirtySessionIds: normalizedSessions.map((s) => s.id),
+        pendingDeleteIds: {},
+      }
+      try {
+        await savePlaygroundState(userId, migratedState)
+        await idbDelete(KEY_LEGACY_STATE)
+      } catch {
+        // Ignore storage error during one-time migration
+      }
+      return migratedState
     }
   }
 
@@ -302,9 +384,16 @@ export async function loadPlaygroundState(): Promise<PersistedPlaygroundState | 
       version: 2,
       activeSessionId: migrated.id,
       sessions: [migrated],
+      dirtySessionIds: [migrated.id],
+      pendingDeleteIds: {},
     }
     try {
-      await savePlaygroundState(state)
+      await savePlaygroundState(userId, state)
+      if (userId != null) {
+        localStorage.removeItem(LEGACY_STORAGE_KEYS.MESSAGES)
+        localStorage.removeItem(LEGACY_STORAGE_KEYS.CONFIG)
+        localStorage.removeItem(LEGACY_STORAGE_KEYS.PARAMETER_ENABLED)
+      }
     } catch {
       // Ignore storage error during initial migration
     }
@@ -315,9 +404,10 @@ export async function loadPlaygroundState(): Promise<PersistedPlaygroundState | 
 }
 
 export async function savePlaygroundState(
+  userId: number | null,
   state: PersistedPlaygroundState
 ): Promise<void> {
-  await idbSet(KEY_STATE, state)
+  await idbSet(getScopedStorageKey(userId), state)
 }
 
 const exportedSessionSchema = z.object({

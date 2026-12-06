@@ -27,8 +27,12 @@ import type {
   GroupOption,
   ImageGenerationRequestWire,
   ImageGenerationResponseWire,
+  PlaygroundMessage,
   PlaygroundModelMeta,
+  PlaygroundSession,
+  SessionConfig,
 } from './types'
+import { normalizeSession } from './lib/session-storage'
 
 export class PlaygroundApiError extends Error {
   code?: string | null
@@ -363,4 +367,218 @@ export async function editImages(
     )
   }
   return normalizeImageResponse(parsed, size)
+}
+
+export interface RemotePlaygroundSessionSummary {
+  id: string
+  title: string
+  pinned: boolean
+  model: string
+  messageCount: number
+  createdAt: number
+  updatedAt: number
+}
+
+export interface RemotePlaygroundDeletedSession {
+  id: string
+  deletedAt: number
+}
+
+export interface RemotePlaygroundSessionList {
+  sessions: RemotePlaygroundSessionSummary[]
+  deleted: RemotePlaygroundDeletedSession[]
+  serverTime: number
+}
+
+export interface RemotePlaygroundUpsertResult {
+  id: string
+  updatedAt: number
+  applied: boolean
+  deleted: boolean
+}
+
+interface WireSessionSummary {
+  id: string
+  title: string
+  pinned: boolean
+  model: string
+  message_count: number
+  created_at: number
+  updated_at: number
+}
+
+interface WireDeletedSession {
+  id: string
+  deleted_at: number
+}
+
+interface WireSessionDetail {
+  id: string
+  title: string
+  pinned: boolean
+  created_at: number
+  updated_at: number
+  config?: Partial<SessionConfig>
+  messages?: PlaygroundMessage[]
+}
+
+interface WireUpsertResult {
+  id: string
+  updated_at: number
+  applied: boolean
+  deleted?: boolean
+}
+
+function toSyncApiError(err: unknown, fallback: string): PlaygroundApiError {
+  if (err instanceof PlaygroundApiError) return err
+  const maybeAxios = err as {
+    response?: { status?: number; data?: { message?: string } }
+    message?: string
+  }
+  const status = maybeAxios?.response?.status
+  const msg =
+    maybeAxios?.response?.data?.message || maybeAxios?.message || fallback
+  return new PlaygroundApiError(msg, null, status)
+}
+
+export async function listRemotePlaygroundSessions(): Promise<RemotePlaygroundSessionList> {
+  try {
+    const res = await api.get(API_ENDPOINTS.PLAYGROUND_SESSIONS, {
+      skipErrorHandler: true,
+      skipBusinessError: true,
+    })
+    if (!res.data?.success || !res.data?.data) {
+      throw new PlaygroundApiError(
+        res.data?.message || 'Failed to list synced conversations',
+        null,
+        res.status
+      )
+    }
+    const payload = res.data.data as {
+      sessions?: WireSessionSummary[]
+      deleted?: WireDeletedSession[]
+      server_time?: number
+    }
+    return {
+      sessions: (payload.sessions ?? []).map((s) => ({
+        id: s.id,
+        title: s.title ?? '',
+        pinned: Boolean(s.pinned),
+        model: s.model ?? '',
+        messageCount: s.message_count ?? 0,
+        createdAt: s.created_at ?? 0,
+        updatedAt: s.updated_at ?? 0,
+      })),
+      deleted: (payload.deleted ?? []).map((d) => ({
+        id: d.id,
+        deletedAt: d.deleted_at ?? 0,
+      })),
+      serverTime: payload.server_time ?? Date.now(),
+    }
+  } catch (err) {
+    throw toSyncApiError(err, 'Failed to list synced conversations')
+  }
+}
+
+export async function getRemotePlaygroundSession(
+  sessionId: string
+): Promise<PlaygroundSession | null> {
+  try {
+    const res = await api.get(
+      `${API_ENDPOINTS.PLAYGROUND_SESSIONS}/${encodeURIComponent(sessionId)}`,
+      {
+        skipErrorHandler: true,
+        skipBusinessError: true,
+      }
+    )
+    if (!res.data?.success || !res.data?.data) {
+      throw new PlaygroundApiError(
+        res.data?.message || 'Failed to load conversation',
+        null,
+        res.status
+      )
+    }
+    const detail = res.data.data as WireSessionDetail
+    return normalizeSession({
+      id: detail.id,
+      title: detail.title ?? '',
+      pinned: Boolean(detail.pinned),
+      createdAt: detail.created_at,
+      updatedAt: detail.updated_at,
+      config: detail.config as SessionConfig | undefined,
+      messages: detail.messages,
+    })
+  } catch (err) {
+    const apiErr = toSyncApiError(err, 'Failed to load conversation')
+    if (apiErr.status === 404) {
+      return null
+    }
+    throw apiErr
+  }
+}
+
+export async function upsertRemotePlaygroundSession(
+  session: PlaygroundSession
+): Promise<RemotePlaygroundUpsertResult> {
+  try {
+    const res = await api.put(
+      `${API_ENDPOINTS.PLAYGROUND_SESSIONS}/${encodeURIComponent(session.id)}`,
+      {
+        title: session.title,
+        pinned: session.pinned,
+        created_at: session.createdAt,
+        updated_at: session.updatedAt,
+        config: session.config,
+        messages: session.messages,
+      },
+      {
+        skipErrorHandler: true,
+        skipBusinessError: true,
+      }
+    )
+    if (!res.data?.success || !res.data?.data) {
+      throw new PlaygroundApiError(
+        res.data?.message || 'Failed to sync conversation',
+        null,
+        res.status
+      )
+    }
+    const result = res.data.data as WireUpsertResult
+    return {
+      id: result.id,
+      updatedAt: result.updated_at,
+      applied: Boolean(result.applied),
+      deleted: Boolean(result.deleted),
+    }
+  } catch (err) {
+    throw toSyncApiError(err, 'Failed to sync conversation')
+  }
+}
+
+export async function deleteRemotePlaygroundSession(
+  sessionId: string
+): Promise<{ id: string; deletedAt: number }> {
+  try {
+    const res = await api.delete(
+      `${API_ENDPOINTS.PLAYGROUND_SESSIONS}/${encodeURIComponent(sessionId)}`,
+      {
+        skipErrorHandler: true,
+        skipBusinessError: true,
+      }
+    )
+    if (!res.data?.success) {
+      throw new PlaygroundApiError(
+        res.data?.message || 'Failed to delete synced conversation',
+        null,
+        res.status
+      )
+    }
+    const data = (res.data.data ?? {}) as { id?: string; deleted_at?: number }
+    return {
+      id: data.id ?? sessionId,
+      deletedAt: data.deleted_at ?? Date.now(),
+    }
+  } catch (err) {
+    throw toSyncApiError(err, 'Failed to delete synced conversation')
+  }
 }

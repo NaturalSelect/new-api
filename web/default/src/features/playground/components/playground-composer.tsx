@@ -118,6 +118,7 @@ interface PlaygroundComposerProps {
   config: SessionConfig
   capabilities: ModelCapabilities
   isGenerating: boolean
+  isLoadingSession?: boolean
   draftText: string
   onDraftTextChange: (text: string) => void
   onSend: (text: string, attachments: PlaygroundAttachment[]) => void
@@ -135,6 +136,7 @@ export function PlaygroundComposer({
   config,
   capabilities,
   isGenerating,
+  isLoadingSession = false,
   draftText,
   onDraftTextChange,
   onSend,
@@ -369,6 +371,7 @@ export function PlaygroundComposer({
       onStop()
       return
     }
+    if (isLoadingSession) return
     if (!draftText.trim() && attachments.length === 0) return
     const currentText = draftText
     const currentAttachments = attachments
@@ -968,7 +971,7 @@ export function PlaygroundComposer({
                 type='button'
                 size='icon-sm'
                 variant={isGenerating ? 'destructive' : 'default'}
-                disabled={!isGenerating && !canSend}
+                disabled={!isGenerating && (!canSend || isLoadingSession)}
                 onClick={handleSubmit}
                 aria-label={isGenerating ? t('Stop generation') : t('Send')}
                 className='size-8 rounded-full'

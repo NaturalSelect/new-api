@@ -1,0 +1,323 @@
+package model
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+func cleanupPlaygroundSessions(t *testing.T) {
+	t.Helper()
+	t.Cleanup(func() {
+		DB.Exec("DELETE FROM playground_sessions")
+		DB.Exec("DELETE FROM users")
+	})
+}
+
+func TestPlaygroundSessionUpsertAndLastWriteWins(t *testing.T) {
+	cleanupPlaygroundSessions(t)
+
+	initial := &PlaygroundSession{
+		UserId:          101,
+		SessionId:       "sess-1",
+		Title:           "First title",
+		Pinned:          true,
+		Model:           "gpt-5",
+		MessageCount:    2,
+		ConfigJson:      `{"model":"gpt-5"}`,
+		MessagesJson:    `[{"id":"m1"},{"id":"m2"}]`,
+		ClientCreatedAt: 1000,
+		ClientUpdatedAt: 2000,
+	}
+
+	applied, updatedAt, err := UpsertPlaygroundSession(initial)
+	require.NoError(t, err)
+	assert.True(t, applied)
+	assert.Equal(t, int64(2000), updatedAt)
+
+	// Stale push with older updatedAt must be ignored and return server updatedAt.
+	stale := &PlaygroundSession{
+		UserId:          101,
+		SessionId:       "sess-1",
+		Title:           "Stale title",
+		Pinned:          false,
+		Model:           "old-model",
+		MessageCount:    1,
+		ConfigJson:      `{"model":"old-model"}`,
+		MessagesJson:    `[{"id":"m1"}]`,
+		ClientCreatedAt: 1000,
+		ClientUpdatedAt: 1500,
+	}
+	applied, updatedAt, err = UpsertPlaygroundSession(stale)
+	require.NoError(t, err)
+	assert.False(t, applied)
+	assert.Equal(t, int64(2000), updatedAt)
+
+	got, err := GetPlaygroundSessionByID(101, "sess-1")
+	require.NoError(t, err)
+	assert.Equal(t, "First title", got.Title)
+	assert.True(t, got.Pinned)
+
+	// Newer push clearing zero-value fields (Pinned=false, Title="", MessageCount=0) must persist.
+	newer := &PlaygroundSession{
+		UserId:          101,
+		SessionId:       "sess-1",
+		Title:           "",
+		Pinned:          false,
+		Model:           "claude-sonnet-4",
+		MessageCount:    0,
+		ConfigJson:      `{"model":"claude-sonnet-4"}`,
+		MessagesJson:    `[]`,
+		ClientCreatedAt: 1000,
+		ClientUpdatedAt: 3000,
+	}
+	applied, updatedAt, err = UpsertPlaygroundSession(newer)
+	require.NoError(t, err)
+	assert.True(t, applied)
+	assert.Equal(t, int64(3000), updatedAt)
+
+	got, err = GetPlaygroundSessionByID(101, "sess-1")
+	require.NoError(t, err)
+	assert.Equal(t, "", got.Title)
+	assert.False(t, got.Pinned)
+	assert.Equal(t, "claude-sonnet-4", got.Model)
+	assert.Equal(t, 0, got.MessageCount)
+	assert.Equal(t, `[]`, got.MessagesJson)
+}
+
+func TestPlaygroundSessionUserIsolation(t *testing.T) {
+	cleanupPlaygroundSessions(t)
+
+	_, _, err := UpsertPlaygroundSession(&PlaygroundSession{
+		UserId:          201,
+		SessionId:       "shared-id",
+		Title:           "User 201 chat",
+		Model:           "gemini-2.5-pro",
+		MessageCount:    1,
+		ConfigJson:      `{"model":"gemini-2.5-pro"}`,
+		MessagesJson:    `[{"id":"a"}]`,
+		ClientCreatedAt: 1000,
+		ClientUpdatedAt: 2000,
+	})
+	require.NoError(t, err)
+
+	_, _, err = UpsertPlaygroundSession(&PlaygroundSession{
+		UserId:          202,
+		SessionId:       "shared-id",
+		Title:           "User 202 chat",
+		Model:           "gpt-5",
+		MessageCount:    3,
+		ConfigJson:      `{"model":"gpt-5"}`,
+		MessagesJson:    `[{"id":"b"}]`,
+		ClientCreatedAt: 1000,
+		ClientUpdatedAt: 2500,
+	})
+	require.NoError(t, err)
+
+	s201, err := GetPlaygroundSessionByID(201, "shared-id")
+	require.NoError(t, err)
+	assert.Equal(t, "User 201 chat", s201.Title)
+
+	s202, err := GetPlaygroundSessionByID(202, "shared-id")
+	require.NoError(t, err)
+	assert.Equal(t, "User 202 chat", s202.Title)
+
+	require.NoError(t, DeletePlaygroundSession(201, "shared-id"))
+
+	_, err = GetPlaygroundSessionByID(201, "shared-id")
+	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+
+	// Deleting user 201's session must not affect user 202's session with the same ID.
+	s202After, err := GetPlaygroundSessionByID(202, "shared-id")
+	require.NoError(t, err)
+	assert.Equal(t, "User 202 chat", s202After.Title)
+}
+
+func TestPlaygroundSessionSoftDeleteTombstoneAndResurrectionGuard(t *testing.T) {
+	cleanupPlaygroundSessions(t)
+
+	now := time.Now().UnixMilli()
+	_, _, err := UpsertPlaygroundSession(&PlaygroundSession{
+		UserId:          301,
+		SessionId:       "sess-del",
+		Title:           "To be deleted",
+		Model:           "gpt-5",
+		MessageCount:    2,
+		ConfigJson:      `{"model":"gpt-5"}`,
+		MessagesJson:    `[{"id":"m1","content":"large-base64-placeholder"}]`,
+		ClientCreatedAt: now - 5000,
+		ClientUpdatedAt: now - 2000,
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, DeletePlaygroundSession(301, "sess-del"))
+
+	// Idempotent second delete succeeds.
+	require.NoError(t, DeletePlaygroundSession(301, "sess-del"))
+
+	// Verify heavy blobs were cleared immediately on soft-deleted row.
+	var raw PlaygroundSession
+	require.NoError(t, DB.Unscoped().Where("user_id = ? AND session_id = ?", 301, "sess-del").First(&raw).Error)
+	assert.True(t, raw.DeletedAt.Valid)
+	assert.Empty(t, raw.ConfigJson)
+	assert.Empty(t, raw.MessagesJson)
+	assert.Zero(t, raw.MessageCount)
+
+	summaries, deleted, err := ListPlaygroundSessionSummaries(301)
+	require.NoError(t, err)
+	assert.Empty(t, summaries)
+	require.Len(t, deleted, 1)
+	assert.Equal(t, "sess-del", deleted[0].Id)
+	assert.Greater(t, deleted[0].DeletedAt, int64(0))
+
+	// Stale push older than delete tombstone must be rejected.
+	applied, deletedAtMs, err := UpsertPlaygroundSession(&PlaygroundSession{
+		UserId:          301,
+		SessionId:       "sess-del",
+		Title:           "Stale resurrection",
+		ConfigJson:      `{}`,
+		MessagesJson:    `[]`,
+		ClientCreatedAt: now - 5000,
+		ClientUpdatedAt: deleted[0].DeletedAt - 10,
+	})
+	assert.ErrorIs(t, err, ErrPlaygroundSessionDeleted)
+	assert.False(t, applied)
+	assert.Equal(t, deleted[0].DeletedAt, deletedAtMs)
+
+	// Strictly newer offline edit after delete tombstone restores the session cleanly.
+	applied, restoredAt, err := UpsertPlaygroundSession(&PlaygroundSession{
+		UserId:          301,
+		SessionId:       "sess-del",
+		Title:           "Restored after newer edit",
+		Model:           "gpt-5",
+		MessageCount:    1,
+		ConfigJson:      `{"model":"gpt-5"}`,
+		MessagesJson:    `[{"id":"m2"}]`,
+		ClientCreatedAt: now - 5000,
+		ClientUpdatedAt: deleted[0].DeletedAt + 5000,
+	})
+	require.NoError(t, err)
+	assert.True(t, applied)
+	assert.Equal(t, deleted[0].DeletedAt+5000, restoredAt)
+
+	summaries, deleted, err = ListPlaygroundSessionSummaries(301)
+	require.NoError(t, err)
+	require.Len(t, summaries, 1)
+	assert.Equal(t, "Restored after newer edit", summaries[0].Title)
+	assert.Empty(t, deleted)
+}
+
+func TestPlaygroundSessionLimitEnforcement(t *testing.T) {
+	cleanupPlaygroundSessions(t)
+
+	// Bulk-insert MaxPlaygroundSessionsPerUser active sessions directly for speed.
+	batch := make([]PlaygroundSession, MaxPlaygroundSessionsPerUser)
+	for i := 0; i < MaxPlaygroundSessionsPerUser; i++ {
+		batch[i] = PlaygroundSession{
+			UserId:          401,
+			SessionId:       fmt.Sprintf("sess-%03d", i),
+			Title:           "Chat",
+			ConfigJson:      `{}`,
+			MessagesJson:    `[]`,
+			ClientCreatedAt: int64(1000 + i),
+			ClientUpdatedAt: int64(1000 + i),
+		}
+	}
+	require.NoError(t, DB.CreateInBatches(batch, 100).Error)
+
+	// Inserting one more must fail with ErrPlaygroundSessionLimitExceeded.
+	applied, _, err := UpsertPlaygroundSession(&PlaygroundSession{
+		UserId:          401,
+		SessionId:       "sess-overflow",
+		Title:           "Overflow",
+		ConfigJson:      `{}`,
+		MessagesJson:    `[]`,
+		ClientCreatedAt: 9000,
+		ClientUpdatedAt: 9000,
+	})
+	assert.ErrorIs(t, err, ErrPlaygroundSessionLimitExceeded)
+	assert.False(t, applied)
+
+	// Updating an existing session at the limit must still succeed.
+	applied, _, err = UpsertPlaygroundSession(&PlaygroundSession{
+		UserId:          401,
+		SessionId:       "sess-000",
+		Title:           "Updated existing",
+		ConfigJson:      `{}`,
+		MessagesJson:    `[]`,
+		ClientCreatedAt: 1000,
+		ClientUpdatedAt: 9500,
+	})
+	require.NoError(t, err)
+	assert.True(t, applied)
+
+	// Deleting one session frees a slot for a new insert.
+	require.NoError(t, DeletePlaygroundSession(401, "sess-001"))
+	applied, _, err = UpsertPlaygroundSession(&PlaygroundSession{
+		UserId:          401,
+		SessionId:       "sess-new-after-delete",
+		Title:           "Fits now",
+		ConfigJson:      `{}`,
+		MessagesJson:    `[]`,
+		ClientCreatedAt: 9600,
+		ClientUpdatedAt: 9600,
+	})
+	require.NoError(t, err)
+	assert.True(t, applied)
+}
+
+func TestPlaygroundSessionCleanedUpOnHardDeleteUser(t *testing.T) {
+	cleanupPlaygroundSessions(t)
+
+	userA := &User{Username: "pg_sync_a", Password: "pw", DisplayName: "A", AffCode: "pga1"}
+	userB := &User{Username: "pg_sync_b", Password: "pw", DisplayName: "B", AffCode: "pgb2"}
+	require.NoError(t, DB.Create(userA).Error)
+	require.NoError(t, DB.Create(userB).Error)
+
+	_, _, err := UpsertPlaygroundSession(&PlaygroundSession{
+		UserId:          userA.Id,
+		SessionId:       "a-1",
+		Title:           "A1",
+		ConfigJson:      `{}`,
+		MessagesJson:    `[]`,
+		ClientCreatedAt: 1000,
+		ClientUpdatedAt: 2000,
+	})
+	require.NoError(t, err)
+	_, _, err = UpsertPlaygroundSession(&PlaygroundSession{
+		UserId:          userA.Id,
+		SessionId:       "a-2",
+		Title:           "A2",
+		ConfigJson:      `{}`,
+		MessagesJson:    `[]`,
+		ClientCreatedAt: 1000,
+		ClientUpdatedAt: 2000,
+	})
+	require.NoError(t, err)
+	require.NoError(t, DeletePlaygroundSession(userA.Id, "a-2"))
+
+	_, _, err = UpsertPlaygroundSession(&PlaygroundSession{
+		UserId:          userB.Id,
+		SessionId:       "b-1",
+		Title:           "B1",
+		ConfigJson:      `{}`,
+		MessagesJson:    `[]`,
+		ClientCreatedAt: 1000,
+		ClientUpdatedAt: 2000,
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, HardDeleteUserById(userA.Id))
+
+	var countA int64
+	require.NoError(t, DB.Unscoped().Model(&PlaygroundSession{}).Where("user_id = ?", userA.Id).Count(&countA).Error)
+	assert.Zero(t, countA)
+
+	var countB int64
+	require.NoError(t, DB.Unscoped().Model(&PlaygroundSession{}).Where("user_id = ?", userB.Id).Count(&countB).Error)
+	assert.Equal(t, int64(1), countB)
+}

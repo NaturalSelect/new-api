@@ -52,6 +52,7 @@ func TestMain(m *testing.M) {
 		&TokenStatsCache{},
 		&TokenWindowBucket{},
 		&TrafficCapture{},
+		&PlaygroundSession{},
 	); err != nil {
 		panic("failed to migrate: " + err.Error())
 	}

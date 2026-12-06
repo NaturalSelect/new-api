@@ -32,6 +32,7 @@ export const API_ENDPOINTS = {
   USER_MODELS: '/api/user/models',
   USER_MODELS_META: '/api/user/models/meta',
   USER_GROUPS: '/api/user/self/groups',
+  PLAYGROUND_SESSIONS: '/api/user/playground/sessions',
 } as const
 
 export const THINKING_EFFORT_OPTIONS: readonly ThinkingEffort[] = [

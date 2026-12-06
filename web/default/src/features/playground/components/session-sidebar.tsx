@@ -18,6 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMemo, useRef, useState } from 'react'
 import {
+  AlertCircle,
+  Cloud,
+  CloudOff,
   Download,
   Loader2,
   MessageSquare,
@@ -27,6 +30,7 @@ import {
   Pin,
   PinOff,
   Plus,
+  RefreshCw,
   Search,
   Square,
   Trash2,
@@ -94,6 +98,13 @@ export function SessionSidebar({
 
   const sessions = usePlaygroundStore((s) => s.sessions)
   const activeSessionId = usePlaygroundStore((s) => s.activeSessionId)
+  const currentUserId = usePlaygroundStore((s) => s.currentUserId)
+  const syncStatus = usePlaygroundStore((s) => s.syncStatus)
+  const syncError = usePlaygroundStore((s) => s.syncError)
+  const syncWithServer = usePlaygroundStore((s) => s.syncWithServer)
+  const ensureAllSessionsLoaded = usePlaygroundStore(
+    (s) => s.ensureAllSessionsLoaded
+  )
   const sidebarOpen = usePlaygroundStore((s) => s.sidebarOpen)
   const setSidebarOpen = usePlaygroundStore((s) => s.setSidebarOpen)
   const createSession = usePlaygroundStore((s) => s.createSession)
@@ -165,9 +176,13 @@ export function SessionSidebar({
     }
   }
 
-  const handleExport = () => {
+  const handleExport = async () => {
     try {
-      const json = exportSessionsJson(sessions)
+      if (currentUserId != null) {
+        await ensureAllSessionsLoaded()
+      }
+      const latestSessions = usePlaygroundStore.getState().sessions
+      const json = exportSessionsJson(latestSessions)
       const blob = new Blob([json], { type: 'application/json' })
       const url = URL.createObjectURL(blob)
       const link = document.createElement('a')
@@ -391,6 +406,56 @@ export function SessionSidebar({
         </div>
       </ScrollArea>
 
+      {/* Account Sync Status */}
+      {currentUserId != null && (
+        <div className='border-border/50 flex items-center justify-between gap-2 border-t px-3 py-1.5 text-[11px]'>
+          <div
+            className={cn(
+              'flex min-w-0 items-center gap-1.5',
+              syncStatus === 'error'
+                ? 'text-destructive'
+                : 'text-muted-foreground'
+            )}
+            title={syncStatus === 'error' && syncError ? syncError : undefined}
+          >
+            {syncStatus === 'syncing' ? (
+              <Loader2 className='text-primary size-3 shrink-0 animate-spin' />
+            ) : syncStatus === 'error' ? (
+              <AlertCircle className='size-3 shrink-0' />
+            ) : syncStatus === 'offline' ? (
+              <CloudOff className='size-3 shrink-0' />
+            ) : (
+              <Cloud className='size-3 shrink-0' />
+            )}
+            <span className='truncate'>
+              {syncStatus === 'syncing'
+                ? t('Syncing...')
+                : syncStatus === 'error'
+                  ? t('Sync failed')
+                  : syncStatus === 'offline'
+                    ? t('Offline')
+                    : t('Synced')}
+            </span>
+          </div>
+          <Button
+            variant='ghost'
+            size='icon-xs'
+            disabled={syncStatus === 'syncing'}
+            onClick={() => void syncWithServer()}
+            title={t('Sync now')}
+            aria-label={t('Sync now')}
+            className='text-muted-foreground hover:text-foreground size-6 shrink-0 rounded-full'
+          >
+            <RefreshCw
+              className={cn(
+                'size-3',
+                syncStatus === 'syncing' && 'animate-spin'
+              )}
+            />
+          </Button>
+        </div>
+      )}
+
       {/* Footer Import / Export */}
       <div className='border-border/50 flex items-center gap-1 border-t px-2 py-2'>
         <input
@@ -412,7 +477,7 @@ export function SessionSidebar({
         <Button
           variant='ghost'
           size='sm'
-          onClick={handleExport}
+          onClick={() => void handleExport()}
           className='text-muted-foreground hover:text-foreground h-7 flex-1 gap-1.5 text-xs'
         >
           <Download className='size-3.5' />

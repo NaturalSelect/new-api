@@ -1,0 +1,177 @@
+package controller
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+type playgroundSyncAPIEnvelope struct {
+	Success bool            `json:"success"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data"`
+}
+
+func setupPlaygroundSyncTestRouter(t *testing.T) (*gin.Engine, func()) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+
+	origDB := model.DB
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.PlaygroundSession{}))
+	model.DB = db
+
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		if uid := c.GetHeader("X-Test-User-Id"); uid != "" {
+			var id int
+			if err := common.UnmarshalJsonStr(uid, &id); err == nil {
+				c.Set("id", id)
+			}
+		}
+		c.Next()
+	})
+	r.GET("/api/user/playground/sessions", ListPlaygroundSessions)
+	r.GET("/api/user/playground/sessions/:id", GetPlaygroundSession)
+	r.PUT("/api/user/playground/sessions/:id", UpsertPlaygroundSession)
+	r.DELETE("/api/user/playground/sessions/:id", DeletePlaygroundSession)
+
+	return r, func() {
+		model.DB = origDB
+	}
+}
+
+func performSyncReq(t *testing.T, r *gin.Engine, method, path, userId, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	if userId != "" {
+		req.Header.Set("X-Test-User-Id", userId)
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	return w
+}
+
+func TestPlaygroundSyncFullLifecycleAndBase64Preservation(t *testing.T) {
+	r, cleanup := setupPlaygroundSyncTestRouter(t)
+	defer cleanup()
+
+	now := time.Now().UnixMilli()
+	base64Payload := "data:image/png;base64," + strings.Repeat("AAAA", 1024)
+	upsertBody := `{
+		"title": "Multimodal test",
+		"pinned": true,
+		"created_at": ` + strconv.FormatInt(now-2000, 10) + `,
+		"updated_at": ` + strconv.FormatInt(now-1000, 10) + `,
+		"config": {"model": "gemini-2.5-pro", "stream": true},
+		"messages": [{"id": "m1", "role": "user", "versions": [{"id": "v1", "content": "hi", "attachments": [{"id": "a1", "dataUrl": "` + base64Payload + `"}]}]}]
+	}`
+
+	// Upsert session
+	w := performSyncReq(t, r, http.MethodPut, "/api/user/playground/sessions/s-alpha", "10", upsertBody)
+	require.Equal(t, http.StatusOK, w.Code)
+	var env playgroundSyncAPIEnvelope
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &env))
+	require.True(t, env.Success, env.Message)
+
+	var upsertRes playgroundSessionUpsertResponse
+	require.NoError(t, common.Unmarshal(env.Data, &upsertRes))
+	assert.Equal(t, "s-alpha", upsertRes.Id)
+	assert.True(t, upsertRes.Applied)
+	assert.False(t, upsertRes.Deleted)
+
+	// List summaries (must extract model & message_count without returning heavy message bodies)
+	w = performSyncReq(t, r, http.MethodGet, "/api/user/playground/sessions", "10", "")
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &env))
+	require.True(t, env.Success)
+	assert.NotContains(t, w.Body.String(), base64Payload)
+
+	var listRes playgroundSessionListResponse
+	require.NoError(t, common.Unmarshal(env.Data, &listRes))
+	require.Len(t, listRes.Sessions, 1)
+	assert.Equal(t, "s-alpha", listRes.Sessions[0].Id)
+	assert.Equal(t, "gemini-2.5-pro", listRes.Sessions[0].Model)
+	assert.Equal(t, 1, listRes.Sessions[0].MessageCount)
+	assert.True(t, listRes.Sessions[0].Pinned)
+
+	// Get detail (must preserve full base64 attachment verbatim)
+	w = performSyncReq(t, r, http.MethodGet, "/api/user/playground/sessions/s-alpha", "10", "")
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &env))
+	require.True(t, env.Success)
+	var detailRes playgroundSessionDetailResponse
+	require.NoError(t, common.Unmarshal(env.Data, &detailRes))
+	assert.Equal(t, "s-alpha", detailRes.Id)
+	assert.Contains(t, string(detailRes.Messages), base64Payload)
+
+	// Cross-user isolation: user 20 cannot read user 10's session
+	w = performSyncReq(t, r, http.MethodGet, "/api/user/playground/sessions/s-alpha", "20", "")
+	assert.Equal(t, http.StatusNotFound, w.Code)
+
+	// Delete session
+	w = performSyncReq(t, r, http.MethodDelete, "/api/user/playground/sessions/s-alpha", "10", "")
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &env))
+	require.True(t, env.Success)
+
+	// Subsequent GET returns 404
+	w = performSyncReq(t, r, http.MethodGet, "/api/user/playground/sessions/s-alpha", "10", "")
+	assert.Equal(t, http.StatusNotFound, w.Code)
+
+	// Stale PUT against tombstone reports deleted=true, applied=false
+	w = performSyncReq(t, r, http.MethodPut, "/api/user/playground/sessions/s-alpha", "10", upsertBody)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &env))
+	require.True(t, env.Success)
+	require.NoError(t, common.Unmarshal(env.Data, &upsertRes))
+	assert.False(t, upsertRes.Applied)
+	assert.True(t, upsertRes.Deleted)
+}
+
+func TestPlaygroundSyncValidationAndAuth(t *testing.T) {
+	r, cleanup := setupPlaygroundSyncTestRouter(t)
+	defer cleanup()
+
+	// Unauthenticated request fails
+	w := performSyncReq(t, r, http.MethodGet, "/api/user/playground/sessions", "", "")
+	var env playgroundSyncAPIEnvelope
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &env))
+	assert.False(t, env.Success)
+
+	// Invalid JSON body
+	w = performSyncReq(t, r, http.MethodPut, "/api/user/playground/sessions/s1", "10", "{not-json")
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &env))
+	assert.False(t, env.Success)
+
+	// Non-object config
+	w = performSyncReq(t, r, http.MethodPut, "/api/user/playground/sessions/s1", "10", `{"config":[1,2,3],"messages":[]}`)
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &env))
+	assert.False(t, env.Success)
+
+	// Non-array messages
+	w = performSyncReq(t, r, http.MethodPut, "/api/user/playground/sessions/s1", "10", `{"config":{},"messages":{"bad":true}}`)
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &env))
+	assert.False(t, env.Success)
+
+	// Session ID > 64 chars
+	longId := strings.Repeat("x", 65)
+	w = performSyncReq(t, r, http.MethodPut, "/api/user/playground/sessions/"+longId, "10", `{"config":{},"messages":[]}`)
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &env))
+	assert.False(t, env.Success)
+}

@@ -19,11 +19,25 @@ For commercial licensing, please contact support@quantumnous.com
 import { nanoid } from 'nanoid'
 import { toast } from 'sonner'
 import { create } from 'zustand'
+import {
+  deleteRemotePlaygroundSession,
+  getRemotePlaygroundSession,
+  listRemotePlaygroundSessions,
+  upsertRemotePlaygroundSession,
+} from '../api'
 import { createDefaultSessionConfig, MESSAGE_STATUS } from '../constants'
 import {
   loadPlaygroundState,
   savePlaygroundState,
 } from '../lib/session-storage'
+import {
+  isSessionStreaming,
+  isSessionSyncable,
+  isUntouchedEmptySession,
+  reconcileRemoteState,
+  runWithConcurrency,
+  type SyncStatus,
+} from '../lib/session-sync'
 import type {
   MessageVersion,
   PlaygroundAttachment,
@@ -42,6 +56,7 @@ export type StudioSettingsSection =
 
 interface PlaygroundStoreState {
   hydrated: boolean
+  currentUserId: number | null
   sessions: PlaygroundSession[]
   activeSessionId: string
   sidebarOpen: boolean
@@ -49,7 +64,19 @@ interface PlaygroundStoreState {
   studioSettingsSection: StudioSettingsSection
   pendingComposerAttachments: PlaygroundAttachment[]
 
-  hydrate: () => Promise<void>
+  syncStatus: SyncStatus
+  lastSyncedAt: number | null
+  syncError: string | null
+  unloadedSessionIds: Record<string, true>
+  loadingSessionIds: Record<string, true>
+  dirtySessionIds: Record<string, true>
+  pendingDeleteIds: Record<string, number>
+
+  hydrateForUser: (userId: number | null) => Promise<void>
+  syncWithServer: () => Promise<void>
+  ensureSessionLoaded: (sessionId: string) => Promise<void>
+  ensureAllSessionsLoaded: () => Promise<void>
+
   setSidebarOpen: (open: boolean) => void
   toggleSidebar: () => void
   openStudioSettings: (section?: StudioSettingsSection) => void
@@ -153,20 +180,72 @@ function createEmptySession(
   }
 }
 
+function isBrowserOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false
+}
+
+function removeKey<T>(
+  record: Record<string, T>,
+  key: string
+): Record<string, T> {
+  if (!(key in record)) return record
+  const next = { ...record }
+  delete next[key]
+  return next
+}
+
+function dirtyIdsToRecord(ids?: string[]): Record<string, true> {
+  const out: Record<string, true> = {}
+  if (!ids) return out
+  for (const id of ids) {
+    out[id] = true
+  }
+  return out
+}
+
 let persistTimer: ReturnType<typeof setTimeout> | null = null
 let quotaToastShown = false
+let hydratedUserKey: number | null | undefined = undefined
+let activeAccountEpoch = 0
+let syncInFlightPromise: Promise<void> | null = null
+const remotePushTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const inFlightSessionLoads = new Map<string, Promise<void>>()
+
+function clearAllSyncTimers() {
+  if (persistTimer) {
+    clearTimeout(persistTimer)
+    persistTimer = null
+  }
+  for (const timer of remotePushTimers.values()) {
+    clearTimeout(timer)
+  }
+  remotePushTimers.clear()
+  inFlightSessionLoads.clear()
+  syncInFlightPromise = null
+}
 
 function schedulePersist(getState: () => PlaygroundStoreState) {
   if (persistTimer) {
     clearTimeout(persistTimer)
   }
+  const epoch = activeAccountEpoch
   persistTimer = setTimeout(() => {
-    const { sessions, activeSessionId, hydrated } = getState()
+    if (epoch !== activeAccountEpoch) return
+    const {
+      currentUserId,
+      sessions,
+      activeSessionId,
+      dirtySessionIds,
+      pendingDeleteIds,
+      hydrated,
+    } = getState()
     if (!hydrated) return
-    savePlaygroundState({
+    savePlaygroundState(currentUserId, {
       version: 2,
       activeSessionId,
       sessions,
+      dirtySessionIds: Object.keys(dirtySessionIds),
+      pendingDeleteIds,
     }).catch((err: unknown) => {
       const name = err instanceof Error ? err.name : ''
       if (name === 'QuotaExceededError' && !quotaToastShown) {
@@ -189,101 +268,13 @@ function deriveAutoTitle(content: string, hasAttachments: boolean): string {
 
 const initialSession = createEmptySession()
 
-export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => ({
-  hydrated: false,
-  sessions: [initialSession],
-  activeSessionId: initialSession.id,
-  sidebarOpen: true,
-  studioSettingsOpen: false,
-  studioSettingsSection: 'general',
-  pendingComposerAttachments: [],
-
-  hydrate: async () => {
-    if (get().hydrated) return
-    const loaded = await loadPlaygroundState()
-    if (loaded && loaded.sessions.length > 0) {
-      const activeExists = loaded.sessions.some(
-        (s) => s.id === loaded.activeSessionId
-      )
-      set({
-        hydrated: true,
-        sessions: loaded.sessions,
-        activeSessionId: activeExists
-          ? (loaded.activeSessionId as string)
-          : loaded.sessions[0].id,
-      })
-    } else {
-      set({ hydrated: true })
-      schedulePersist(get)
-    }
-  },
-
-  setSidebarOpen: (open) => set({ sidebarOpen: open }),
-  toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
-
-  openStudioSettings: (section = 'general') =>
-    set({ studioSettingsOpen: true, studioSettingsSection: section }),
-  setStudioSettingsOpen: (open) => set({ studioSettingsOpen: open }),
-
-  enqueueComposerAttachment: (attachment) =>
-    set((s) => ({
-      pendingComposerAttachments: [...s.pendingComposerAttachments, attachment],
-    })),
-
-  consumeComposerAttachments: () => {
-    const items = get().pendingComposerAttachments
-    if (items.length > 0) {
-      set({ pendingComposerAttachments: [] })
-    }
-    return items
-  },
-
-  createSession: (overrides) => {
-    const current = get().sessions.find((s) => s.id === get().activeSessionId)
-    const nextConfig: Partial<SessionConfig> = {
-      model: current?.config.model ?? '',
-      group: current?.config.group ?? 'default',
-      ...overrides,
-    }
-    const created = createEmptySession(nextConfig)
-    set((s) => ({
-      sessions: [created, ...s.sessions],
-      activeSessionId: created.id,
-    }))
-    schedulePersist(get)
-    return created.id
-  },
-
-  selectSession: (sessionId) => {
-    set({ activeSessionId: sessionId })
-    schedulePersist(get)
-  },
-
-  renameSession: (sessionId, title) => {
-    set((s) => ({
-      sessions: s.sessions.map((session) =>
-        session.id === sessionId
-          ? { ...session, title: title.trim(), updatedAt: Date.now() }
-          : session
-      ),
-    }))
-    schedulePersist(get)
-  },
-
-  togglePinSession: (sessionId) => {
-    set((s) => ({
-      sessions: s.sessions.map((session) =>
-        session.id === sessionId
-          ? { ...session, pinned: !session.pinned }
-          : session
-      ),
-    }))
-    schedulePersist(get)
-  },
-
-  deleteSession: (sessionId) => {
+export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
+  const removeLocalSessionSafely = (sessionId: string) => {
     set((s) => {
       const remaining = s.sessions.filter((session) => session.id !== sessionId)
+      const nextUnloaded = removeKey(s.unloadedSessionIds, sessionId)
+      const nextLoading = removeKey(s.loadingSessionIds, sessionId)
+      const nextDirty = removeKey(s.dirtySessionIds, sessionId)
       if (remaining.length === 0) {
         const deleted = s.sessions.find((session) => session.id === sessionId)
         const fresh = createEmptySession({
@@ -293,6 +284,9 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => (
         return {
           sessions: [fresh],
           activeSessionId: fresh.id,
+          unloadedSessionIds: nextUnloaded,
+          loadingSessionIds: nextLoading,
+          dirtySessionIds: nextDirty,
         }
       }
       const nextActive =
@@ -300,403 +294,933 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => (
       return {
         sessions: remaining,
         activeSessionId: nextActive,
+        unloadedSessionIds: nextUnloaded,
+        loadingSessionIds: nextLoading,
+        dirtySessionIds: nextDirty,
       }
     })
     schedulePersist(get)
-  },
+  }
 
-  importSessions: (imported) => {
-    if (imported.length === 0) return
-    set((s) => ({
-      sessions: [...imported, ...s.sessions],
-      activeSessionId: imported[0].id,
-    }))
-    schedulePersist(get)
-  },
-
-  clearActiveSessionMessages: () => {
-    const activeId = get().activeSessionId
-    set((s) => ({
-      sessions: s.sessions.map((session) =>
-        session.id === activeId
-          ? { ...session, title: '', messages: [], updatedAt: Date.now() }
-          : session
-      ),
-    }))
-    schedulePersist(get)
-  },
-
-  updateSessionConfig: (updater) => {
-    const activeId = get().activeSessionId
-    set((s) => ({
-      sessions: s.sessions.map((session) => {
-        if (session.id !== activeId) return session
-        const nextConfig =
-          typeof updater === 'function'
-            ? updater(session.config)
-            : { ...session.config, ...updater }
-        return {
-          ...session,
-          config: nextConfig,
-        }
-      }),
-    }))
-    schedulePersist(get)
-  },
-
-  resetSessionConfig: () => {
-    const activeId = get().activeSessionId
-    set((s) => ({
-      sessions: s.sessions.map((session) => {
-        if (session.id !== activeId) return session
-        return {
-          ...session,
-          config: createDefaultSessionConfig({
-            model: session.config.model,
-            group: session.config.group,
-          }),
-        }
-      }),
-    }))
-    schedulePersist(get)
-  },
-
-  appendUserAndAssistantTurn: ({
-    sessionId: targetSessionId,
-    userContent,
-    userAttachments,
-    model,
-  }) => {
-    const sessionId = targetSessionId ?? get().activeSessionId
-    const now = Date.now()
-    const userMessageId = nanoid()
-    const assistantMessageId = nanoid()
-    const assistantVersionId = nanoid()
-
-    const userMessage: PlaygroundMessage = {
-      id: userMessageId,
-      role: 'user',
-      activeVersionIndex: 0,
-      createdAt: now,
-      versions: [
-        {
-          id: nanoid(),
-          content: userContent,
-          attachments:
-            userAttachments && userAttachments.length > 0
-              ? userAttachments
-              : undefined,
-          status: MESSAGE_STATUS.COMPLETE,
-          createdAt: now,
-        },
-      ],
+  const pushSessionNow = async (
+    sessionId: string,
+    epoch: number
+  ): Promise<boolean> => {
+    const state = get()
+    if (epoch !== activeAccountEpoch || state.currentUserId == null) {
+      return true
+    }
+    if (state.unloadedSessionIds[sessionId]) {
+      return true
+    }
+    const session = state.sessions.find((s) => s.id === sessionId)
+    if (!session || !isSessionSyncable(session)) {
+      return true
+    }
+    if (isBrowserOffline()) {
+      set({ syncStatus: 'offline' })
+      return false
     }
 
-    const assistantMessage: PlaygroundMessage = {
-      id: assistantMessageId,
-      role: 'assistant',
-      activeVersionIndex: 0,
-      createdAt: now + 1,
-      versions: [
-        {
-          id: assistantVersionId,
-          content: '',
-          model,
-          status: MESSAGE_STATUS.LOADING,
-          createdAt: now + 1,
-        },
-      ],
-    }
+    const pushedUpdatedAt = session.updatedAt
+    try {
+      const res = await upsertRemotePlaygroundSession(session)
+      if (epoch !== activeAccountEpoch) return true
 
-    set((s) => ({
-      sessions: s.sessions.map((session) => {
-        if (session.id !== sessionId) return session
-        const nextTitle =
-          session.title ||
-          deriveAutoTitle(userContent, Boolean(userAttachments?.length))
-        return {
-          ...session,
-          title: nextTitle,
-          updatedAt: now,
-          messages: [...session.messages, userMessage, assistantMessage],
+      if (res.deleted) {
+        const current = get().sessions.find((s) => s.id === sessionId)
+        if (current && !isSessionStreaming(current)) {
+          removeLocalSessionSafely(sessionId)
         }
-      }),
-    }))
+        return true
+      }
+
+      if (!res.applied) {
+        set((s) => ({
+          dirtySessionIds: removeKey(s.dirtySessionIds, sessionId),
+          unloadedSessionIds: { ...s.unloadedSessionIds, [sessionId]: true },
+        }))
+        schedulePersist(get)
+        if (get().activeSessionId === sessionId) {
+          void get().ensureSessionLoaded(sessionId)
+        }
+        return true
+      }
+
+      set((s) => {
+        const latest = s.sessions.find((item) => item.id === sessionId)
+        const nextDirty =
+          !latest || latest.updatedAt <= pushedUpdatedAt
+            ? removeKey(s.dirtySessionIds, sessionId)
+            : s.dirtySessionIds
+        const hasPendingWork =
+          Object.keys(nextDirty).length > 0 ||
+          Object.keys(s.pendingDeleteIds).length > 0
+        return {
+          dirtySessionIds: nextDirty,
+          lastSyncedAt: Date.now(),
+          syncError: null,
+          syncStatus: hasPendingWork ? s.syncStatus : 'synced',
+        }
+      })
+      schedulePersist(get)
+      return true
+    } catch (err: unknown) {
+      if (epoch !== activeAccountEpoch) return false
+      const message =
+        err instanceof Error ? err.message : 'Failed to sync conversation'
+      set({
+        syncStatus: isBrowserOffline() ? 'offline' : 'error',
+        syncError: message,
+      })
+      return false
+    }
+  }
+
+  const scheduleRemoteSessionPush = (sessionId: string, delayMs = 1200) => {
+    const state = get()
+    if (state.currentUserId == null) return
+    if (state.unloadedSessionIds[sessionId]) return
+
+    const session = state.sessions.find((s) => s.id === sessionId)
+    if (!session || !isSessionSyncable(session)) return
+
+    set((s) =>
+      s.dirtySessionIds[sessionId]
+        ? s
+        : { dirtySessionIds: { ...s.dirtySessionIds, [sessionId]: true } }
+    )
     schedulePersist(get)
 
-    return {
-      sessionId,
-      userMessageId,
-      assistantMessageId,
-      assistantVersionId,
+    const prevTimer = remotePushTimers.get(sessionId)
+    if (prevTimer) {
+      clearTimeout(prevTimer)
     }
-  },
 
-  appendAssistantVersion: (sessionId, messageId, model) => {
-    const versionId = nanoid()
-    const now = Date.now()
-    let found = false
+    const epoch = activeAccountEpoch
+    const timer = setTimeout(() => {
+      remotePushTimers.delete(sessionId)
+      if (epoch !== activeAccountEpoch) return
+      void pushSessionNow(sessionId, epoch)
+    }, delayMs)
+    remotePushTimers.set(sessionId, timer)
+  }
 
-    set((s) => ({
-      sessions: s.sessions.map((session) => {
-        if (session.id !== sessionId) return session
-        return {
-          ...session,
-          updatedAt: now,
-          messages: session.messages.map((msg) => {
-            if (msg.id !== messageId) return msg
-            found = true
-            const nextVersions: MessageVersion[] = [
-              ...msg.versions,
-              {
-                id: versionId,
-                content: '',
-                model,
-                status: MESSAGE_STATUS.LOADING,
-                createdAt: now,
-              },
-            ]
+  return {
+    hydrated: false,
+    currentUserId: null,
+    sessions: [initialSession],
+    activeSessionId: initialSession.id,
+    sidebarOpen: true,
+    studioSettingsOpen: false,
+    studioSettingsSection: 'general',
+    pendingComposerAttachments: [],
+
+    syncStatus: 'idle',
+    lastSyncedAt: null,
+    syncError: null,
+    unloadedSessionIds: {},
+    loadingSessionIds: {},
+    dirtySessionIds: {},
+    pendingDeleteIds: {},
+
+    hydrateForUser: async (userId) => {
+      if (hydratedUserKey === userId && get().hydrated) {
+        return
+      }
+      hydratedUserKey = userId
+      activeAccountEpoch += 1
+      const epoch = activeAccountEpoch
+      clearAllSyncTimers()
+
+      const fresh = createEmptySession()
+      set({
+        hydrated: false,
+        currentUserId: userId,
+        sessions: [fresh],
+        activeSessionId: fresh.id,
+        pendingComposerAttachments: [],
+        syncStatus: userId != null && isBrowserOffline() ? 'offline' : 'idle',
+        lastSyncedAt: null,
+        syncError: null,
+        unloadedSessionIds: {},
+        loadingSessionIds: {},
+        dirtySessionIds: {},
+        pendingDeleteIds: {},
+      })
+
+      const loaded = await loadPlaygroundState(userId)
+      if (epoch !== activeAccountEpoch) return
+
+      if (loaded && loaded.sessions.length > 0) {
+        const activeExists = loaded.sessions.some(
+          (s) => s.id === loaded.activeSessionId
+        )
+        set({
+          hydrated: true,
+          currentUserId: userId,
+          sessions: loaded.sessions,
+          activeSessionId: activeExists
+            ? (loaded.activeSessionId as string)
+            : loaded.sessions[0].id,
+          dirtySessionIds: dirtyIdsToRecord(loaded.dirtySessionIds),
+          pendingDeleteIds: loaded.pendingDeleteIds ?? {},
+        })
+      } else {
+        set({ hydrated: true, currentUserId: userId })
+        schedulePersist(get)
+      }
+
+      if (userId != null) {
+        void get().syncWithServer()
+      }
+    },
+
+    ensureSessionLoaded: async (sessionId) => {
+      const state = get()
+      if (state.currentUserId == null || !state.unloadedSessionIds[sessionId]) {
+        return
+      }
+      const existingPromise = inFlightSessionLoads.get(sessionId)
+      if (existingPromise) {
+        await existingPromise
+        return
+      }
+
+      const epoch = activeAccountEpoch
+      const task = (async () => {
+        set((s) => ({
+          loadingSessionIds: { ...s.loadingSessionIds, [sessionId]: true },
+        }))
+        try {
+          const detail = await getRemotePlaygroundSession(sessionId)
+          if (epoch !== activeAccountEpoch) return
+
+          if (!detail) {
+            removeLocalSessionSafely(sessionId)
+            return
+          }
+
+          set((s) => {
+            const exists = s.sessions.some((item) => item.id === sessionId)
+            const nextSessions = exists
+              ? s.sessions.map((item) => {
+                  if (item.id !== sessionId) return item
+                  if (isSessionStreaming(item)) return item
+                  return detail
+                })
+              : [detail, ...s.sessions]
+
             return {
-              ...msg,
-              versions: nextVersions,
-              activeVersionIndex: nextVersions.length - 1,
+              sessions: nextSessions,
+              unloadedSessionIds: removeKey(s.unloadedSessionIds, sessionId),
+              loadingSessionIds: removeKey(s.loadingSessionIds, sessionId),
             }
-          }),
+          })
+          schedulePersist(get)
+        } catch (err: unknown) {
+          if (epoch !== activeAccountEpoch) return
+          const message =
+            err instanceof Error ? err.message : 'Failed to load conversation'
+          set((s) => ({
+            loadingSessionIds: removeKey(s.loadingSessionIds, sessionId),
+            syncStatus: isBrowserOffline() ? 'offline' : 'error',
+            syncError: message,
+          }))
+        } finally {
+          inFlightSessionLoads.delete(sessionId)
         }
-      }),
-    }))
+      })()
 
-    if (!found) return null
-    schedulePersist(get)
-    return versionId
-  },
+      inFlightSessionLoads.set(sessionId, task)
+      await task
+    },
 
-  appendAssistantPlaceholder: (sessionId, model, truncateToMessageId) => {
-    const assistantMessageId = nanoid()
-    const assistantVersionId = nanoid()
-    const now = Date.now()
-    let found = false
+    ensureAllSessionsLoaded: async () => {
+      const ids = Object.keys(get().unloadedSessionIds)
+      if (ids.length === 0) return
+      await runWithConcurrency(ids, 3, async (id) => {
+        await get().ensureSessionLoaded(id)
+      })
+    },
 
-    set((s) => ({
-      sessions: s.sessions.map((session) => {
-        if (session.id !== sessionId) return session
-        let baseMessages = session.messages
-        if (truncateToMessageId) {
-          const idx = session.messages.findIndex(
-            (m) => m.id === truncateToMessageId
-          )
-          if (idx === -1) return session
-          baseMessages = session.messages.slice(0, idx + 1)
+    syncWithServer: async () => {
+      const state = get()
+      if (state.currentUserId == null || !state.hydrated) return
+      if (isBrowserOffline()) {
+        set({ syncStatus: 'offline' })
+        return
+      }
+      if (syncInFlightPromise) {
+        await syncInFlightPromise
+        return
+      }
+
+      const epoch = activeAccountEpoch
+      const run = (async () => {
+        set({ syncStatus: 'syncing', syncError: null })
+        try {
+          const remote = await listRemotePlaygroundSessions()
+          if (epoch !== activeAccountEpoch) return
+
+          const latest = get()
+          const reconciled = reconcileRemoteState({
+            localSessions: latest.sessions,
+            activeSessionId: latest.activeSessionId,
+            dirtySessionIds: latest.dirtySessionIds,
+            pendingDeleteIds: latest.pendingDeleteIds,
+            existingUnloadedIds: latest.unloadedSessionIds,
+            remoteSummaries: remote.sessions,
+            remoteDeleted: remote.deleted,
+          })
+
+          let nextSessions = reconciled.sessions
+          let nextActiveId = reconciled.activeSessionId
+          if (nextSessions.length === 0) {
+            const fallback = createEmptySession({
+              model: latest.sessions[0]?.config.model ?? '',
+              group: latest.sessions[0]?.config.group ?? 'default',
+            })
+            nextSessions = [fallback]
+            nextActiveId = fallback.id
+          }
+
+          set({
+            sessions: nextSessions,
+            activeSessionId: nextActiveId,
+            unloadedSessionIds: reconciled.unloadedSessionIds,
+            dirtySessionIds: reconciled.dirtySessionIds,
+            pendingDeleteIds: reconciled.pendingDeleteIds,
+          })
+          schedulePersist(get)
+
+          const activeLoadPromise = reconciled.unloadedSessionIds[nextActiveId]
+            ? get().ensureSessionLoaded(nextActiveId)
+            : Promise.resolve()
+
+          let hadError = false
+          let lastError: string | null = null
+
+          await runWithConcurrency(reconciled.deleteIds, 2, async (delId) => {
+            if (epoch !== activeAccountEpoch) return
+            try {
+              await deleteRemotePlaygroundSession(delId)
+              if (epoch !== activeAccountEpoch) return
+              set((s) => ({
+                pendingDeleteIds: removeKey(s.pendingDeleteIds, delId),
+              }))
+              schedulePersist(get)
+            } catch (err: unknown) {
+              hadError = true
+              lastError =
+                err instanceof Error
+                  ? err.message
+                  : 'Failed to delete synced conversation'
+            }
+          })
+
+          await runWithConcurrency(reconciled.uploadIds, 2, async (uploadId) => {
+            if (epoch !== activeAccountEpoch) return
+            const ok = await pushSessionNow(uploadId, epoch)
+            if (!ok) {
+              hadError = true
+              lastError = get().syncError ?? lastError
+            }
+          })
+
+          await activeLoadPromise
+          if (epoch !== activeAccountEpoch) return
+
+          if (hadError) {
+            set({
+              syncStatus: isBrowserOffline() ? 'offline' : 'error',
+              syncError: lastError ?? get().syncError,
+            })
+          } else {
+            set({
+              syncStatus: 'synced',
+              lastSyncedAt: Date.now(),
+              syncError: null,
+            })
+          }
+        } catch (err: unknown) {
+          if (epoch !== activeAccountEpoch) return
+          const message =
+            err instanceof Error ? err.message : 'Failed to sync conversations'
+          set({
+            syncStatus: isBrowserOffline() ? 'offline' : 'error',
+            syncError: message,
+          })
+        } finally {
+          if (epoch === activeAccountEpoch) {
+            syncInFlightPromise = null
+          }
         }
-        found = true
+      })()
+
+      syncInFlightPromise = run
+      await run
+    },
+
+    setSidebarOpen: (open) => set({ sidebarOpen: open }),
+    toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
+
+    openStudioSettings: (section = 'general') =>
+      set({ studioSettingsOpen: true, studioSettingsSection: section }),
+    setStudioSettingsOpen: (open) => set({ studioSettingsOpen: open }),
+
+    enqueueComposerAttachment: (attachment) =>
+      set((s) => ({
+        pendingComposerAttachments: [
+          ...s.pendingComposerAttachments,
+          attachment,
+        ],
+      })),
+
+    consumeComposerAttachments: () => {
+      const items = get().pendingComposerAttachments
+      if (items.length > 0) {
+        set({ pendingComposerAttachments: [] })
+      }
+      return items
+    },
+
+    createSession: (overrides) => {
+      const current = get().sessions.find((s) => s.id === get().activeSessionId)
+      const nextConfig: Partial<SessionConfig> = {
+        model: current?.config.model ?? '',
+        group: current?.config.group ?? 'default',
+        ...overrides,
+      }
+      const created = createEmptySession(nextConfig)
+      set((s) => ({
+        sessions: [created, ...s.sessions],
+        activeSessionId: created.id,
+      }))
+      schedulePersist(get)
+      return created.id
+    },
+
+    selectSession: (sessionId) => {
+      set({ activeSessionId: sessionId })
+      schedulePersist(get)
+      if (get().unloadedSessionIds[sessionId]) {
+        void get().ensureSessionLoaded(sessionId)
+      }
+    },
+
+    renameSession: (sessionId, title) => {
+      set((s) => ({
+        sessions: s.sessions.map((session) =>
+          session.id === sessionId
+            ? { ...session, title: title.trim(), updatedAt: Date.now() }
+            : session
+        ),
+      }))
+      schedulePersist(get)
+      scheduleRemoteSessionPush(sessionId)
+    },
+
+    togglePinSession: (sessionId) => {
+      set((s) => ({
+        sessions: s.sessions.map((session) =>
+          session.id === sessionId
+            ? { ...session, pinned: !session.pinned, updatedAt: Date.now() }
+            : session
+        ),
+      }))
+      schedulePersist(get)
+      scheduleRemoteSessionPush(sessionId)
+    },
+
+    deleteSession: (sessionId) => {
+      const target = get().sessions.find((s) => s.id === sessionId)
+      const wasUnloaded = Boolean(get().unloadedSessionIds[sessionId])
+      const shouldSyncDelete =
+        get().currentUserId != null &&
+        (wasUnloaded || (target != null && !isUntouchedEmptySession(target)))
+
+      const pendingTimer = remotePushTimers.get(sessionId)
+      if (pendingTimer) {
+        clearTimeout(pendingTimer)
+        remotePushTimers.delete(sessionId)
+      }
+
+      const deletedAt = Date.now()
+      removeLocalSessionSafely(sessionId)
+
+      if (shouldSyncDelete) {
+        set((s) => ({
+          pendingDeleteIds: { ...s.pendingDeleteIds, [sessionId]: deletedAt },
+        }))
+        schedulePersist(get)
+
+        if (!isBrowserOffline()) {
+          const epoch = activeAccountEpoch
+          void deleteRemotePlaygroundSession(sessionId)
+            .then(() => {
+              if (epoch !== activeAccountEpoch) return
+              set((s) => ({
+                pendingDeleteIds: removeKey(s.pendingDeleteIds, sessionId),
+              }))
+              schedulePersist(get)
+            })
+            .catch((err: unknown) => {
+              if (epoch !== activeAccountEpoch) return
+              const message =
+                err instanceof Error
+                  ? err.message
+                  : 'Failed to delete synced conversation'
+              set({
+                syncStatus: isBrowserOffline() ? 'offline' : 'error',
+                syncError: message,
+              })
+            })
+        } else {
+          set({ syncStatus: 'offline' })
+        }
+      }
+    },
+
+    importSessions: (imported) => {
+      if (imported.length === 0) return
+      set((s) => {
+        const nextDirty = { ...s.dirtySessionIds }
+        for (const item of imported) {
+          if (isSessionSyncable(item)) {
+            nextDirty[item.id] = true
+          }
+        }
         return {
-          ...session,
-          updatedAt: now,
-          messages: [
-            ...baseMessages,
-            {
-              id: assistantMessageId,
-              role: 'assistant',
-              activeVersionIndex: 0,
-              createdAt: now,
-              versions: [
+          sessions: [...imported, ...s.sessions],
+          activeSessionId: imported[0].id,
+          dirtySessionIds: nextDirty,
+        }
+      })
+      schedulePersist(get)
+      for (const item of imported) {
+        scheduleRemoteSessionPush(item.id, 600)
+      }
+    },
+
+    clearActiveSessionMessages: () => {
+      const activeId = get().activeSessionId
+      set((s) => ({
+        sessions: s.sessions.map((session) =>
+          session.id === activeId
+            ? { ...session, title: '', messages: [], updatedAt: Date.now() }
+            : session
+        ),
+      }))
+      schedulePersist(get)
+      scheduleRemoteSessionPush(activeId)
+    },
+
+    updateSessionConfig: (updater) => {
+      const activeId = get().activeSessionId
+      if (get().unloadedSessionIds[activeId]) return
+      let shouldPush = false
+      set((s) => ({
+        sessions: s.sessions.map((session) => {
+          if (session.id !== activeId) return session
+          const nextConfig =
+            typeof updater === 'function'
+              ? updater(session.config)
+              : { ...session.config, ...updater }
+          const nextSession: PlaygroundSession = {
+            ...session,
+            config: nextConfig,
+          }
+          if (isSessionSyncable(nextSession)) {
+            shouldPush = true
+            return { ...nextSession, updatedAt: Date.now() }
+          }
+          return nextSession
+        }),
+      }))
+      schedulePersist(get)
+      if (shouldPush) {
+        scheduleRemoteSessionPush(activeId)
+      }
+    },
+
+    resetSessionConfig: () => {
+      const activeId = get().activeSessionId
+      if (get().unloadedSessionIds[activeId]) return
+      let shouldPush = false
+      set((s) => ({
+        sessions: s.sessions.map((session) => {
+          if (session.id !== activeId) return session
+          const nextSession: PlaygroundSession = {
+            ...session,
+            config: createDefaultSessionConfig({
+              model: session.config.model,
+              group: session.config.group,
+            }),
+          }
+          if (isSessionSyncable(nextSession)) {
+            shouldPush = true
+            return { ...nextSession, updatedAt: Date.now() }
+          }
+          return nextSession
+        }),
+      }))
+      schedulePersist(get)
+      if (shouldPush) {
+        scheduleRemoteSessionPush(activeId)
+      }
+    },
+
+    appendUserAndAssistantTurn: ({
+      sessionId: targetSessionId,
+      userContent,
+      userAttachments,
+      model,
+    }) => {
+      const sessionId = targetSessionId ?? get().activeSessionId
+      const now = Date.now()
+      const userMessageId = nanoid()
+      const assistantMessageId = nanoid()
+      const assistantVersionId = nanoid()
+
+      const userMessage: PlaygroundMessage = {
+        id: userMessageId,
+        role: 'user',
+        activeVersionIndex: 0,
+        createdAt: now,
+        versions: [
+          {
+            id: nanoid(),
+            content: userContent,
+            attachments:
+              userAttachments && userAttachments.length > 0
+                ? userAttachments
+                : undefined,
+            status: MESSAGE_STATUS.COMPLETE,
+            createdAt: now,
+          },
+        ],
+      }
+
+      const assistantMessage: PlaygroundMessage = {
+        id: assistantMessageId,
+        role: 'assistant',
+        activeVersionIndex: 0,
+        createdAt: now + 1,
+        versions: [
+          {
+            id: assistantVersionId,
+            content: '',
+            model,
+            status: MESSAGE_STATUS.LOADING,
+            createdAt: now + 1,
+          },
+        ],
+      }
+
+      set((s) => ({
+        sessions: s.sessions.map((session) => {
+          if (session.id !== sessionId) return session
+          const nextTitle =
+            session.title ||
+            deriveAutoTitle(userContent, Boolean(userAttachments?.length))
+          return {
+            ...session,
+            title: nextTitle,
+            updatedAt: now,
+            messages: [...session.messages, userMessage, assistantMessage],
+          }
+        }),
+      }))
+      schedulePersist(get)
+
+      return {
+        sessionId,
+        userMessageId,
+        assistantMessageId,
+        assistantVersionId,
+      }
+    },
+
+    appendAssistantVersion: (sessionId, messageId, model) => {
+      const versionId = nanoid()
+      const now = Date.now()
+      let found = false
+
+      set((s) => ({
+        sessions: s.sessions.map((session) => {
+          if (session.id !== sessionId) return session
+          return {
+            ...session,
+            updatedAt: now,
+            messages: session.messages.map((msg) => {
+              if (msg.id !== messageId) return msg
+              found = true
+              const nextVersions: MessageVersion[] = [
+                ...msg.versions,
                 {
-                  id: assistantVersionId,
+                  id: versionId,
                   content: '',
                   model,
                   status: MESSAGE_STATUS.LOADING,
                   createdAt: now,
                 },
-              ],
-            },
-          ],
-        }
-      }),
-    }))
-
-    if (!found) return null
-    schedulePersist(get)
-    return { assistantMessageId, assistantVersionId }
-  },
-
-  setActiveVersion: (sessionId, messageId, versionIndex) => {
-    set((s) => ({
-      sessions: s.sessions.map((session) => {
-        if (session.id !== sessionId) return session
-        return {
-          ...session,
-          messages: session.messages.map((msg) => {
-            if (msg.id !== messageId) return msg
-            const clamped = Math.min(
-              Math.max(0, versionIndex),
-              Math.max(0, msg.versions.length - 1)
-            )
-            return { ...msg, activeVersionIndex: clamped }
-          }),
-        }
-      }),
-    }))
-    schedulePersist(get)
-  },
-
-  updateVersion: (sessionId, messageId, versionId, updater) => {
-    let found = false
-    set((s) => {
-      if (!s.sessions.some((session) => session.id === sessionId)) {
-        return s
-      }
-      found = true
-      return {
-        sessions: s.sessions.map((session) => {
-          if (session.id !== sessionId) return session
-          let shouldTouchUpdatedAt = false
-          const nextMessages = session.messages.map((msg) => {
-            if (msg.id !== messageId) return msg
-            return {
-              ...msg,
-              versions: msg.versions.map((v) => {
-                if (v.id !== versionId) return v
-                const next = updater(v)
-                // NOTE: Keep sidebar order stable while multiple sessions stream concurrently.
-                if (next.status !== MESSAGE_STATUS.STREAMING) {
-                  shouldTouchUpdatedAt = true
-                }
-                return next
-              }),
-            }
-          })
-          return {
-            ...session,
-            updatedAt: shouldTouchUpdatedAt ? Date.now() : session.updatedAt,
-            messages: nextMessages,
+              ]
+              return {
+                ...msg,
+                versions: nextVersions,
+                activeVersionIndex: nextVersions.length - 1,
+              }
+            }),
           }
         }),
-      }
-    })
-    if (found) {
+      }))
+
+      if (!found) return null
       schedulePersist(get)
-    }
-  },
+      return versionId
+    },
 
-  editMessageContent: (sessionId, messageId, content) => {
-    set((s) => ({
-      sessions: s.sessions.map((session) => {
-        if (session.id !== sessionId) return session
+    appendAssistantPlaceholder: (sessionId, model, truncateToMessageId) => {
+      const assistantMessageId = nanoid()
+      const assistantVersionId = nanoid()
+      const now = Date.now()
+      let found = false
+
+      set((s) => ({
+        sessions: s.sessions.map((session) => {
+          if (session.id !== sessionId) return session
+          let baseMessages = session.messages
+          if (truncateToMessageId) {
+            const idx = session.messages.findIndex(
+              (m) => m.id === truncateToMessageId
+            )
+            if (idx === -1) return session
+            baseMessages = session.messages.slice(0, idx + 1)
+          }
+          found = true
+          return {
+            ...session,
+            updatedAt: now,
+            messages: [
+              ...baseMessages,
+              {
+                id: assistantMessageId,
+                role: 'assistant',
+                activeVersionIndex: 0,
+                createdAt: now,
+                versions: [
+                  {
+                    id: assistantVersionId,
+                    content: '',
+                    model,
+                    status: MESSAGE_STATUS.LOADING,
+                    createdAt: now,
+                  },
+                ],
+              },
+            ],
+          }
+        }),
+      }))
+
+      if (!found) return null
+      schedulePersist(get)
+      return { assistantMessageId, assistantVersionId }
+    },
+
+    setActiveVersion: (sessionId, messageId, versionIndex) => {
+      set((s) => ({
+        sessions: s.sessions.map((session) => {
+          if (session.id !== sessionId) return session
+          return {
+            ...session,
+            updatedAt: Date.now(),
+            messages: session.messages.map((msg) => {
+              if (msg.id !== messageId) return msg
+              const clamped = Math.min(
+                Math.max(0, versionIndex),
+                Math.max(0, msg.versions.length - 1)
+              )
+              return { ...msg, activeVersionIndex: clamped }
+            }),
+          }
+        }),
+      }))
+      schedulePersist(get)
+      scheduleRemoteSessionPush(sessionId)
+    },
+
+    updateVersion: (sessionId, messageId, versionId, updater) => {
+      let found = false
+      let finalized = false
+      set((s) => {
+        if (!s.sessions.some((session) => session.id === sessionId)) {
+          return s
+        }
+        found = true
         return {
-          ...session,
-          updatedAt: Date.now(),
-          messages: session.messages.map((msg) => {
-            if (msg.id !== messageId) return msg
-            const idx = msg.activeVersionIndex
+          sessions: s.sessions.map((session) => {
+            if (session.id !== sessionId) return session
+            let shouldTouchUpdatedAt = false
+            const nextMessages = session.messages.map((msg) => {
+              if (msg.id !== messageId) return msg
+              return {
+                ...msg,
+                versions: msg.versions.map((v) => {
+                  if (v.id !== versionId) return v
+                  const next = updater(v)
+                  // NOTE: Keep sidebar order stable and defer remote push until streaming finishes.
+                  if (
+                    next.status !== MESSAGE_STATUS.STREAMING &&
+                    next.status !== MESSAGE_STATUS.LOADING
+                  ) {
+                    shouldTouchUpdatedAt = true
+                    finalized = true
+                  }
+                  return next
+                }),
+              }
+            })
             return {
-              ...msg,
-              versions: msg.versions.map((v, i) =>
-                i === idx ? { ...v, content } : v
-              ),
+              ...session,
+              updatedAt: shouldTouchUpdatedAt ? Date.now() : session.updatedAt,
+              messages: nextMessages,
             }
           }),
         }
-      }),
-    }))
-    schedulePersist(get)
-  },
-
-  deleteMessage: (sessionId, messageId) => {
-    set((s) => ({
-      sessions: s.sessions.map((session) => {
-        if (session.id !== sessionId) return session
-        return {
-          ...session,
-          updatedAt: Date.now(),
-          messages: session.messages.filter((m) => m.id !== messageId),
+      })
+      if (found) {
+        schedulePersist(get)
+        if (finalized) {
+          scheduleRemoteSessionPush(sessionId, 300)
         }
-      }),
-    }))
-    schedulePersist(get)
-  },
+      }
+    },
 
-  truncateAfterMessage: (sessionId, messageId) => {
-    set((s) => ({
-      sessions: s.sessions.map((session) => {
-        if (session.id !== sessionId) return session
-        const idx = session.messages.findIndex((m) => m.id === messageId)
-        if (idx === -1) return session
-        return {
-          ...session,
-          updatedAt: Date.now(),
-          messages: session.messages.slice(0, idx + 1),
-        }
-      }),
-    }))
-    schedulePersist(get)
-  },
+    editMessageContent: (sessionId, messageId, content) => {
+      set((s) => ({
+        sessions: s.sessions.map((session) => {
+          if (session.id !== sessionId) return session
+          return {
+            ...session,
+            updatedAt: Date.now(),
+            messages: session.messages.map((msg) => {
+              if (msg.id !== messageId) return msg
+              const idx = msg.activeVersionIndex
+              return {
+                ...msg,
+                versions: msg.versions.map((v, i) =>
+                  i === idx ? { ...v, content } : v
+                ),
+              }
+            }),
+          }
+        }),
+      }))
+      schedulePersist(get)
+      scheduleRemoteSessionPush(sessionId)
+    },
 
-  submitToolCallResult: (
-    sessionId,
-    messageId,
-    versionId,
-    toolCallId,
-    result
-  ) => {
-    set((s) => ({
-      sessions: s.sessions.map((session) => {
-        if (session.id !== sessionId) return session
-        return {
-          ...session,
-          updatedAt: Date.now(),
-          messages: session.messages.map((msg) => {
-            if (msg.id !== messageId) return msg
-            return {
-              ...msg,
-              versions: msg.versions.map((v) => {
-                if (v.id !== versionId || !v.toolCalls) return v
-                return {
-                  ...v,
-                  toolCalls: v.toolCalls.map((tc) =>
-                    tc.id === toolCallId
-                      ? { ...tc, status: 'submitted', result }
-                      : tc
-                  ),
-                }
-              }),
-            }
-          }),
-        }
-      }),
-    }))
-    schedulePersist(get)
-  },
+    deleteMessage: (sessionId, messageId) => {
+      set((s) => ({
+        sessions: s.sessions.map((session) => {
+          if (session.id !== sessionId) return session
+          return {
+            ...session,
+            updatedAt: Date.now(),
+            messages: session.messages.filter((m) => m.id !== messageId),
+          }
+        }),
+      }))
+      schedulePersist(get)
+      scheduleRemoteSessionPush(sessionId)
+    },
 
-  dismissToolCall: (sessionId, messageId, versionId, toolCallId) => {
-    set((s) => ({
-      sessions: s.sessions.map((session) => {
-        if (session.id !== sessionId) return session
-        return {
-          ...session,
-          updatedAt: Date.now(),
-          messages: session.messages.map((msg) => {
-            if (msg.id !== messageId) return msg
-            return {
-              ...msg,
-              versions: msg.versions.map((v) => {
-                if (v.id !== versionId || !v.toolCalls) return v
-                return {
-                  ...v,
-                  toolCalls: v.toolCalls.map((tc) =>
-                    tc.id === toolCallId
-                      ? { ...tc, status: 'ignored' }
-                      : tc
-                  ),
-                }
-              }),
-            }
-          }),
-        }
-      }),
-    }))
-    schedulePersist(get)
-  },
-}))
+    truncateAfterMessage: (sessionId, messageId) => {
+      set((s) => ({
+        sessions: s.sessions.map((session) => {
+          if (session.id !== sessionId) return session
+          const idx = session.messages.findIndex((m) => m.id === messageId)
+          if (idx === -1) return session
+          return {
+            ...session,
+            updatedAt: Date.now(),
+            messages: session.messages.slice(0, idx + 1),
+          }
+        }),
+      }))
+      schedulePersist(get)
+      scheduleRemoteSessionPush(sessionId)
+    },
+
+    submitToolCallResult: (
+      sessionId,
+      messageId,
+      versionId,
+      toolCallId,
+      result
+    ) => {
+      set((s) => ({
+        sessions: s.sessions.map((session) => {
+          if (session.id !== sessionId) return session
+          return {
+            ...session,
+            updatedAt: Date.now(),
+            messages: session.messages.map((msg) => {
+              if (msg.id !== messageId) return msg
+              return {
+                ...msg,
+                versions: msg.versions.map((v) => {
+                  if (v.id !== versionId || !v.toolCalls) return v
+                  return {
+                    ...v,
+                    toolCalls: v.toolCalls.map((tc) =>
+                      tc.id === toolCallId
+                        ? { ...tc, status: 'submitted', result }
+                        : tc
+                    ),
+                  }
+                }),
+              }
+            }),
+          }
+        }),
+      }))
+      schedulePersist(get)
+      scheduleRemoteSessionPush(sessionId)
+    },
+
+    dismissToolCall: (sessionId, messageId, versionId, toolCallId) => {
+      set((s) => ({
+        sessions: s.sessions.map((session) => {
+          if (session.id !== sessionId) return session
+          return {
+            ...session,
+            updatedAt: Date.now(),
+            messages: session.messages.map((msg) => {
+              if (msg.id !== messageId) return msg
+              return {
+                ...msg,
+                versions: msg.versions.map((v) => {
+                  if (v.id !== versionId || !v.toolCalls) return v
+                  return {
+                    ...v,
+                    toolCalls: v.toolCalls.map((tc) =>
+                      tc.id === toolCallId ? { ...tc, status: 'ignored' } : tc
+                    ),
+                  }
+                }),
+              }
+            }),
+          }
+        }),
+      }))
+      schedulePersist(get)
+      scheduleRemoteSessionPush(sessionId)
+    },
+  }
+})
 
 export function getActiveVersion(message: PlaygroundMessage): MessageVersion {
   return (

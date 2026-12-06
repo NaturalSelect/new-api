@@ -16,10 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+import { useAuthStore } from '@/stores/auth-store'
 import { getPlaygroundModels, getUserGroups } from '../api'
 import { usePlaygroundRunner } from '../hooks/use-playground-runner'
 import { createRemoteImageAttachment } from '../lib/media-utils'
@@ -36,8 +37,13 @@ import { StudioSettingsSheet } from './studio-settings-sheet'
 export function PlaygroundWorkspace() {
   const { t } = useTranslation()
 
+  const userId = useAuthStore((s) => s.auth.user?.id ?? null)
+
   const hydrated = usePlaygroundStore((s) => s.hydrated)
-  const hydrate = usePlaygroundStore((s) => s.hydrate)
+  const hydrateForUser = usePlaygroundStore((s) => s.hydrateForUser)
+  const syncWithServer = usePlaygroundStore((s) => s.syncWithServer)
+  const unloadedSessionIds = usePlaygroundStore((s) => s.unloadedSessionIds)
+  const loadingSessionIds = usePlaygroundStore((s) => s.loadingSessionIds)
   const sessions = usePlaygroundStore((s) => s.sessions)
   const activeSessionId = usePlaygroundStore((s) => s.activeSessionId)
   const createSession = usePlaygroundStore((s) => s.createSession)
@@ -59,10 +65,7 @@ export function PlaygroundWorkspace() {
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
   const [modelPickerCategory, setModelPickerCategory] =
     useState<ModelCategoryFilter>('all')
-
-  useEffect(() => {
-    void hydrate()
-  }, [hydrate])
+  const prevUserIdRef = useRef<number | null | undefined>(undefined)
 
   const { data: models = [] } = useQuery({
     queryKey: ['playground', 'models-meta'],
@@ -90,6 +93,9 @@ export function PlaygroundWorkspace() {
   )
 
   const activeConfig = activeSession.config
+  const isActiveSessionLoading = Boolean(
+    loadingSessionIds[activeSession.id] || unloadedSessionIds[activeSession.id]
+  )
   const activeModelMeta = modelMetaMap.get(activeConfig.model) ?? null
   const capabilities = useMemo(
     () => resolveModelCapabilities(activeModelMeta, activeConfig.model),
@@ -98,7 +104,7 @@ export function PlaygroundWorkspace() {
 
   // Auto-heal model selection when available models load
   useEffect(() => {
-    if (!hydrated || models.length === 0) return
+    if (!hydrated || isActiveSessionLoading || models.length === 0) return
     const valid = models.some((m) => m.model_name === activeConfig.model)
     if (!valid) {
       const preferred =
@@ -112,11 +118,17 @@ export function PlaygroundWorkspace() {
         updateSessionConfig({ model: preferred.model_name })
       }
     }
-  }, [hydrated, models, activeConfig.model, updateSessionConfig])
+  }, [
+    hydrated,
+    isActiveSessionLoading,
+    models,
+    activeConfig.model,
+    updateSessionConfig,
+  ])
 
   // Auto-heal group selection when available groups load
   useEffect(() => {
-    if (!hydrated || groups.length === 0) return
+    if (!hydrated || isActiveSessionLoading || groups.length === 0) return
     const valid = groups.some((g) => g.value === activeConfig.group)
     if (!valid) {
       const fallback =
@@ -127,7 +139,13 @@ export function PlaygroundWorkspace() {
         updateSessionConfig({ group: fallback.value })
       }
     }
-  }, [hydrated, groups, activeConfig.group, updateSessionConfig])
+  }, [
+    hydrated,
+    isActiveSessionLoading,
+    groups,
+    activeConfig.group,
+    updateSessionConfig,
+  ])
 
   const {
     runningSessionIds,
@@ -138,6 +156,38 @@ export function PlaygroundWorkspace() {
     stopGeneration,
     stopAllGenerations,
   } = usePlaygroundRunner({ modelMetaMap })
+
+  useEffect(() => {
+    if (
+      prevUserIdRef.current !== undefined &&
+      prevUserIdRef.current !== userId
+    ) {
+      stopAllGenerations()
+      setDraftsBySession({})
+    }
+    prevUserIdRef.current = userId
+    void hydrateForUser(userId)
+  }, [userId, hydrateForUser, stopAllGenerations])
+
+  useEffect(() => {
+    if (userId == null) return
+    const handleOnline = () => {
+      void syncWithServer()
+    }
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return
+      const lastSyncedAt = usePlaygroundStore.getState().lastSyncedAt
+      if (!lastSyncedAt || Date.now() - lastSyncedAt >= 30_000) {
+        void syncWithServer()
+      }
+    }
+    window.addEventListener('online', handleOnline)
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    return () => {
+      window.removeEventListener('online', handleOnline)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+    }
+  }, [userId, syncWithServer])
 
   const isActiveGenerating = runningSessionIds.has(activeSession.id)
   const draftText = draftsBySession[activeSession.id] ?? ''
@@ -327,6 +377,7 @@ export function PlaygroundWorkspace() {
           declaredToolNames={declaredToolNames}
           capabilities={capabilities}
           isGenerating={isActiveGenerating}
+          isLoadingSession={isActiveSessionLoading}
           onRegenerate={(id) => void regenerateMessage(id, activeSession.id)}
           onSaveEdit={handleSaveEdit}
           onDelete={(id) => deleteMessage(activeSession.id, id)}
@@ -360,6 +411,7 @@ export function PlaygroundWorkspace() {
           config={activeConfig}
           capabilities={capabilities}
           isGenerating={isActiveGenerating}
+          isLoadingSession={isActiveSessionLoading}
           draftText={draftText}
           onDraftTextChange={setDraftText}
           onSend={(text, atts) => void sendMessage(text, atts, activeSession.id)}

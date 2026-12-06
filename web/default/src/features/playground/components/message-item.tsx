@@ -60,6 +60,7 @@ import { MessageToolCalls } from './message-tool-calls'
 interface MessageItemProps {
   message: PlaygroundMessage
   modelMetaMap: Map<string, PlaygroundModelMeta>
+  declaredToolNames: string[]
   isGenerating: boolean
   isLastMessage: boolean
   onRegenerate: (messageId: string) => void
@@ -73,6 +74,11 @@ interface MessageItemProps {
     versionId: string,
     toolCallId: string,
     result: string
+  ) => void
+  onDismissToolCall: (
+    messageId: string,
+    versionId: string,
+    toolCallId: string
   ) => void
   onContinueToolCalls: (messageId: string) => void
 }
@@ -146,6 +152,7 @@ function AttachmentList({
 export function MessageItem({
   message,
   modelMetaMap,
+  declaredToolNames,
   isGenerating,
   isLastMessage,
   onRegenerate,
@@ -155,6 +162,7 @@ export function MessageItem({
   onPreviewImage,
   onRemixImage,
   onSubmitToolResult,
+  onDismissToolCall,
   onContinueToolCalls,
 }: MessageItemProps) {
   const { t } = useTranslation()
@@ -314,10 +322,14 @@ export function MessageItem({
         {version.toolCalls && version.toolCalls.length > 0 && (
           <MessageToolCalls
             toolCalls={version.toolCalls}
+            declaredToolNames={declaredToolNames}
             isGenerating={isGenerating}
             isLastMessage={isLastMessage}
             onSubmitResult={(toolCallId, result) =>
               onSubmitToolResult(message.id, version.id, toolCallId, result)
+            }
+            onDismissToolCall={(toolCallId) =>
+              onDismissToolCall(message.id, version.id, toolCallId)
             }
             onContinue={() => onContinueToolCalls(message.id)}
           />

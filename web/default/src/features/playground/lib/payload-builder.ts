@@ -74,6 +74,7 @@ export function buildChatCompletionPayload(
   config: SessionConfig,
   capabilities: ModelCapabilities
 ): ChatCompletionRequestWire {
+  const historyToolNames = new Set<string>()
   const wireMessages: ChatCompletionMessageWire[] = []
 
   const systemInstruction = config.systemInstruction.trim()
@@ -141,15 +142,19 @@ export function buildChatCompletionPayload(
 
       if (submittedToolCalls.length > 0) {
         const wireToolCalls: ChatToolCallWire[] = submittedToolCalls.map(
-          (tc) => ({
-            id: tc.id,
-            type: 'function',
-            function: {
-              name: tc.name,
-              arguments: tc.arguments,
-            },
-            ...(tc.extraContent ? { extra_content: tc.extraContent } : {}),
-          })
+          (tc) => {
+            const safeName = tc.name.trim() || 'unknown_tool'
+            historyToolNames.add(safeName)
+            return {
+              id: tc.id,
+              type: 'function',
+              function: {
+                name: safeName,
+                arguments: tc.arguments,
+              },
+              ...(tc.extraContent ? { extra_content: tc.extraContent } : {}),
+            }
+          }
         )
 
         wireMessages.push({
@@ -329,6 +334,7 @@ export function buildChatCompletionPayload(
   }
 
   let hasCustomFunctions = false
+  const declaredFunctionNames = new Set<string>()
   for (const fn of config.tools.functions) {
     if (!fn.enabled || !fn.name.trim()) continue
     let parameters: Record<string, unknown> = {
@@ -343,15 +349,42 @@ export function buildChatCompletionPayload(
     } catch {
       // Keep default empty schema if JSON is invalid
     }
+    const fnName = fn.name.trim()
     wireTools.push({
       type: 'function',
       function: {
-        name: fn.name.trim(),
+        name: fnName,
         description: fn.description.trim() || undefined,
         parameters,
       },
     })
+    declaredFunctionNames.add(fnName)
     hasCustomFunctions = true
+  }
+
+  // NOTE: If a user explicitly submitted output for an undeclared historical tool call, declare a minimal stub so strict providers (e.g. Claude) do not reject the tool_result turn.
+  const hasGoogleBuiltinConflict =
+    capabilities.providerFamily === 'gemini' &&
+    lowerModel.includes('gemini-2.0') &&
+    !hasCustomFunctions &&
+    (config.tools.webSearch ||
+      config.tools.codeExecution ||
+      config.tools.urlContext)
+  let addedFallbackToolDeclarations = false
+  if (!hasGoogleBuiltinConflict) {
+    for (const historyName of historyToolNames) {
+      if (declaredFunctionNames.has(historyName)) continue
+      wireTools.push({
+        type: 'function',
+        function: {
+          name: historyName,
+          description: 'Tool previously invoked in conversation history.',
+          parameters: { type: 'object', properties: {} },
+        },
+      })
+      declaredFunctionNames.add(historyName)
+      addedFallbackToolDeclarations = true
+    }
   }
 
   if (wireTools.length > 0) {
@@ -359,6 +392,13 @@ export function buildChatCompletionPayload(
   }
   if (hasCustomFunctions) {
     payload.tool_choice = config.tools.toolChoice
+  } else if (
+    addedFallbackToolDeclarations &&
+    !config.tools.webSearch &&
+    !config.tools.codeExecution &&
+    !config.tools.urlContext
+  ) {
+    payload.tool_choice = 'none'
   }
 
   if (config.structuredOutput.mode === 'json_object') {

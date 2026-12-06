@@ -180,6 +180,14 @@ export function mergeToolCallDeltas(
   const next = [...existing]
 
   for (const delta of deltas) {
+    const hasContent = Boolean(
+      delta.id ||
+        delta.function?.name ||
+        delta.function?.arguments ||
+        delta.extra_content
+    )
+    if (!hasContent) continue
+
     const hasStreamIndex = typeof delta.index === 'number' && delta.index >= 0
     let targetPos = -1
 
@@ -188,6 +196,9 @@ export function mergeToolCallDeltas(
     }
     if (targetPos === -1 && hasStreamIndex) {
       targetPos = next.findIndex((tc) => tc.streamIndex === delta.index)
+    }
+    if (targetPos === -1 && !delta.id && !hasStreamIndex && next.length > 0) {
+      targetPos = next.length - 1
     }
 
     if (targetPos === -1) {

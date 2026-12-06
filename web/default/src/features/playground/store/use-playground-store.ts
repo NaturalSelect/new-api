@@ -128,6 +128,13 @@ interface PlaygroundStoreState {
     toolCallId: string,
     result: string
   ) => void
+
+  dismissToolCall: (
+    sessionId: string,
+    messageId: string,
+    versionId: string,
+    toolCallId: string
+  ) => void
 }
 
 function createEmptySession(
@@ -625,6 +632,36 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => (
                   toolCalls: v.toolCalls.map((tc) =>
                     tc.id === toolCallId
                       ? { ...tc, status: 'submitted', result }
+                      : tc
+                  ),
+                }
+              }),
+            }
+          }),
+        }
+      }),
+    }))
+    schedulePersist(get)
+  },
+
+  dismissToolCall: (sessionId, messageId, versionId, toolCallId) => {
+    set((s) => ({
+      sessions: s.sessions.map((session) => {
+        if (session.id !== sessionId) return session
+        return {
+          ...session,
+          updatedAt: Date.now(),
+          messages: session.messages.map((msg) => {
+            if (msg.id !== messageId) return msg
+            return {
+              ...msg,
+              versions: msg.versions.map((v) => {
+                if (v.id !== versionId || !v.toolCalls) return v
+                return {
+                  ...v,
+                  toolCalls: v.toolCalls.map((tc) =>
+                    tc.id === toolCallId
+                      ? { ...tc, status: 'ignored' }
                       : tc
                   ),
                 }

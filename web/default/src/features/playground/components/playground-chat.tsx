@@ -34,6 +34,7 @@ import { PlaygroundWelcome } from './playground-welcome'
 interface PlaygroundChatProps {
   messages: PlaygroundMessage[]
   modelMetaMap: Map<string, PlaygroundModelMeta>
+  declaredToolNames: string[]
   capabilities: ModelCapabilities
   isGenerating: boolean
   onRegenerate: (messageId: string) => void
@@ -47,6 +48,11 @@ interface PlaygroundChatProps {
     toolCallId: string,
     result: string
   ) => void
+  onDismissToolCall: (
+    messageId: string,
+    versionId: string,
+    toolCallId: string
+  ) => void
   onContinueToolCalls: (messageId: string) => void
   onQuickPrompt: (prompt: string) => void
   onQuickCreateImage: () => void
@@ -57,6 +63,7 @@ interface PlaygroundChatProps {
 export function PlaygroundChat({
   messages,
   modelMetaMap,
+  declaredToolNames,
   capabilities,
   isGenerating,
   onRegenerate,
@@ -65,6 +72,7 @@ export function PlaygroundChat({
   onSelectVersion,
   onRemixImage,
   onSubmitToolResult,
+  onDismissToolCall,
   onContinueToolCalls,
   onQuickPrompt,
   onQuickCreateImage,
@@ -93,6 +101,7 @@ export function PlaygroundChat({
                 key={message.id}
                 message={message}
                 modelMetaMap={modelMetaMap}
+                declaredToolNames={declaredToolNames}
                 isGenerating={isGenerating}
                 isLastMessage={idx === messages.length - 1}
                 onRegenerate={onRegenerate}
@@ -102,6 +111,7 @@ export function PlaygroundChat({
                 onPreviewImage={setLightboxImage}
                 onRemixImage={onRemixImage}
                 onSubmitToolResult={onSubmitToolResult}
+                onDismissToolCall={onDismissToolCall}
                 onContinueToolCalls={onContinueToolCalls}
               />
             ))}

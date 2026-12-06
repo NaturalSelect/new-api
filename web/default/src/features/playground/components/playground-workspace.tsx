@@ -47,6 +47,7 @@ export function PlaygroundWorkspace() {
   const editMessageContent = usePlaygroundStore((s) => s.editMessageContent)
   const deleteMessage = usePlaygroundStore((s) => s.deleteMessage)
   const submitToolCallResult = usePlaygroundStore((s) => s.submitToolCallResult)
+  const dismissToolCall = usePlaygroundStore((s) => s.dismissToolCall)
   const enqueueComposerAttachment = usePlaygroundStore(
     (s) => s.enqueueComposerAttachment
   )
@@ -243,6 +244,14 @@ export function PlaygroundWorkspace() {
     ]
   )
 
+  const declaredToolNames = useMemo(
+    () =>
+      activeConfig.tools.functions
+        .filter((fn) => fn.enabled && fn.name.trim())
+        .map((fn) => fn.name.trim()),
+    [activeConfig.tools.functions]
+  )
+
   return (
     <div className='bg-background flex size-full min-h-0 overflow-hidden'>
       <SessionSidebar disabled={isGenerating} />
@@ -271,6 +280,7 @@ export function PlaygroundWorkspace() {
         <PlaygroundChat
           messages={activeSession.messages}
           modelMetaMap={modelMetaMap}
+          declaredToolNames={declaredToolNames}
           capabilities={capabilities}
           isGenerating={isGenerating}
           onRegenerate={(id) => void regenerateMessage(id)}
@@ -288,6 +298,9 @@ export function PlaygroundWorkspace() {
               toolCallId,
               result
             )
+          }
+          onDismissToolCall={(msgId, verId, toolCallId) =>
+            dismissToolCall(activeSession.id, msgId, verId, toolCallId)
           }
           onContinueToolCalls={(msgId) => void continueAfterToolSubmit(msgId)}
           onQuickPrompt={(prompt) => void sendMessage(prompt)}

@@ -57,7 +57,7 @@ export interface MessageToolCall {
   name: string
   arguments: string
   extraContent?: Record<string, unknown>
-  status: 'streaming' | 'pending' | 'submitted' | 'error'
+  status: 'streaming' | 'pending' | 'submitted' | 'ignored' | 'error'
   result?: string
 }
 

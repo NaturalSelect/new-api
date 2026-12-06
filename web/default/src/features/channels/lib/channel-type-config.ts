@@ -218,6 +218,19 @@ export const CHANNEL_TYPE_CONFIGS: Record<number, ChannelTypeConfig> = {
         'OpenCode Zen pay-as-you-go gateway. Supports Chat Completions, Responses and Anthropic Messages through one base URL, and System One (Jev) through /v1/systemone.',
     },
   },
+  65: {
+    id: 65,
+    name: CHANNEL_TYPES[65],
+    icon: 'openai',
+    defaultBaseUrl: 'https://api.apimart.ai',
+    hints: {
+      baseUrl: 'Default: https://api.apimart.ai',
+      key: 'APIMart API key',
+      models: 'seedream-5-5',
+      other:
+        'APIMart gateway. Image generation and edit requests are submitted as async tasks and polled automatically via /v1/tasks/{task_id}.',
+    },
+  },
 }
 
 /**

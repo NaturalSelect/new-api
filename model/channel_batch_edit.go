@@ -19,7 +19,7 @@ const (
 // NOTE: Keep in sync with MODEL_FETCHABLE_TYPES in web/default/src/features/channels/constants.ts.
 var batchEditFetchableTypes = []int{
 	1, 4, 14, 17, 20, 23, 24, 25, 26, 27, 31, 34, 35, 40, 42, 43, 47, 48, 58, 59,
-	61, 63, 64,
+	61, 63, 64, 65,
 }
 
 // NOTE: Keep in sync with BATCH_EDIT_FIELD_TYPES in web/default/src/features/channels/constants.ts.

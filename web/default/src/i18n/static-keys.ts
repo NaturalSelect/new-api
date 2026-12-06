@@ -68,6 +68,7 @@ export const STATIC_I18N_KEYS = [
   // Channel type labels
   'Poe OpenAI',
   'Poe Anthropic',
+  'APIMart',
 
   // Roles
   'Super Admin',

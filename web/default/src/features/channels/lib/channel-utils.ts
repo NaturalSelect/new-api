@@ -106,6 +106,7 @@ export function getChannelTypeIcon(type: number): string {
     61: 'OpenCode', // OpenCode Free
     63: 'OpenCode', // OpenCode Go
     64: 'OpenCode', // OpenCode Zen
+    65: 'OpenAI', // APIMart
 
     // Tools & Platforms
     37: 'Dify', // Dify

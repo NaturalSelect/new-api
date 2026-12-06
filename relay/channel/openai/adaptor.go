@@ -42,6 +42,10 @@ type Adaptor struct {
 	responsesViaChat bool
 	// imageViaChat is set when an image request was converted to Chat Completions.
 	imageViaChat bool
+	// imageViaTask is set when an image request uses an async submit-and-poll task API (APIMart).
+	imageViaTask bool
+	// imageViaTaskJSON is set when convertImageRequestToTask rewrote the request body as JSON.
+	imageViaTaskJSON bool
 }
 
 func extractPromptCacheKeyFromMetadata(metadata json.RawMessage) string {
@@ -131,6 +135,7 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 
 func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
 	a.ChannelType = info.ChannelType
+	a.imageViaTask = ShouldServeImageViaTask(info)
 
 	// initialize ThinkingContentInfo when thinking_to_content is enabled
 	if info.ChannelSetting.ThinkingToContent {
@@ -145,6 +150,9 @@ func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
 func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 	if a.responsesViaChat || a.imageViaChat {
 		return relaycommon.GetFullRequestURL(info.ChannelBaseUrl, "/v1/chat/completions", info.ChannelType), nil
+	}
+	if a.imageViaTask {
+		return buildAPIMartImageGenerationURL(info), nil
 	}
 	if info.RelayMode == relayconstant.RelayModeRealtime {
 		if strings.HasPrefix(info.ChannelBaseUrl, "https://") {
@@ -225,8 +233,8 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 
 func (a *Adaptor) SetupRequestHeader(c *gin.Context, header *http.Header, info *relaycommon.RelayInfo) error {
 	channel.SetupApiRequestHeader(info, c, header)
-	if a.imageViaChat {
-		// NOTE: The client may have uploaded multipart form data, but the chat body is always JSON.
+	if a.imageViaChat || a.imageViaTaskJSON {
+		// NOTE: The client may have uploaded multipart form data, but the upstream body is always JSON.
 		header.Set("Content-Type", "application/json")
 	}
 	if info.ChannelType == constant.ChannelTypeAzure {
@@ -507,6 +515,9 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 	if ShouldServeImageViaChat(info) {
 		return a.convertImageRequestToChat(c, info, request)
 	}
+	if ShouldServeImageViaTask(info) {
+		return a.convertImageRequestToTask(c, info, request)
+	}
 	switch info.RelayMode {
 	case relayconstant.RelayModeImagesEdits:
 		if isJSONRequest(c) {
@@ -777,7 +788,7 @@ func mergePoeUnsupportedParamsToExtraBody(request *dto.GeneralOpenAIRequest) err
 func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (any, error) {
 	if info.RelayMode == relayconstant.RelayModeAudioTranscription ||
 		info.RelayMode == relayconstant.RelayModeAudioTranslation ||
-		(info.RelayMode == relayconstant.RelayModeImagesEdits && !isJSONRequest(c) && !a.imageViaChat) {
+		(info.RelayMode == relayconstant.RelayModeImagesEdits && !isJSONRequest(c) && !a.imageViaChat && !a.imageViaTaskJSON) {
 		return channel.DoFormRequest(a, c, info, requestBody)
 	} else if info.RelayMode == relayconstant.RelayModeRealtime {
 		return channel.DoWssRequest(a, c, info, requestBody)
@@ -795,6 +806,9 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 	}
 	if a.imageViaChat {
 		return OaiChatToImageHandler(c, info, resp)
+	}
+	if a.imageViaTask {
+		return OaiTaskToImageHandler(c, info, resp)
 	}
 	switch info.RelayMode {
 	case relayconstant.RelayModeRealtime:

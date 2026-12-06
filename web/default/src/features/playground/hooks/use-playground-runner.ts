@@ -16,10 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useSyncExternalStore } from 'react'
 import { nanoid } from 'nanoid'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+import { useAuthStore } from '@/stores/auth-store'
 import {
   editImages,
   generateImages,
@@ -59,6 +60,68 @@ import type {
   SessionConfig,
 } from '../types'
 
+interface ActiveRunEntry {
+  controller: AbortController
+  ownerUserId: number | null
+}
+
+// NOTE: Keep active runs at module scope so navigating to other SPA pages does not abort in-flight requests.
+const activeRuns = new Map<string, ActiveRunEntry>()
+let runningSnapshot: ReadonlySet<string> = new Set()
+const runnerListeners = new Set<() => void>()
+
+function emitRunnerChange() {
+  runningSnapshot = new Set(activeRuns.keys())
+  for (const listener of runnerListeners) {
+    listener()
+  }
+}
+
+function subscribeRunner(listener: () => void) {
+  runnerListeners.add(listener)
+  return () => {
+    runnerListeners.delete(listener)
+  }
+}
+
+function getRunningSnapshot(): ReadonlySet<string> {
+  return runningSnapshot
+}
+
+function registerSessionRun(
+  sessionId: string,
+  ownerUserId: number | null,
+  controller?: AbortController
+) {
+  const existing = activeRuns.get(sessionId)
+  activeRuns.set(sessionId, {
+    controller: controller ?? existing?.controller ?? new AbortController(),
+    ownerUserId,
+  })
+  emitRunnerChange()
+}
+
+function clearSessionRun(sessionId: string, controller?: AbortController) {
+  const existing = activeRuns.get(sessionId)
+  if (!existing) return
+  if (controller && existing.controller !== controller) return
+  activeRuns.delete(sessionId)
+  emitRunnerChange()
+}
+
+function stopForeignUserRuns(userId: number | null) {
+  for (const entry of activeRuns.values()) {
+    if (entry.ownerUserId !== userId) {
+      entry.controller.abort()
+    }
+  }
+}
+
+useAuthStore.subscribe((state) => {
+  if (activeRuns.size === 0) return
+  stopForeignUserRuns(state.auth.user?.id ?? null)
+})
+
 interface UsePlaygroundRunnerOptions {
   modelMetaMap: Map<string, PlaygroundModelMeta>
   imageModelKeywords?: readonly string[]
@@ -69,44 +132,20 @@ export function usePlaygroundRunner({
   imageModelKeywords,
 }: UsePlaygroundRunnerOptions) {
   const { t } = useTranslation()
-  const [runningSessionIds, setRunningSessionIds] = useState<Set<string>>(
-    () => new Set()
+  const runningSessionIds = useSyncExternalStore(
+    subscribeRunner,
+    getRunningSnapshot,
+    getRunningSnapshot
   )
-  const runningSessionIdsRef = useRef<Set<string>>(new Set())
-  const controllersRef = useRef<Map<string, AbortController>>(new Map())
-
-  const markSessionRunning = useCallback((sessionId: string) => {
-    runningSessionIdsRef.current.add(sessionId)
-    setRunningSessionIds(new Set(runningSessionIdsRef.current))
-  }, [])
-
-  const unmarkSessionRunning = useCallback((sessionId: string) => {
-    if (runningSessionIdsRef.current.delete(sessionId)) {
-      setRunningSessionIds(new Set(runningSessionIdsRef.current))
-    }
-  }, [])
-
-  useEffect(() => {
-    const controllers = controllersRef.current
-    const running = runningSessionIdsRef.current
-    return () => {
-      for (const controller of controllers.values()) {
-        controller.abort()
-      }
-      controllers.clear()
-      running.clear()
-    }
-  }, [])
 
   const stopGeneration = useCallback((sessionId?: string) => {
     const targetId = sessionId ?? usePlaygroundStore.getState().activeSessionId
-    const controller = controllersRef.current.get(targetId)
-    controller?.abort()
+    activeRuns.get(targetId)?.controller.abort()
   }, [])
 
   const stopAllGenerations = useCallback(() => {
-    for (const controller of controllersRef.current.values()) {
-      controller.abort()
+    for (const entry of activeRuns.values()) {
+      entry.controller.abort()
     }
   }, [])
 
@@ -126,7 +165,23 @@ export function usePlaygroundRunner({
         config,
       } = params
 
-      const updateVersion = usePlaygroundStore.getState().updateVersion
+      const ownerUserId = usePlaygroundStore.getState().currentUserId
+      const rawUpdateVersion = usePlaygroundStore.getState().updateVersion
+      const updateVersion: typeof rawUpdateVersion = (
+        targetSessionId,
+        targetMessageId,
+        targetVersionId,
+        updater
+      ) => {
+        // NOTE: Drop late writes if the user switched accounts while this request ran in the background.
+        if (usePlaygroundStore.getState().currentUserId !== ownerUserId) return
+        rawUpdateVersion(
+          targetSessionId,
+          targetMessageId,
+          targetVersionId,
+          updater
+        )
+      }
       const meta = modelMetaMap.get(config.model)
       const capabilities = resolveModelCapabilities(
         meta,
@@ -139,8 +194,7 @@ export function usePlaygroundRunner({
       )
 
       const controller = new AbortController()
-      controllersRef.current.set(sessionId, controller)
-      markSessionRunning(sessionId)
+      registerSessionRun(sessionId, ownerUserId, controller)
 
       const startedAt = Date.now()
       let reasoningStartAt: number | null = null
@@ -491,19 +545,10 @@ export function usePlaygroundRunner({
           })
         )
       } finally {
-        if (controllersRef.current.get(sessionId) === controller) {
-          controllersRef.current.delete(sessionId)
-          unmarkSessionRunning(sessionId)
-        }
+        clearSessionRun(sessionId, controller)
       }
     },
-    [
-      modelMetaMap,
-      imageModelKeywords,
-      markSessionRunning,
-      unmarkSessionRunning,
-      t,
-    ]
+    [modelMetaMap, imageModelKeywords, t]
   )
 
   const sendMessage = useCallback(
@@ -517,7 +562,7 @@ export function usePlaygroundRunner({
 
       const state = usePlaygroundStore.getState()
       const sessionId = targetSessionId ?? state.activeSessionId
-      if (runningSessionIdsRef.current.has(sessionId)) {
+      if (activeRuns.has(sessionId)) {
         toast.warning(t('Please wait for the current generation to complete'))
         return
       }
@@ -529,7 +574,7 @@ export function usePlaygroundRunner({
         return
       }
 
-      markSessionRunning(sessionId)
+      registerSessionRun(sessionId, state.currentUserId)
       const {
         assistantMessageId,
         assistantVersionId,
@@ -544,7 +589,7 @@ export function usePlaygroundRunner({
         .getState()
         .sessions.find((s) => s.id === sessionId)
       if (!updatedSession) {
-        unmarkSessionRunning(sessionId)
+        clearSessionRun(sessionId)
         return
       }
 
@@ -559,14 +604,14 @@ export function usePlaygroundRunner({
         config: updatedSession.config,
       })
     },
-    [executeAssistantTurn, markSessionRunning, unmarkSessionRunning, t]
+    [executeAssistantTurn, t]
   )
 
   const regenerateMessage = useCallback(
     async (messageId: string, targetSessionId?: string) => {
       const state = usePlaygroundStore.getState()
       const sessionId = targetSessionId ?? state.activeSessionId
-      if (runningSessionIdsRef.current.has(sessionId)) {
+      if (activeRuns.has(sessionId)) {
         toast.warning(t('Please wait for the current generation to complete'))
         return
       }
@@ -577,14 +622,14 @@ export function usePlaygroundRunner({
       if (msgIndex === -1) return
       if (session.messages[msgIndex].role !== 'assistant') return
 
-      markSessionRunning(sessionId)
+      registerSessionRun(sessionId, state.currentUserId)
       const versionId = state.appendAssistantVersion(
         session.id,
         messageId,
         session.config.model
       )
       if (!versionId) {
-        unmarkSessionRunning(sessionId)
+        clearSessionRun(sessionId)
         return
       }
 
@@ -597,7 +642,7 @@ export function usePlaygroundRunner({
         config: session.config,
       })
     },
-    [executeAssistantTurn, markSessionRunning, unmarkSessionRunning, t]
+    [executeAssistantTurn, t]
   )
 
   const editAndSubmitUserMessage = useCallback(
@@ -608,7 +653,7 @@ export function usePlaygroundRunner({
     ) => {
       const state = usePlaygroundStore.getState()
       const sessionId = targetSessionId ?? state.activeSessionId
-      if (runningSessionIdsRef.current.has(sessionId)) {
+      if (activeRuns.has(sessionId)) {
         toast.warning(t('Please wait for the current generation to complete'))
         return
       }
@@ -622,7 +667,7 @@ export function usePlaygroundRunner({
       const trimmed = newContent.trim()
       if (!trimmed && !(targetVersion?.attachments?.length)) return
 
-      markSessionRunning(sessionId)
+      registerSessionRun(sessionId, state.currentUserId)
       state.editMessageContent(session.id, messageId, trimmed)
       state.truncateAfterMessage(session.id, messageId)
 
@@ -630,7 +675,7 @@ export function usePlaygroundRunner({
         .getState()
         .sessions.find((s) => s.id === session.id)
       if (!afterTruncate) {
-        unmarkSessionRunning(sessionId)
+        clearSessionRun(sessionId)
         return
       }
 
@@ -639,7 +684,7 @@ export function usePlaygroundRunner({
         afterTruncate.config.model
       )
       if (!placeholder) {
-        unmarkSessionRunning(sessionId)
+        clearSessionRun(sessionId)
         return
       }
 
@@ -651,14 +696,14 @@ export function usePlaygroundRunner({
         config: afterTruncate.config,
       })
     },
-    [executeAssistantTurn, markSessionRunning, unmarkSessionRunning, t]
+    [executeAssistantTurn, t]
   )
 
   const continueAfterToolSubmit = useCallback(
     async (assistantMessageId: string, targetSessionId?: string) => {
       const state = usePlaygroundStore.getState()
       const sessionId = targetSessionId ?? state.activeSessionId
-      if (runningSessionIdsRef.current.has(sessionId)) {
+      if (activeRuns.has(sessionId)) {
         toast.warning(t('Please wait for the current generation to complete'))
         return
       }
@@ -670,7 +715,7 @@ export function usePlaygroundRunner({
       )
       if (msgIndex === -1) return
 
-      markSessionRunning(sessionId)
+      registerSessionRun(sessionId, state.currentUserId)
       const historyMessages = session.messages.slice(0, msgIndex + 1)
       const placeholder = state.appendAssistantPlaceholder(
         session.id,
@@ -678,7 +723,7 @@ export function usePlaygroundRunner({
         assistantMessageId
       )
       if (!placeholder) {
-        unmarkSessionRunning(sessionId)
+        clearSessionRun(sessionId)
         return
       }
 
@@ -690,7 +735,7 @@ export function usePlaygroundRunner({
         config: session.config,
       })
     },
-    [executeAssistantTurn, markSessionRunning, unmarkSessionRunning, t]
+    [executeAssistantTurn, t]
   )
 
   return {

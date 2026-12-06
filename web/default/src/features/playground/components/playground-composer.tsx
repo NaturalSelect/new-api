@@ -150,7 +150,35 @@ export function PlaygroundComposer({
     (s) => s.consumeComposerAttachments
   )
 
-  const [attachments, setAttachments] = useState<PlaygroundAttachment[]>([])
+  const [attachmentsBySession, setAttachmentsBySession] = useState<
+    Record<string, PlaygroundAttachment[]>
+  >({})
+  const attachments = useMemo(
+    () => attachmentsBySession[sessionId] ?? [],
+    [attachmentsBySession, sessionId]
+  )
+  const setSessionAttachments = useCallback(
+    (
+      targetSessionId: string,
+      updater:
+        | PlaygroundAttachment[]
+        | ((prev: PlaygroundAttachment[]) => PlaygroundAttachment[])
+    ) => {
+      setAttachmentsBySession((prev) => {
+        const current = prev[targetSessionId] ?? []
+        const nextList =
+          typeof updater === 'function' ? updater(current) : updater
+        if (nextList.length === 0) {
+          if (!(targetSessionId in prev)) return prev
+          const next = { ...prev }
+          delete next[targetSessionId]
+          return next
+        }
+        return { ...prev, [targetSessionId]: nextList }
+      })
+    },
+    []
+  )
   const [isDragging, setIsDragging] = useState(false)
   const [cameraOpen, setCameraOpen] = useState(false)
   const [urlDialogOpen, setUrlDialogOpen] = useState(false)
@@ -164,9 +192,10 @@ export function PlaygroundComposer({
   const draftTextRef = useRef(draftText)
   draftTextRef.current = draftText
 
-  // Clear staged attachments when switching sessions so files do not leak across chats
+  // NOTE: Stop active voice dictation on session switch so speech cannot write into another chat.
   useEffect(() => {
-    setAttachments([])
+    recognitionRef.current?.stop()
+    setIsListening(false)
   }, [sessionId])
 
   const speechSupported = useMemo(
@@ -185,11 +214,16 @@ export function PlaygroundComposer({
     if (pendingComposerAttachments.length > 0) {
       const queued = consumeComposerAttachments()
       if (queued.length > 0) {
-        setAttachments((prev) => [...prev, ...queued])
+        setSessionAttachments(sessionId, (prev) => [...prev, ...queued])
         textareaRef.current?.focus()
       }
     }
-  }, [pendingComposerAttachments, consumeComposerAttachments])
+  }, [
+    pendingComposerAttachments,
+    consumeComposerAttachments,
+    sessionId,
+    setSessionAttachments,
+  ])
 
   // Auto-resize textarea height cleanly
   useEffect(() => {
@@ -206,31 +240,36 @@ export function PlaygroundComposer({
     }
   }, [])
 
-  const addFiles = useCallback(async (files: FileList | File[]) => {
-    const list = Array.from(files)
-    if (list.length === 0) return
+  const addFiles = useCallback(
+    async (files: FileList | File[]) => {
+      const targetSessionId = sessionId
+      const list = Array.from(files)
+      if (list.length === 0) return
 
-    const added: PlaygroundAttachment[] = []
-    for (const file of list) {
-      try {
-        const att = await fileToPlaygroundAttachment(file)
-        added.push(att)
-      } catch (err: unknown) {
-        toast.error(
-          err instanceof Error ? err.message : 'Failed to attach file'
-        )
+      const added: PlaygroundAttachment[] = []
+      for (const file of list) {
+        try {
+          const att = await fileToPlaygroundAttachment(file)
+          added.push(att)
+        } catch (err: unknown) {
+          toast.error(
+            err instanceof Error ? err.message : 'Failed to attach file'
+          )
+        }
       }
-    }
-    if (added.length > 0) {
-      setAttachments((prev) => [...prev, ...added])
-    }
-  }, [])
+      if (added.length > 0) {
+        setSessionAttachments(targetSessionId, (prev) => [...prev, ...added])
+      }
+    },
+    [sessionId, setSessionAttachments]
+  )
 
   const removeAttachment = (id: string) => {
-    setAttachments((prev) => prev.filter((a) => a.id !== id))
+    setSessionAttachments(sessionId, (prev) => prev.filter((a) => a.id !== id))
   }
 
   const handleScreenCapture = async () => {
+    const targetSessionId = sessionId
     if (!navigator.mediaDevices?.getDisplayMedia) {
       toast.error(t('Screen capture is not supported in this browser'))
       return
@@ -266,7 +305,7 @@ export function PlaygroundComposer({
         video,
         `screenshot-${Date.now()}.jpg`
       )
-      setAttachments((prev) => [...prev, att])
+      setSessionAttachments(targetSessionId, (prev) => [...prev, att])
     } catch (err: unknown) {
       if (err instanceof DOMException && err.name === 'AbortError') return
       if (err instanceof DOMException && err.name === 'NotAllowedError') return
@@ -283,7 +322,10 @@ export function PlaygroundComposer({
       toast.error(t('Please enter a valid http(s) image URL'))
       return
     }
-    setAttachments((prev) => [...prev, createRemoteImageAttachment(trimmed)])
+    setSessionAttachments(sessionId, (prev) => [
+      ...prev,
+      createRemoteImageAttachment(trimmed),
+    ])
     setImageUrlInput('')
     setUrlDialogOpen(false)
   }
@@ -330,7 +372,7 @@ export function PlaygroundComposer({
     const currentText = draftText
     const currentAttachments = attachments
     onDraftTextChange('')
-    setAttachments([])
+    setSessionAttachments(sessionId, [])
     onSend(currentText, currentAttachments)
   }
 
@@ -923,7 +965,9 @@ export function PlaygroundComposer({
       <CameraCaptureDialog
         open={cameraOpen}
         onOpenChange={setCameraOpen}
-        onCapture={(att) => setAttachments((prev) => [...prev, att])}
+        onCapture={(att) =>
+          setSessionAttachments(sessionId, (prev) => [...prev, att])
+        }
       />
     </div>
   )

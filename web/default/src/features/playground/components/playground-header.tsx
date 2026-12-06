@@ -49,6 +49,7 @@ interface PlaygroundHeaderProps {
   config: SessionConfig
   hasMessages: boolean
   isGenerating: boolean
+  runningCount?: number
   modelPickerOpen: boolean
   onModelPickerOpenChange: (open: boolean) => void
   modelPickerCategory: ModelCategoryFilter
@@ -77,6 +78,7 @@ export function PlaygroundHeader({
   config,
   hasMessages,
   isGenerating,
+  runningCount = 0,
   modelPickerOpen,
   onModelPickerOpenChange,
   modelPickerCategory,
@@ -107,11 +109,16 @@ export function PlaygroundHeader({
                     size='icon-sm'
                     onClick={() => setSidebarOpen(true)}
                     aria-label={t('Open sidebar')}
-                    className='text-muted-foreground hover:text-foreground rounded-full'
+                    className='text-muted-foreground hover:text-foreground relative rounded-full'
                   />
                 }
               >
                 <PanelLeftOpen className='size-4' />
+                {runningCount > 0 && (
+                  <span className='bg-primary text-primary-foreground absolute -top-0.5 -right-0.5 inline-flex size-4 items-center justify-center rounded-full text-[10px] font-semibold'>
+                    {runningCount}
+                  </span>
+                )}
               </TooltipTrigger>
               <TooltipContent>{t('Conversations')}</TooltipContent>
             </Tooltip>
@@ -197,7 +204,6 @@ export function PlaygroundHeader({
                   <Button
                     variant='ghost'
                     size='icon-sm'
-                    disabled={isGenerating}
                     onClick={onNewChat}
                     aria-label={t('New Chat')}
                     className='text-muted-foreground hover:text-foreground rounded-full'

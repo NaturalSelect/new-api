@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useMemo, useRef, useState } from 'react'
 import {
   Download,
+  Loader2,
   MessageSquare,
   MoreHorizontal,
   PanelLeftClose,
@@ -27,6 +28,7 @@ import {
   PinOff,
   Plus,
   Search,
+  Square,
   Trash2,
   Upload,
 } from 'lucide-react'
@@ -58,7 +60,10 @@ import { usePlaygroundStore } from '../store/use-playground-store'
 import type { PlaygroundSession } from '../types'
 
 interface SessionSidebarProps {
-  disabled?: boolean
+  runningSessionIds: ReadonlySet<string>
+  onStopSession: (sessionId: string) => void
+  onStopAll: () => void
+  onDeleteSession: (sessionId: string) => void
 }
 
 type SessionBucket = 'pinned' | 'today' | 'yesterday' | 'week' | 'older'
@@ -78,7 +83,12 @@ function getSessionBucket(session: PlaygroundSession): SessionBucket {
   return 'older'
 }
 
-export function SessionSidebar({ disabled = false }: SessionSidebarProps) {
+export function SessionSidebar({
+  runningSessionIds,
+  onStopSession,
+  onStopAll,
+  onDeleteSession,
+}: SessionSidebarProps) {
   const { t } = useTranslation()
   const isMobile = useIsMobile()
 
@@ -90,7 +100,6 @@ export function SessionSidebar({ disabled = false }: SessionSidebarProps) {
   const selectSession = usePlaygroundStore((s) => s.selectSession)
   const renameSession = usePlaygroundStore((s) => s.renameSession)
   const togglePinSession = usePlaygroundStore((s) => s.togglePinSession)
-  const deleteSession = usePlaygroundStore((s) => s.deleteSession)
   const importSessions = usePlaygroundStore((s) => s.importSessions)
 
   const [query, setQuery] = useState('')
@@ -135,13 +144,11 @@ export function SessionSidebar({ disabled = false }: SessionSidebarProps) {
   }, [sessions, query])
 
   const handleNewChat = () => {
-    if (disabled) return
     createSession()
     if (isMobile) setSidebarOpen(false)
   }
 
   const handleSelect = (id: string) => {
-    if (disabled) return
     selectSession(id)
     if (isMobile) setSidebarOpen(false)
   }
@@ -204,7 +211,6 @@ export function SessionSidebar({ disabled = false }: SessionSidebarProps) {
           variant='secondary'
           size='sm'
           onClick={handleNewChat}
-          disabled={disabled}
           className='h-9 flex-1 justify-start gap-2 rounded-full px-3.5 text-sm font-medium'
         >
           <Plus className='size-4' />
@@ -236,6 +242,29 @@ export function SessionSidebar({ disabled = false }: SessionSidebarProps) {
         </div>
       </div>
 
+      {/* Active concurrent tasks bar */}
+      {runningSessionIds.size > 0 && (
+        <div className='mx-3 mb-2 flex items-center justify-between gap-2 rounded-full border border-primary/20 bg-primary/5 px-2.5 py-1 text-[11px]'>
+          <div className='text-primary flex min-w-0 items-center gap-1.5 font-medium'>
+            <Loader2 className='size-3 shrink-0 animate-spin' />
+            <span className='truncate'>
+              {t('{{count}} generating', { count: runningSessionIds.size })}
+            </span>
+          </div>
+          {runningSessionIds.size > 1 && (
+            <Button
+              variant='ghost'
+              size='xs'
+              onClick={onStopAll}
+              className='text-destructive hover:text-destructive h-5 shrink-0 gap-1 rounded-full px-1.5 text-[11px]'
+            >
+              <Square className='size-2.5 fill-current' />
+              <span>{t('Stop all')}</span>
+            </Button>
+          )}
+        </div>
+      )}
+
       {/* Session List */}
       <ScrollArea className='min-h-0 flex-1 overflow-hidden px-2'>
         <div className='space-y-4 py-1 pb-4'>
@@ -246,6 +275,7 @@ export function SessionSidebar({ disabled = false }: SessionSidebarProps) {
               </div>
               {group.items.map((session) => {
                 const isActive = session.id === activeSessionId
+                const isRunning = runningSessionIds.has(session.id)
                 const isEditing = editingId === session.id
                 const displayTitle = session.title || t('New Chat')
 
@@ -276,10 +306,11 @@ export function SessionSidebar({ disabled = false }: SessionSidebarProps) {
                         <button
                           type='button'
                           onClick={() => handleSelect(session.id)}
-                          disabled={disabled}
                           className='flex min-w-0 flex-1 items-center gap-2 text-left'
                         >
-                          {session.pinned ? (
+                          {isRunning ? (
+                            <Loader2 className='text-primary size-3.5 shrink-0 animate-spin' />
+                          ) : session.pinned ? (
                             <Pin className='text-primary size-3.5 shrink-0' />
                           ) : (
                             <MessageSquare className='text-muted-foreground size-3.5 shrink-0' />
@@ -288,13 +319,27 @@ export function SessionSidebar({ disabled = false }: SessionSidebarProps) {
                             {displayTitle}
                           </span>
                         </button>
+                        {isRunning && (
+                          <Button
+                            variant='ghost'
+                            size='icon-xs'
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              onStopSession(session.id)
+                            }}
+                            title={t('Stop generation')}
+                            aria-label={t('Stop generation')}
+                            className='text-destructive hover:bg-destructive/10 hover:text-destructive size-6 shrink-0 rounded-full'
+                          >
+                            <Square className='size-3 fill-current' />
+                          </Button>
+                        )}
                         <DropdownMenu>
                           <DropdownMenuTrigger
                             render={
                               <Button
                                 variant='ghost'
                                 size='icon-xs'
-                                disabled={disabled}
                                 className={cn(
                                   'size-6 shrink-0 rounded-full opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100',
                                   isActive && 'opacity-70'
@@ -329,7 +374,7 @@ export function SessionSidebar({ disabled = false }: SessionSidebarProps) {
                             </DropdownMenuItem>
                             <DropdownMenuItem
                               variant='destructive'
-                              onClick={() => deleteSession(session.id)}
+                              onClick={() => onDeleteSession(session.id)}
                             >
                               <Trash2 className='size-3.5' />
                               <span>{t('Delete')}</span>
@@ -358,7 +403,6 @@ export function SessionSidebar({ disabled = false }: SessionSidebarProps) {
         <Button
           variant='ghost'
           size='sm'
-          disabled={disabled}
           onClick={() => fileInputRef.current?.click()}
           className='text-muted-foreground hover:text-foreground h-7 flex-1 gap-1.5 text-xs'
         >

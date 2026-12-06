@@ -41,6 +41,7 @@ export function PlaygroundWorkspace() {
   const sessions = usePlaygroundStore((s) => s.sessions)
   const activeSessionId = usePlaygroundStore((s) => s.activeSessionId)
   const createSession = usePlaygroundStore((s) => s.createSession)
+  const deleteSession = usePlaygroundStore((s) => s.deleteSession)
   const updateSessionConfig = usePlaygroundStore((s) => s.updateSessionConfig)
   const resetSessionConfig = usePlaygroundStore((s) => s.resetSessionConfig)
   const setActiveVersion = usePlaygroundStore((s) => s.setActiveVersion)
@@ -52,7 +53,9 @@ export function PlaygroundWorkspace() {
     (s) => s.enqueueComposerAttachment
   )
 
-  const [draftText, setDraftText] = useState('')
+  const [draftsBySession, setDraftsBySession] = useState<Record<string, string>>(
+    {}
+  )
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
   const [modelPickerCategory, setModelPickerCategory] =
     useState<ModelCategoryFilter>('all')
@@ -127,23 +130,52 @@ export function PlaygroundWorkspace() {
   }, [hydrated, groups, activeConfig.group, updateSessionConfig])
 
   const {
-    isGenerating,
+    runningSessionIds,
     sendMessage,
     regenerateMessage,
     editAndSubmitUserMessage,
     continueAfterToolSubmit,
     stopGeneration,
+    stopAllGenerations,
   } = usePlaygroundRunner({ modelMetaMap })
 
-  // Reset composer draft when switching between sessions
-  useEffect(() => {
-    setDraftText('')
-  }, [activeSession.id])
+  const isActiveGenerating = runningSessionIds.has(activeSession.id)
+  const draftText = draftsBySession[activeSession.id] ?? ''
+
+  const setDraftText = useCallback(
+    (text: string) => {
+      setDraftsBySession((prev) => {
+        if (prev[activeSession.id] === text) return prev
+        if (!text) {
+          if (!(activeSession.id in prev)) return prev
+          const next = { ...prev }
+          delete next[activeSession.id]
+          return next
+        }
+        return { ...prev, [activeSession.id]: text }
+      })
+    },
+    [activeSession.id]
+  )
+
+  const handleDeleteSession = useCallback(
+    (sessionId: string) => {
+      stopGeneration(sessionId)
+      deleteSession(sessionId)
+      setDraftsBySession((prev) => {
+        if (!(sessionId in prev)) return prev
+        const next = { ...prev }
+        delete next[sessionId]
+        return next
+      })
+    },
+    [stopGeneration, deleteSession]
+  )
 
   const handleSaveEdit = useCallback(
     (messageId: string, content: string, resubmit: boolean) => {
       if (resubmit) {
-        void editAndSubmitUserMessage(messageId, content)
+        void editAndSubmitUserMessage(messageId, content, activeSession.id)
       } else {
         editMessageContent(activeSession.id, messageId, content)
       }
@@ -201,7 +233,7 @@ export function PlaygroundWorkspace() {
     setDraftText(
       t('A serene Japanese garden at golden hour, studio photography lighting')
     )
-  }, [handleSwitchToImageModel, t])
+  }, [handleSwitchToImageModel, setDraftText, t])
 
   const ensureChatModelSelected = useCallback(() => {
     if (!capabilities.isDedicatedImageModel) return true
@@ -220,9 +252,14 @@ export function PlaygroundWorkspace() {
         ...prev,
         tools: { ...prev.tools, webSearch: true },
       }))
-      void sendMessage(prompt)
+      void sendMessage(prompt, [], activeSession.id)
     },
-    [ensureChatModelSelected, updateSessionConfig, sendMessage]
+    [
+      ensureChatModelSelected,
+      updateSessionConfig,
+      sendMessage,
+      activeSession.id,
+    ]
   )
 
   const handleQuickDeepThink = useCallback(
@@ -234,13 +271,14 @@ export function PlaygroundWorkspace() {
           thinking: { ...prev.thinking, mode: 'effort', effort: 'high' },
         }))
       }
-      void sendMessage(prompt)
+      void sendMessage(prompt, [], activeSession.id)
     },
     [
       ensureChatModelSelected,
       capabilities.supportsThinking,
       updateSessionConfig,
       sendMessage,
+      activeSession.id,
     ]
   )
 
@@ -254,7 +292,12 @@ export function PlaygroundWorkspace() {
 
   return (
     <div className='bg-background flex size-full min-h-0 overflow-hidden'>
-      <SessionSidebar disabled={isGenerating} />
+      <SessionSidebar
+        runningSessionIds={runningSessionIds}
+        onStopSession={stopGeneration}
+        onStopAll={stopAllGenerations}
+        onDeleteSession={handleDeleteSession}
+      />
 
       <div className='flex min-w-0 flex-1 flex-col overflow-hidden'>
         <PlaygroundHeader
@@ -262,7 +305,8 @@ export function PlaygroundWorkspace() {
           groups={groups}
           config={activeConfig}
           hasMessages={activeSession.messages.length > 0}
-          isGenerating={isGenerating}
+          isGenerating={isActiveGenerating}
+          runningCount={runningSessionIds.size}
           modelPickerOpen={modelPickerOpen}
           onModelPickerOpenChange={(open) => {
             setModelPickerOpen(open)
@@ -282,8 +326,8 @@ export function PlaygroundWorkspace() {
           modelMetaMap={modelMetaMap}
           declaredToolNames={declaredToolNames}
           capabilities={capabilities}
-          isGenerating={isGenerating}
-          onRegenerate={(id) => void regenerateMessage(id)}
+          isGenerating={isActiveGenerating}
+          onRegenerate={(id) => void regenerateMessage(id, activeSession.id)}
           onSaveEdit={handleSaveEdit}
           onDelete={(id) => deleteMessage(activeSession.id, id)}
           onSelectVersion={(id, idx) =>
@@ -302,8 +346,10 @@ export function PlaygroundWorkspace() {
           onDismissToolCall={(msgId, verId, toolCallId) =>
             dismissToolCall(activeSession.id, msgId, verId, toolCallId)
           }
-          onContinueToolCalls={(msgId) => void continueAfterToolSubmit(msgId)}
-          onQuickPrompt={(prompt) => void sendMessage(prompt)}
+          onContinueToolCalls={(msgId) =>
+            void continueAfterToolSubmit(msgId, activeSession.id)
+          }
+          onQuickPrompt={(prompt) => void sendMessage(prompt, [], activeSession.id)}
           onQuickCreateImage={handleQuickCreateImage}
           onQuickWebResearch={handleQuickWebResearch}
           onQuickDeepThink={handleQuickDeepThink}
@@ -313,11 +359,11 @@ export function PlaygroundWorkspace() {
           sessionId={activeSession.id}
           config={activeConfig}
           capabilities={capabilities}
-          isGenerating={isGenerating}
+          isGenerating={isActiveGenerating}
           draftText={draftText}
           onDraftTextChange={setDraftText}
-          onSend={(text, atts) => void sendMessage(text, atts)}
-          onStop={stopGeneration}
+          onSend={(text, atts) => void sendMessage(text, atts, activeSession.id)}
+          onStop={() => stopGeneration(activeSession.id)}
           onUpdateConfig={updateSessionConfig}
           onRequestImageModelSwitch={handleSwitchToImageModel}
         />

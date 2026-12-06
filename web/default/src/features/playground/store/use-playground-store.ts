@@ -74,6 +74,7 @@ interface PlaygroundStoreState {
   resetSessionConfig: () => void
 
   appendUserAndAssistantTurn: (params: {
+    sessionId?: string
     userContent: string
     userAttachments?: PlaygroundAttachment[]
     model: string
@@ -360,8 +361,13 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => (
     schedulePersist(get)
   },
 
-  appendUserAndAssistantTurn: ({ userContent, userAttachments, model }) => {
-    const sessionId = get().activeSessionId
+  appendUserAndAssistantTurn: ({
+    sessionId: targetSessionId,
+    userContent,
+    userAttachments,
+    model,
+  }) => {
+    const sessionId = targetSessionId ?? get().activeSessionId
     const now = Date.now()
     const userMessageId = nanoid()
     const assistantMessageId = nanoid()
@@ -534,25 +540,42 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => (
   },
 
   updateVersion: (sessionId, messageId, versionId, updater) => {
-    set((s) => ({
-      sessions: s.sessions.map((session) => {
-        if (session.id !== sessionId) return session
-        return {
-          ...session,
-          updatedAt: Date.now(),
-          messages: session.messages.map((msg) => {
+    let found = false
+    set((s) => {
+      if (!s.sessions.some((session) => session.id === sessionId)) {
+        return s
+      }
+      found = true
+      return {
+        sessions: s.sessions.map((session) => {
+          if (session.id !== sessionId) return session
+          let shouldTouchUpdatedAt = false
+          const nextMessages = session.messages.map((msg) => {
             if (msg.id !== messageId) return msg
             return {
               ...msg,
-              versions: msg.versions.map((v) =>
-                v.id === versionId ? updater(v) : v
-              ),
+              versions: msg.versions.map((v) => {
+                if (v.id !== versionId) return v
+                const next = updater(v)
+                // NOTE: Keep sidebar order stable while multiple sessions stream concurrently.
+                if (next.status !== MESSAGE_STATUS.STREAMING) {
+                  shouldTouchUpdatedAt = true
+                }
+                return next
+              }),
             }
-          }),
-        }
-      }),
-    }))
-    schedulePersist(get)
+          })
+          return {
+            ...session,
+            updatedAt: shouldTouchUpdatedAt ? Date.now() : session.updatedAt,
+            messages: nextMessages,
+          }
+        }),
+      }
+    })
+    if (found) {
+      schedulePersist(get)
+    }
   },
 
   editMessageContent: (sessionId, messageId, content) => {

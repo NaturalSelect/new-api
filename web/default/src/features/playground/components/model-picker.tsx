@@ -20,6 +20,7 @@ import { useMemo, useState } from 'react'
 import {
   Brain,
   ChevronDown,
+  CornerDownLeft,
   Eye,
   ImageIcon,
   Sparkles,
@@ -76,16 +77,34 @@ export function ModelPicker({
   const [internalOpen, setInternalOpen] = useState(false)
   const [internalCategory, setInternalCategory] =
     useState<ModelCategoryFilter>('all')
+  const [search, setSearch] = useState('')
 
   const open = controlledOpen ?? internalOpen
   const setOpen = controlledOnOpenChange ?? setInternalOpen
   const category = controlledCategory ?? internalCategory
   const setCategory = controlledOnCategoryChange ?? setInternalCategory
 
+  const handleOpenChange = (nextOpen: boolean) => {
+    setOpen(nextOpen)
+    if (!nextOpen) {
+      setSearch('')
+    }
+  }
+
+  const selectModel = (modelName: string) => {
+    const trimmed = modelName.trim()
+    if (!trimmed) return
+    onSelectModel(trimmed)
+    setSearch('')
+    setOpen(false)
+  }
+
   const selectedMeta = useMemo(
     () => models.find((m) => m.model_name === selectedModel) ?? null,
     [models, selectedModel]
   )
+
+  const isCustomSelected = Boolean(selectedModel && !selectedMeta)
 
   const selectedCaps = useMemo(
     () => resolveModelCapabilities(selectedMeta, selectedModel),
@@ -134,8 +153,49 @@ export function ModelPicker({
     })
   }, [models, category])
 
+  const trimmedSearch = search.trim()
+  const searchQuery = trimmedSearch.toLowerCase()
+
+  const filteredGroups = useMemo(() => {
+    if (!searchQuery) return groupedModels
+    const result: typeof groupedModels = []
+    for (const [groupName, entries] of groupedModels) {
+      const groupMatches = groupName.toLowerCase().includes(searchQuery)
+      const matched = groupMatches
+        ? entries
+        : entries.filter(({ meta }) => {
+            const nameMatch = meta.model_name
+              .toLowerCase()
+              .includes(searchQuery)
+            const tagMatch = (meta.tags ?? '')
+              .toLowerCase()
+              .includes(searchQuery)
+            return nameMatch || tagMatch
+          })
+      if (matched.length > 0) {
+        result.push([groupName, matched])
+      }
+    }
+    return result
+  }, [groupedModels, searchQuery])
+
+  const showSelectedCustom =
+    isCustomSelected &&
+    (!searchQuery || selectedModel.toLowerCase().includes(searchQuery))
+
+  const hasVisibleExactMatch = useMemo(() => {
+    if (!trimmedSearch) return false
+    if (showSelectedCustom && selectedModel === trimmedSearch) return true
+    return filteredGroups.some(([, entries]) =>
+      entries.some(({ meta }) => meta.model_name === trimmedSearch)
+    )
+  }, [trimmedSearch, showSelectedCustom, selectedModel, filteredGroups])
+
+  const showCustomOption = trimmedSearch.length > 0 && !hasVisibleExactMatch
+  const hasAnyMatchedItems = filteredGroups.length > 0 || showSelectedCustom
+
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger
         render={
           <Button
@@ -197,11 +257,49 @@ export function ModelPicker({
           ))}
         </div>
 
-        <Command className='rounded-t-none'>
-          <CommandInput placeholder={t('Search models...')} />
+        <Command shouldFilter={false} className='rounded-t-none'>
+          <CommandInput
+            value={search}
+            onValueChange={setSearch}
+            placeholder={t('Search or enter model name...')}
+          />
           <CommandList className='max-h-[340px]'>
-            <CommandEmpty>{t('No models found')}</CommandEmpty>
-            {groupedModels.map(([groupName, entries]) => (
+            {!hasAnyMatchedItems && !showCustomOption && (
+              <CommandEmpty>{t('No models found')}</CommandEmpty>
+            )}
+
+            {showSelectedCustom && (
+              <CommandGroup heading={t('Custom Model')}>
+                <CommandItem
+                  key={`__selected_custom__:${selectedModel}`}
+                  value={`__selected_custom__:${selectedModel}`}
+                  data-checked={true}
+                  onSelect={() => selectModel(selectedModel)}
+                  className='flex items-center gap-2 py-2'
+                >
+                  <div className='flex min-w-0 flex-1 items-center gap-2'>
+                    <span className='flex size-4 shrink-0 items-center justify-center'>
+                      {selectedIcon.icon ? (
+                        getLobeIcon(selectedIcon.icon, 16)
+                      ) : (
+                        <Sparkles className='text-muted-foreground size-3.5' />
+                      )}
+                    </span>
+                    <span className='truncate font-mono text-sm'>
+                      {selectedModel}
+                    </span>
+                  </div>
+                  <Badge
+                    variant='outline'
+                    className='h-5 shrink-0 px-1.5 text-[10px] font-normal'
+                  >
+                    {t('Custom')}
+                  </Badge>
+                </CommandItem>
+              </CommandGroup>
+            )}
+
+            {filteredGroups.map(([groupName, entries]) => (
               <CommandGroup key={groupName} heading={groupName}>
                 {entries.map(({ meta, caps, icon }) => {
                   const isSelected = meta.model_name === selectedModel
@@ -211,10 +309,7 @@ export function ModelPicker({
                       key={meta.model_name}
                       value={`${meta.model_name} ${groupName} ${meta.tags ?? ''}`}
                       data-checked={isSelected}
-                      onSelect={() => {
-                        onSelectModel(meta.model_name)
-                        setOpen(false)
-                      }}
+                      onSelect={() => selectModel(meta.model_name)}
                       className='flex items-center gap-2 py-2'
                     >
                       <div className='flex min-w-0 flex-1 items-center gap-2'>
@@ -265,7 +360,47 @@ export function ModelPicker({
                 })}
               </CommandGroup>
             ))}
+
+            {showCustomOption && !hasAnyMatchedItems && (
+              <CommandGroup heading={t('Custom Model')}>
+                <CommandItem
+                  key={`__custom__:${trimmedSearch}`}
+                  value={`__custom__:${trimmedSearch}`}
+                  onSelect={() => selectModel(trimmedSearch)}
+                  className='flex items-center gap-2 py-2'
+                >
+                  <CornerDownLeft className='text-muted-foreground size-3.5 shrink-0' />
+                  <span className='min-w-0 flex-1 truncate text-sm'>
+                    {t('Use "{{model}}"', { model: trimmedSearch })}
+                  </span>
+                  <span
+                    data-slot='command-shortcut'
+                    className='bg-muted text-muted-foreground shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium'
+                  >
+                    {t('Custom')}
+                  </span>
+                </CommandItem>
+              </CommandGroup>
+            )}
           </CommandList>
+
+          {showCustomOption && hasAnyMatchedItems && (
+            <div className='border-border/60 border-t p-1'>
+              <button
+                type='button'
+                onClick={() => selectModel(trimmedSearch)}
+                className='hover:bg-muted flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm transition-colors'
+              >
+                <CornerDownLeft className='text-muted-foreground size-3.5 shrink-0' />
+                <span className='min-w-0 flex-1 truncate'>
+                  {t('Use "{{model}}"', { model: trimmedSearch })}
+                </span>
+                <span className='bg-muted text-muted-foreground shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium'>
+                  {t('Custom')}
+                </span>
+              </button>
+            </div>
+          )}
         </Command>
       </PopoverContent>
     </Popover>

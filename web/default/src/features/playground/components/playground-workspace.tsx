@@ -102,21 +102,25 @@ export function PlaygroundWorkspace() {
     [activeModelMeta, activeConfig.model]
   )
 
-  // Auto-heal model selection when available models load
+  // NOTE: Only pick a default model when empty so manually entered models are preserved even if absent from metadata.
   useEffect(() => {
-    if (!hydrated || isActiveSessionLoading || models.length === 0) return
-    const valid = models.some((m) => m.model_name === activeConfig.model)
-    if (!valid) {
-      const preferred =
-        models.find((m) => m.model_name.toLowerCase().includes('gemini-2.5')) ??
-        models.find((m) => m.model_name.toLowerCase().includes('gemini')) ??
-        models.find(
-          (m) => !resolveModelCapabilities(m, m.model_name).isDedicatedImageModel
-        ) ??
-        models[0]
-      if (preferred) {
-        updateSessionConfig({ model: preferred.model_name })
-      }
+    if (
+      !hydrated ||
+      isActiveSessionLoading ||
+      models.length === 0 ||
+      activeConfig.model.trim()
+    ) {
+      return
+    }
+    const preferred =
+      models.find((m) => m.model_name.toLowerCase().includes('gemini-2.5')) ??
+      models.find((m) => m.model_name.toLowerCase().includes('gemini')) ??
+      models.find(
+        (m) => !resolveModelCapabilities(m, m.model_name).isDedicatedImageModel
+      ) ??
+      models[0]
+    if (preferred) {
+      updateSessionConfig({ model: preferred.model_name })
     }
   }, [
     hydrated,
@@ -364,9 +368,10 @@ export function PlaygroundWorkspace() {
           }}
           modelPickerCategory={modelPickerCategory}
           onModelPickerCategoryChange={setModelPickerCategory}
-          onSelectModel={(modelName) =>
-            updateSessionConfig({ model: modelName })
-          }
+          onSelectModel={(modelName) => {
+            const trimmed = modelName.trim()
+            if (trimmed) updateSessionConfig({ model: trimmed })
+          }}
           onSelectGroup={(group) => updateSessionConfig({ group })}
           onNewChat={() => createSession()}
         />
@@ -426,6 +431,7 @@ export function PlaygroundWorkspace() {
         groups={groups}
         modelMeta={activeModelMeta}
         capabilities={capabilities}
+        isGenerating={isActiveGenerating}
         onUpdateConfig={updateSessionConfig}
         onResetConfig={resetSessionConfig}
       />

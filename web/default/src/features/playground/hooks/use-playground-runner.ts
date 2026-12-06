@@ -504,7 +504,7 @@ export function usePlaygroundRunner({
       const session = state.sessions.find((s) => s.id === sessionId)
       if (!session) return
 
-      if (!session.config.model) {
+      if (!session.config.model.trim()) {
         toast.warning(t('Please select a model first'))
         return
       }

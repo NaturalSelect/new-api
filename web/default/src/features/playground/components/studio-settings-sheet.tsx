@@ -68,6 +68,7 @@ interface StudioSettingsSheetProps {
   groups: GroupOption[]
   modelMeta: PlaygroundModelMeta | null
   capabilities: ModelCapabilities
+  isGenerating?: boolean
   onUpdateConfig: (
     updater:
       | Partial<SessionConfig>
@@ -136,6 +137,7 @@ export function StudioSettingsSheet({
   groups,
   modelMeta,
   capabilities,
+  isGenerating = false,
   onUpdateConfig,
   onResetConfig,
 }: StudioSettingsSheetProps) {
@@ -143,7 +145,26 @@ export function StudioSettingsSheet({
   const open = usePlaygroundStore((s) => s.studioSettingsOpen)
   const targetSection = usePlaygroundStore((s) => s.studioSettingsSection)
   const setOpen = usePlaygroundStore((s) => s.setStudioSettingsOpen)
+  const [modelDraft, setModelDraft] = useState(config.model)
   const [stopDraft, setStopDraft] = useState('')
+
+  useEffect(() => {
+    setModelDraft(config.model)
+  }, [config.model])
+
+  const commitModelDraft = () => {
+    const trimmed = modelDraft.trim()
+    if (!trimmed) {
+      setModelDraft(config.model)
+      return
+    }
+    if (trimmed !== config.model) {
+      onUpdateConfig({ model: trimmed })
+    }
+    if (trimmed !== modelDraft) {
+      setModelDraft(trimmed)
+    }
+  }
 
   const generalRef = useRef<HTMLElement>(null)
   const systemRef = useRef<HTMLElement>(null)
@@ -296,6 +317,11 @@ export function StudioSettingsSheet({
                 <Badge variant='secondary' className='font-mono text-[11px]'>
                   {config.model || t('No model')}
                 </Badge>
+                {config.model && !modelMeta && (
+                  <Badge variant='outline' className='text-[10px]'>
+                    {t('Custom')}
+                  </Badge>
+                )}
                 {ctxLabel && (
                   <Badge variant='outline' className='text-[10px]'>
                     {t('Context')}: {ctxLabel}
@@ -323,6 +349,42 @@ export function StudioSettingsSheet({
                   {modelMeta.description}
                 </p>
               )}
+
+              <div className='space-y-1.5'>
+                <Label className='text-xs font-medium'>{t('Model')}</Label>
+                <div className='flex items-center gap-1.5'>
+                  <Input
+                    value={modelDraft}
+                    disabled={isGenerating}
+                    onChange={(e) => setModelDraft(e.target.value)}
+                    onBlur={commitModelDraft}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        commitModelDraft()
+                      } else if (e.key === 'Escape') {
+                        setModelDraft(config.model)
+                      }
+                    }}
+                    placeholder={t('Enter model name')}
+                    className='h-8 font-mono text-xs'
+                  />
+                  {modelDraft.trim() !== '' &&
+                    modelDraft.trim() !== config.model && (
+                      <Button
+                        type='button'
+                        size='sm'
+                        variant='secondary'
+                        disabled={isGenerating}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={commitModelDraft}
+                        className='h-8 shrink-0 px-2.5 text-xs'
+                      >
+                        {t('Confirm')}
+                      </Button>
+                    )}
+                </div>
+              </div>
 
               {groups.length > 0 && (
                 <div className='space-y-1.5'>

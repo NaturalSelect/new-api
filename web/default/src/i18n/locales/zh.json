@@ -1411,6 +1411,7 @@
     "Enable Performance Monitoring": "启用性能监控",
     "Enable Poe Log Sync": "启用 Poe 日志同步",
     "Enable Request Passthrough": "启用请求透传",
+    "Enable SSE streaming for image models that support it (off by default).": "为支持流式生图的模型开启 SSE 流式输出（默认关闭）。",
     "Enable SSL/TLS": "启用 SSL/TLS",
     "Enable SSRF Protection": "启用 SSRF 保护",
     "Enable Telegram OAuth": "启用 Telegram OAuth",

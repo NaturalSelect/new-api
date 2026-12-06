@@ -727,6 +727,30 @@ export function StudioSettingsSheet({
                           }}
                         />
                       </div>
+
+                      <div className='flex items-start justify-between gap-3 pt-1'>
+                        <div className='space-y-0.5'>
+                          <Label className='text-xs'>{t('Stream')}</Label>
+                          <p className='text-muted-foreground text-[11px] leading-snug'>
+                            {t(
+                              'Enable SSE streaming for image models that support it (off by default).'
+                            )}
+                          </p>
+                        </div>
+                        <Switch
+                          size='sm'
+                          checked={config.imageConfig.stream}
+                          onCheckedChange={(checked) =>
+                            onUpdateConfig((prev) => ({
+                              ...prev,
+                              imageConfig: {
+                                ...prev.imageConfig,
+                                stream: checked,
+                              },
+                            }))
+                          }
+                        />
+                      </div>
                     </div>
                   )}
                 </section>

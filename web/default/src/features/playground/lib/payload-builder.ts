@@ -483,6 +483,9 @@ export function buildImageGenerationPayload(
   if (config.imageConfig.quality && config.imageConfig.quality !== 'auto') {
     payload.quality = config.imageConfig.quality
   }
+  if (config.imageConfig.stream) {
+    payload.stream = true
+  }
   return payload
 }
 
@@ -504,6 +507,9 @@ export async function buildImageEditFormData(
   }
   if (config.imageConfig.quality && config.imageConfig.quality !== 'auto') {
     formData.append('quality', config.imageConfig.quality)
+  }
+  if (config.imageConfig.stream) {
+    formData.append('stream', 'true')
   }
 
   const fieldName = referenceImages.length > 1 ? 'image[]' : 'image'

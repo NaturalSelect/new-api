@@ -216,6 +216,7 @@ function normalizeSessionConfig(
       ...base.imageConfig,
       ...(partial.imageConfig ?? {}),
       size: partial.imageConfig?.size?.trim() || base.imageConfig.size,
+      stream: Boolean(partial.imageConfig?.stream),
     },
     stopSequences: Array.isArray(partial.stopSequences)
       ? partial.stopSequences

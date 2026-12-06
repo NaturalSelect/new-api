@@ -1411,6 +1411,7 @@
     "Enable Performance Monitoring": "Bật giám sát hiệu suất",
     "Enable Poe Log Sync": "Bật đồng bộ nhật ký Poe",
     "Enable Request Passthrough": "Bật Truyền qua Yêu cầu",
+    "Enable SSE streaming for image models that support it (off by default).": "Bật phát trực tuyến SSE cho các mô hình ảnh có hỗ trợ (mặc định tắt).",
     "Enable SSL/TLS": "Bật SSL/TLS",
     "Enable SSRF Protection": "Kích hoạt Bảo vệ SSRF",
     "Enable Telegram OAuth": "Bật Telegram OAuth",

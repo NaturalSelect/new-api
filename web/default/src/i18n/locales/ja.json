@@ -1411,6 +1411,7 @@
     "Enable Performance Monitoring": "パフォーマンス監視を有効にする",
     "Enable Poe Log Sync": "Poe ログ同期を有効にする",
     "Enable Request Passthrough": "リクエストパススルーを有効にする",
+    "Enable SSE streaming for image models that support it (off by default).": "対応する画像モデルで SSE ストリーミングを有効にします（デフォルトはオフ）。",
     "Enable SSL/TLS": "SSL/TLSを有効にする",
     "Enable SSRF Protection": "SSRF保護を有効にする",
     "Enable Telegram OAuth": "Telegram OAuthを有効にする",

@@ -133,6 +133,7 @@ export function createDefaultSessionConfig(
       size: 'auto',
       quality: 'auto',
       n: 1,
+      stream: false,
     },
     ...overrides,
   }

@@ -212,6 +212,20 @@ export function usePlaygroundRunner({
             (att) => att.kind === 'image'
           )
 
+          const handleImageProgress = (partialImages: GeneratedImageItem[]) => {
+            if (partialImages.length === 0) return
+            updateVersion(
+              sessionId,
+              assistantMessageId,
+              assistantVersionId,
+              (v) => ({
+                ...v,
+                generatedImages: partialImages,
+                status: MESSAGE_STATUS.STREAMING,
+              })
+            )
+          }
+
           let generatedImages: GeneratedImageItem[]
           if (imageAttachments.length > 0) {
             const formData = await buildImageEditFormData(
@@ -223,14 +237,16 @@ export function usePlaygroundRunner({
               formData,
               config.group,
               normalizeImageSizeParam(config.imageConfig.size),
-              controller.signal
+              controller.signal,
+              handleImageProgress
             )
           } else {
             const payload = buildImageGenerationPayload(prompt, config)
             generatedImages = await generateImages(
               payload,
               config.group,
-              controller.signal
+              controller.signal,
+              handleImageProgress
             )
           }
 

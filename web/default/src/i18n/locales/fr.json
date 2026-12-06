@@ -1411,6 +1411,7 @@
     "Enable Performance Monitoring": "Activer la surveillance des performances",
     "Enable Poe Log Sync": "Activer la synchronisation des journaux Poe",
     "Enable Request Passthrough": "Activer le Passthrough de requêtes",
+    "Enable SSE streaming for image models that support it (off by default).": "Activer le streaming SSE pour les modèles d'image compatibles (désactivé par défaut).",
     "Enable SSL/TLS": "Activer SSL/TLS",
     "Enable SSRF Protection": "Activer la protection SSRF",
     "Enable Telegram OAuth": "Activer Telegram OAuth",

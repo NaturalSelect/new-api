@@ -297,6 +297,67 @@ export async function streamChatCompletion(
   }
 }
 
+interface ImageStreamEventWire {
+  type?: string
+  b64_json?: string
+  url?: string
+  output_format?: string
+  size?: string
+  revised_prompt?: string
+  image_index?: number
+  partial_image_index?: number
+  data?: Array<{
+    b64_json?: string
+    url?: string
+    revised_prompt?: string
+    size?: string
+    output_format?: string
+  }>
+  error?: {
+    message?: string
+    code?: string
+  }
+}
+
+function resolveImageMimeType(outputFormat?: string): string {
+  const normalized = outputFormat?.trim().toLowerCase()
+  if (normalized === 'jpeg' || normalized === 'jpg') return 'image/jpeg'
+  if (normalized === 'webp') return 'image/webp'
+  return 'image/png'
+}
+
+function buildGeneratedImageItem(
+  entry: {
+    b64_json?: string
+    url?: string
+    revised_prompt?: string
+    size?: string
+    output_format?: string
+  },
+  fallbackSize?: string,
+  existingId?: string
+): GeneratedImageItem | null {
+  if (entry.b64_json) {
+    const mimeType = resolveImageMimeType(entry.output_format)
+    return {
+      id: existingId ?? nanoid(),
+      url: `data:${mimeType};base64,${entry.b64_json}`,
+      mimeType,
+      revisedPrompt: entry.revised_prompt,
+      size: entry.size ?? fallbackSize,
+    }
+  }
+  if (entry.url) {
+    return {
+      id: existingId ?? nanoid(),
+      url: entry.url,
+      revisedPrompt: entry.revised_prompt,
+      size: entry.size ?? fallbackSize,
+    }
+  }
+  return null
+}
+
 function normalizeImageResponse(
   parsed: ImageGenerationResponseWire,
   size?: string
@@ -304,30 +365,167 @@ function normalizeImageResponse(
   const list = parsed.data ?? []
   const items: GeneratedImageItem[] = []
   for (const entry of list) {
-    if (entry.b64_json) {
-      items.push({
-        id: nanoid(),
-        url: `data:image/png;base64,${entry.b64_json}`,
-        mimeType: 'image/png',
-        revisedPrompt: entry.revised_prompt,
-        size,
-      })
-    } else if (entry.url) {
-      items.push({
-        id: nanoid(),
-        url: entry.url,
-        revisedPrompt: entry.revised_prompt,
-        size,
-      })
+    const item = buildGeneratedImageItem(entry, size)
+    if (item) {
+      items.push(item)
     }
   }
   return items
 }
 
+export function createImageStreamAccumulator(fallbackSize?: string) {
+  const slots = new Map<number, GeneratedImageItem>()
+  let nextSlot = 0
+  let lastPartialError: { message: string; code: string | null } | null = null
+
+  const toArray = () =>
+    [...slots.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([, item]) => item)
+
+  return {
+    applyEvent(event: ImageStreamEventWire): GeneratedImageItem[] | null {
+      const eventType = event.type ?? ''
+      if (eventType.endsWith('.partial_failed')) {
+        lastPartialError = {
+          message: event.error?.message || 'Image generation failed',
+          code: event.error?.code ?? null,
+        }
+        return null
+      }
+      if (
+        eventType === 'error' ||
+        eventType.endsWith('.failed') ||
+        (event.error?.message &&
+          !event.b64_json &&
+          !event.url &&
+          !event.data?.length)
+      ) {
+        throw new PlaygroundApiError(
+          event.error?.message || 'Image generation failed',
+          event.error?.code ?? null
+        )
+      }
+
+      if (Array.isArray(event.data) && event.data.length > 0) {
+        slots.clear()
+        let idx = 0
+        for (const entry of event.data) {
+          const item = buildGeneratedImageItem(entry, fallbackSize)
+          if (item) {
+            slots.set(idx++, item)
+          }
+        }
+        nextSlot = slots.size
+        return toArray()
+      }
+
+      if (event.b64_json || event.url) {
+        const slotIndex =
+          typeof event.image_index === 'number' ? event.image_index : nextSlot
+        const item = buildGeneratedImageItem(
+          event,
+          fallbackSize,
+          slots.get(slotIndex)?.id
+        )
+        if (!item) return null
+        slots.set(slotIndex, item)
+        // NOTE: OpenAI partial_image events refine the same image slot until completed arrives.
+        if (!eventType.endsWith('.partial_image')) {
+          nextSlot = Math.max(nextSlot, slotIndex + 1)
+        }
+        return toArray()
+      }
+
+      return null
+    },
+    finalize(): GeneratedImageItem[] {
+      const items = toArray()
+      if (items.length === 0 && lastPartialError) {
+        throw new PlaygroundApiError(
+          lastPartialError.message,
+          lastPartialError.code
+        )
+      }
+      return items
+    },
+  }
+}
+
+async function readImageResponse(
+  res: Response,
+  fallbackSize?: string,
+  onProgress?: (images: GeneratedImageItem[]) => void
+): Promise<GeneratedImageItem[]> {
+  const contentType = res.headers.get('content-type')?.toLowerCase() ?? ''
+  if (contentType.includes('text/event-stream') && res.body) {
+    const accumulator = createImageStreamAccumulator(fallbackSize)
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+
+    const processLine = (rawLine: string) => {
+      const line = rawLine.trim()
+      if (!line || !line.startsWith('data:')) return
+      const data = line.slice(5).trim()
+      if (!data || data === '[DONE]') return
+
+      let parsed: ImageStreamEventWire
+      try {
+        parsed = JSON.parse(data) as ImageStreamEventWire
+      } catch {
+        return
+      }
+      const nextImages = accumulator.applyEvent(parsed)
+      if (nextImages) {
+        onProgress?.(nextImages)
+      }
+    }
+
+    try {
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) {
+          buffer += decoder.decode()
+          break
+        }
+        buffer += decoder.decode(value, { stream: true })
+        const lines = buffer.split(/\r?\n/)
+        buffer = lines.pop() ?? ''
+        for (const line of lines) {
+          processLine(line)
+        }
+      }
+
+      if (buffer.trim()) {
+        for (const line of buffer.split(/\r?\n/)) {
+          processLine(line)
+        }
+      }
+    } finally {
+      reader.releaseLock()
+    }
+
+    return accumulator.finalize()
+  }
+
+  const rawText = await res.text()
+  const parsed = JSON.parse(rawText) as ImageGenerationResponseWire
+  if (parsed.error?.message) {
+    throw new PlaygroundApiError(
+      parsed.error.message,
+      parsed.error.code ?? null,
+      res.status
+    )
+  }
+  return normalizeImageResponse(parsed, fallbackSize)
+}
+
 export async function generateImages(
   payload: ImageGenerationRequestWire,
   group: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onProgress?: (images: GeneratedImageItem[]) => void
 ): Promise<GeneratedImageItem[]> {
   const res = await fetch(API_ENDPOINTS.IMAGES_GENERATIONS, {
     method: 'POST',
@@ -337,27 +535,20 @@ export async function generateImages(
     signal,
   })
 
-  const rawText = await res.text()
   if (!res.ok) {
+    const rawText = await res.text()
     throw extractApiError(rawText, res.status)
   }
 
-  const parsed = JSON.parse(rawText) as ImageGenerationResponseWire
-  if (parsed.error?.message) {
-    throw new PlaygroundApiError(
-      parsed.error.message,
-      parsed.error.code ?? null,
-      res.status
-    )
-  }
-  return normalizeImageResponse(parsed, payload.size)
+  return readImageResponse(res, payload.size, onProgress)
 }
 
 export async function editImages(
   formData: FormData,
   group: string,
   size?: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onProgress?: (images: GeneratedImageItem[]) => void
 ): Promise<GeneratedImageItem[]> {
   // NOTE: Omit Content-Type so the browser generates the multipart boundary automatically.
   const res = await fetch(API_ENDPOINTS.IMAGES_EDITS, {
@@ -368,20 +559,12 @@ export async function editImages(
     signal,
   })
 
-  const rawText = await res.text()
   if (!res.ok) {
+    const rawText = await res.text()
     throw extractApiError(rawText, res.status)
   }
 
-  const parsed = JSON.parse(rawText) as ImageGenerationResponseWire
-  if (parsed.error?.message) {
-    throw new PlaygroundApiError(
-      parsed.error.message,
-      parsed.error.code ?? null,
-      res.status
-    )
-  }
-  return normalizeImageResponse(parsed, size)
+  return readImageResponse(res, size, onProgress)
 }
 
 export interface RemotePlaygroundSessionSummary {

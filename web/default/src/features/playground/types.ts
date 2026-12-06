@@ -158,6 +158,7 @@ export interface ImageConfig {
   size: string
   quality: 'auto' | 'low' | 'medium' | 'high' | 'standard' | 'hd'
   n: number
+  stream: boolean
 }
 
 export type PlaygroundRequestMode = 'auto' | 'chat' | 'image'
@@ -418,6 +419,7 @@ export interface ImageGenerationRequestWire {
   n?: number
   size?: string
   quality?: string
+  stream?: boolean
   response_format?: 'b64_json' | 'url'
 }
 

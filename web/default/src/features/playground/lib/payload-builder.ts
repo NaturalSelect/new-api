@@ -457,6 +457,16 @@ export function buildChatCompletionPayload(
   return payload
 }
 
+export function normalizeImageSizeParam(
+  size: string | undefined
+): string | undefined {
+  const trimmed = (size ?? '').trim().replaceAll('×', 'x')
+  if (!trimmed || trimmed.toLowerCase() === 'auto') {
+    return undefined
+  }
+  return trimmed
+}
+
 export function buildImageGenerationPayload(
   prompt: string,
   config: SessionConfig
@@ -465,7 +475,10 @@ export function buildImageGenerationPayload(
     model: config.model,
     prompt,
     n: Math.min(Math.max(1, config.imageConfig.n), 4),
-    size: config.imageConfig.size,
+  }
+  const size = normalizeImageSizeParam(config.imageConfig.size)
+  if (size) {
+    payload.size = size
   }
   if (config.imageConfig.quality && config.imageConfig.quality !== 'auto') {
     payload.quality = config.imageConfig.quality
@@ -485,8 +498,9 @@ export async function buildImageEditFormData(
     'n',
     String(Math.min(Math.max(1, config.imageConfig.n), 4))
   )
-  if (config.imageConfig.size) {
-    formData.append('size', config.imageConfig.size)
+  const size = normalizeImageSizeParam(config.imageConfig.size)
+  if (size) {
+    formData.append('size', size)
   }
   if (config.imageConfig.quality && config.imageConfig.quality !== 'auto') {
     formData.append('quality', config.imageConfig.quality)

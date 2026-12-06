@@ -246,10 +246,20 @@ export function StudioSettingsSheet({
     () => GEMINI_IMAGE_RESOLUTIONS.map((r) => ({ value: r, label: r })),
     []
   )
-  const sizeItems = useMemo(
-    () => DEDICATED_IMAGE_SIZES.map((s) => ({ value: s, label: s })),
-    []
-  )
+  const sizeItems = useMemo(() => {
+    const items = DEDICATED_IMAGE_SIZES.map((s) => ({
+      value: s,
+      label: s === 'auto' ? t('Auto') : s,
+    }))
+    const current = config.imageConfig.size.trim()
+    if (
+      current &&
+      !(DEDICATED_IMAGE_SIZES as readonly string[]).includes(current)
+    ) {
+      items.push({ value: current, label: current })
+    }
+    return items
+  }, [config.imageConfig.size, t])
   const qualityItems = useMemo(
     () => DEDICATED_IMAGE_QUALITIES.map((q) => ({ value: q, label: q })),
     []
@@ -594,7 +604,7 @@ export function StudioSettingsSheet({
                           <Label className='text-xs'>{t('Size')}</Label>
                           <Select
                             items={sizeItems}
-                            value={config.imageConfig.size}
+                            value={config.imageConfig.size.trim() || 'auto'}
                             onValueChange={(v) => {
                               if (v) {
                                 onUpdateConfig((prev) => ({
@@ -660,6 +670,38 @@ export function StudioSettingsSheet({
                             </SelectContent>
                           </Select>
                         </div>
+                      </div>
+
+                      <div className='space-y-1.5'>
+                        <Label className='text-xs'>{t('Custom Size')}</Label>
+                        <Input
+                          value={
+                            config.imageConfig.size === 'auto'
+                              ? ''
+                              : config.imageConfig.size
+                          }
+                          onChange={(e) =>
+                            onUpdateConfig((prev) => ({
+                              ...prev,
+                              imageConfig: {
+                                ...prev.imageConfig,
+                                size: e.target.value || 'auto',
+                              },
+                            }))
+                          }
+                          onBlur={(e) => {
+                            const trimmed = e.target.value.trim()
+                            onUpdateConfig((prev) => ({
+                              ...prev,
+                              imageConfig: {
+                                ...prev.imageConfig,
+                                size: trimmed || 'auto',
+                              },
+                            }))
+                          }}
+                          placeholder={t('Custom size, e.g. 2048x2048 or 2K')}
+                          className='h-8 font-mono text-xs'
+                        />
                       </div>
 
                       <div className='space-y-1.5'>

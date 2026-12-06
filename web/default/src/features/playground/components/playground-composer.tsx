@@ -693,10 +693,10 @@ export function PlaygroundComposer({
                     <span>
                       {!isImageApiMode && capabilities.supportsNativeImageOutput
                         ? `${config.imageConfig.aspectRatio} · ${config.imageConfig.imageSize}`
-                        : `${config.imageConfig.size}${config.imageConfig.n > 1 ? ` ×${config.imageConfig.n}` : ''}`}
+                        : `${!config.imageConfig.size.trim() || config.imageConfig.size === 'auto' ? t('Auto') : config.imageConfig.size}${config.imageConfig.n > 1 ? ` ×${config.imageConfig.n}` : ''}`}
                     </span>
                   </PopoverTrigger>
-                  <PopoverContent align='start' className='w-56 p-2.5'>
+                  <PopoverContent align='start' className='w-64 p-2.5'>
                     {!isImageApiMode &&
                     capabilities.supportsNativeImageOutput ? (
                       <div className='space-y-2'>
@@ -783,10 +783,38 @@ export function PlaygroundComposer({
                                   : 'bg-muted hover:bg-accent'
                               )}
                             >
-                              {sz}
+                              {sz === 'auto' ? t('Auto') : sz}
                             </button>
                           ))}
                         </div>
+                        <Input
+                          value={
+                            config.imageConfig.size === 'auto'
+                              ? ''
+                              : config.imageConfig.size
+                          }
+                          onChange={(e) =>
+                            onUpdateConfig((prev) => ({
+                              ...prev,
+                              imageConfig: {
+                                ...prev.imageConfig,
+                                size: e.target.value || 'auto',
+                              },
+                            }))
+                          }
+                          onBlur={(e) => {
+                            const trimmed = e.target.value.trim()
+                            onUpdateConfig((prev) => ({
+                              ...prev,
+                              imageConfig: {
+                                ...prev.imageConfig,
+                                size: trimmed || 'auto',
+                              },
+                            }))
+                          }}
+                          placeholder={t('Custom size, e.g. 2048x2048 or 2K')}
+                          className='h-7 font-mono text-xs'
+                        />
                         <div className='text-muted-foreground px-1 pt-1 text-[11px] font-medium'>
                           {t('Image Count')}
                         </div>

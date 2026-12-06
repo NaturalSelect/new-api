@@ -36,6 +36,7 @@ import {
   buildChatCompletionPayload,
   buildImageEditFormData,
   buildImageGenerationPayload,
+  normalizeImageSizeParam,
 } from '../lib/payload-builder'
 import {
   extractInlineDataImages,
@@ -167,7 +168,7 @@ export function usePlaygroundRunner({
             generatedImages = await editImages(
               formData,
               config.group,
-              config.imageConfig.size,
+              normalizeImageSizeParam(config.imageConfig.size),
               controller.signal
             )
           } else {

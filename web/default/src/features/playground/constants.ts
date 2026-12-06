@@ -130,7 +130,7 @@ export function createDefaultSessionConfig(
     imageConfig: {
       aspectRatio: '1:1',
       imageSize: '1K',
-      size: '1024x1024',
+      size: 'auto',
       quality: 'auto',
       n: 1,
     },
@@ -159,11 +159,17 @@ export const IMAGE_ASPECT_RATIOS = [
 export const GEMINI_IMAGE_RESOLUTIONS = ['1K', '2K', '4K'] as const
 
 export const DEDICATED_IMAGE_SIZES = [
+  'auto',
   '1024x1024',
   '1536x1024',
   '1024x1536',
   '1792x1024',
   '1024x1792',
+  '2048x2048',
+  '2560x1440',
+  '1440x2560',
+  '2K',
+  '4K',
 ] as const
 
 export const DEDICATED_IMAGE_QUALITIES = [

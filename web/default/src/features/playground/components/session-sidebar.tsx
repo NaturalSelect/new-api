@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   Cloud,
@@ -117,6 +117,13 @@ export function SessionSidebar({
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editingTitle, setEditingTitle] = useState('')
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const renameInputRef = useRef<HTMLInputElement>(null)
+  const editingIdRef = useRef<string | null>(null)
+  const suppressMenuReturnFocusRef = useRef(false)
+  const frozenOrderRef = useRef<Map<
+    string,
+    { bucket: SessionBucket; index: number }
+  > | null>(null)
 
   const bucketLabels: Record<SessionBucket, string> = {
     pinned: t('Pinned'),
@@ -136,7 +143,6 @@ export function SessionSidebar({
         )
       : sessions
 
-    const sorted = [...filtered].sort((a, b) => b.updatedAt - a.updatedAt)
     const buckets: Record<SessionBucket, PlaygroundSession[]> = {
       pinned: [],
       today: [],
@@ -144,15 +150,45 @@ export function SessionSidebar({
       week: [],
       older: [],
     }
-    for (const session of sorted) {
-      buckets[getSessionBucket(session)].push(session)
+    const frozenOrder = editingId ? frozenOrderRef.current : null
+    if (frozenOrder) {
+      for (const session of filtered) {
+        const entry = frozenOrder.get(session.id)
+        buckets[entry ? entry.bucket : getSessionBucket(session)].push(session)
+      }
+      for (const key of Object.keys(buckets) as SessionBucket[]) {
+        buckets[key].sort((a, b) => {
+          const posA = frozenOrder.get(a.id)
+          const posB = frozenOrder.get(b.id)
+          if (posA && posB) return posA.index - posB.index
+          if (posA) return 1
+          if (posB) return -1
+          return b.updatedAt - a.updatedAt
+        })
+      }
+    } else {
+      const sorted = [...filtered].sort((a, b) => b.updatedAt - a.updatedAt)
+      for (const session of sorted) {
+        buckets[getSessionBucket(session)].push(session)
+      }
     }
     return (
       ['pinned', 'today', 'yesterday', 'week', 'older'] as SessionBucket[]
     )
       .filter((key) => buckets[key].length > 0)
       .map((key) => ({ key, items: buckets[key] }))
-  }, [sessions, query])
+  }, [sessions, query, editingId])
+
+  useEffect(() => {
+    if (!editingId) return
+    const rafId = requestAnimationFrame(() => {
+      const input = renameInputRef.current
+      if (!input) return
+      input.focus()
+      input.select()
+    })
+    return () => cancelAnimationFrame(rafId)
+  }, [editingId])
 
   const handleNewChat = () => {
     createSession()
@@ -165,15 +201,33 @@ export function SessionSidebar({
   }
 
   const startRename = (session: PlaygroundSession) => {
+    // NOTE: Freeze sidebar ordering while renaming so finishing streams cannot move and blur the input.
+    const snapshot = new Map<string, { bucket: SessionBucket; index: number }>()
+    for (const group of groupedSessions) {
+      group.items.forEach((item, index) => {
+        snapshot.set(item.id, { bucket: group.key, index })
+      })
+    }
+    frozenOrderRef.current = snapshot
+    suppressMenuReturnFocusRef.current = true
+    editingIdRef.current = session.id
     setEditingId(session.id)
     setEditingTitle(session.title || t('New Chat'))
   }
 
+  const cancelRename = () => {
+    editingIdRef.current = null
+    frozenOrderRef.current = null
+    setEditingId(null)
+  }
+
   const commitRename = () => {
-    if (editingId) {
-      renameSession(editingId, editingTitle)
-      setEditingId(null)
-    }
+    const targetId = editingIdRef.current
+    if (!targetId) return
+    editingIdRef.current = null
+    frozenOrderRef.current = null
+    renameSession(targetId, editingTitle)
+    setEditingId(null)
   }
 
   const handleExport = async () => {
@@ -306,13 +360,20 @@ export function SessionSidebar({
                   >
                     {isEditing ? (
                       <Input
+                        ref={renameInputRef}
                         autoFocus
                         value={editingTitle}
                         onChange={(e) => setEditingTitle(e.target.value)}
                         onBlur={commitRename}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter') commitRename()
-                          if (e.key === 'Escape') setEditingId(null)
+                          if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                            e.preventDefault()
+                            commitRename()
+                          }
+                          if (e.key === 'Escape') {
+                            e.preventDefault()
+                            cancelRename()
+                          }
                         }}
                         className='h-6 flex-1 rounded px-1.5 text-xs'
                       />
@@ -365,7 +426,18 @@ export function SessionSidebar({
                           >
                             <MoreHorizontal className='size-3.5' />
                           </DropdownMenuTrigger>
-                          <DropdownMenuContent align='end' className='w-36'>
+                          <DropdownMenuContent
+                            align='end'
+                            className='w-36'
+                            finalFocus={() => {
+                              // NOTE: Prevent menu unmount from returning focus to the composer and blurring the rename input.
+                              if (suppressMenuReturnFocusRef.current) {
+                                suppressMenuReturnFocusRef.current = false
+                                return false
+                              }
+                              return true
+                            }}
+                          >
                             <DropdownMenuItem
                               onClick={() => togglePinSession(session.id)}
                             >

@@ -82,8 +82,16 @@ func GetEndpointTypesByChannelType(channelType int, modelName string) []constant
 		}
 	}
 	if IsImageGenerationModel(modelName) {
-		// add to first
-		endpointTypes = append([]constant.EndpointType{constant.EndpointTypeImageGeneration}, endpointTypes...)
+		hasImageEndpoint := false
+		for _, et := range endpointTypes {
+			if et == constant.EndpointTypeImageGeneration {
+				hasImageEndpoint = true
+				break
+			}
+		}
+		if !hasImageEndpoint {
+			endpointTypes = append([]constant.EndpointType{constant.EndpointTypeImageGeneration}, endpointTypes...)
+		}
 	}
 	return endpointTypes
 }

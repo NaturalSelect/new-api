@@ -38,6 +38,7 @@ interface PlaygroundChatProps {
   modelMetaMap: Map<string, PlaygroundModelMeta>
   declaredToolNames: string[]
   capabilities: ModelCapabilities
+  requestMode: 'chat' | 'image'
   isGenerating: boolean
   isLoadingSession?: boolean
   onRegenerate: (messageId: string) => void
@@ -68,6 +69,7 @@ export function PlaygroundChat({
   modelMetaMap,
   declaredToolNames,
   capabilities,
+  requestMode,
   isGenerating,
   isLoadingSession = false,
   onRegenerate,
@@ -97,6 +99,7 @@ export function PlaygroundChat({
         <div className='min-h-0 flex-1 overflow-y-auto'>
           <PlaygroundWelcome
             capabilities={capabilities}
+            requestMode={requestMode}
             onSelectPrompt={onQuickPrompt}
             onSelectCreateImage={onQuickCreateImage}
             onSelectWebResearch={onQuickWebResearch}

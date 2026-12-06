@@ -49,6 +49,28 @@ func parseNonNegativeIntOption(raw string, label string) (string, error) {
 	return strconv.Itoa(value), nil
 }
 
+func parseStringListOption(raw string, label string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	var list []string
+	if trimmed == "" {
+		list = []string{}
+	} else if strings.HasPrefix(trimmed, "[") {
+		if err := common.UnmarshalJsonStr(trimmed, &list); err != nil {
+			return "", fmt.Errorf("%s格式无效，应为字符串数组", label)
+		}
+	} else {
+		list = strings.FieldsFunc(trimmed, func(r rune) bool {
+			return r == ',' || r == '，' || r == '\n' || r == '\r'
+		})
+	}
+	normalized := common.NormalizeImageModelKeywords(list)
+	encoded, err := common.Marshal(normalized)
+	if err != nil {
+		return "", err
+	}
+	return string(encoded), nil
+}
+
 func isPaymentComplianceOptionKey(key string) bool {
 	return strings.HasPrefix(key, "payment_setting.compliance_")
 }
@@ -345,6 +367,16 @@ func UpdateOption(c *gin.Context) {
 			return
 		}
 		option.Value = normalizedTTL
+	case "playground_setting.image_model_keywords":
+		normalizedKeywords, parseErr := parseStringListOption(option.Value.(string), "Playground 图像模型关键字")
+		if parseErr != nil {
+			c.JSON(http.StatusOK, gin.H{
+				"success": false,
+				"message": parseErr.Error(),
+			})
+			return
+		}
+		option.Value = normalizedKeywords
 	case "console_setting.api_info":
 		err = console_setting.ValidateConsoleSettings(option.Value.(string), "ApiInfo")
 		if err != nil {

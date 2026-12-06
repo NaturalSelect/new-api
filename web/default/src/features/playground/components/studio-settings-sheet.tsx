@@ -49,13 +49,17 @@ import {
   GEMINI_IMAGE_RESOLUTIONS,
   IMAGE_ASPECT_RATIOS,
 } from '../constants'
-import { formatContextLength } from '../lib/model-capabilities'
+import {
+  formatContextLength,
+  resolveEffectiveRequestMode,
+} from '../lib/model-capabilities'
 import { usePlaygroundStore } from '../store/use-playground-store'
 import type {
   GroupOption,
   ModelCapabilities,
   ParameterEnabled,
   PlaygroundModelMeta,
+  PlaygroundRequestMode,
   SessionConfig,
   ThinkingEffort,
   ThinkingMode,
@@ -281,6 +285,27 @@ export function StudioSettingsSheet({
     }))
   }
 
+  const effectiveMode = resolveEffectiveRequestMode(
+    capabilities,
+    config.requestMode
+  )
+  const isImageApiMode = effectiveMode === 'image'
+
+  const requestModeItems = useMemo(
+    () => [
+      {
+        value: 'auto',
+        label:
+          capabilities.defaultRequestMode === 'image'
+            ? `${t('Auto')} (${t('Image')})`
+            : `${t('Auto')} (${t('Chat')})`,
+      },
+      { value: 'chat', label: t('Chat') },
+      { value: 'image', label: t('Image') },
+    ],
+    [capabilities.defaultRequestMode, t]
+  )
+
   const ctxLabel = formatContextLength(capabilities.contextLength)
   const maxOutLabel = formatContextLength(capabilities.maxOutputTokens)
 
@@ -330,6 +355,11 @@ export function StudioSettingsSheet({
                 {maxOutLabel && (
                   <Badge variant='outline' className='text-[10px]'>
                     {t('Max Out')}: {maxOutLabel}
+                  </Badge>
+                )}
+                {capabilities.supportsDualMode && (
+                  <Badge variant='outline' className='text-[10px]'>
+                    {t('Chat + Image')}
                   </Badge>
                 )}
                 {capabilities.supportsNativeImageOutput && (
@@ -386,6 +416,37 @@ export function StudioSettingsSheet({
                 </div>
               </div>
 
+              {capabilities.supportsDualMode && (
+                <div className='space-y-1.5'>
+                  <Label className='text-xs font-medium'>{t('API Mode')}</Label>
+                  <Select
+                    items={requestModeItems}
+                    value={config.requestMode ?? 'auto'}
+                    disabled={isGenerating}
+                    onValueChange={(v) => {
+                      if (v) {
+                        onUpdateConfig({
+                          requestMode: v as PlaygroundRequestMode,
+                        })
+                      }
+                    }}
+                  >
+                    <SelectTrigger size='sm' className='w-full text-xs'>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent alignItemWithTrigger={false}>
+                      <SelectGroup>
+                        {requestModeItems.map((item) => (
+                          <SelectItem key={item.value} value={item.value}>
+                            {item.label}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+
               {groups.length > 0 && (
                 <div className='space-y-1.5'>
                   <Label className='text-xs font-medium'>{t('Group')}</Label>
@@ -414,7 +475,7 @@ export function StudioSettingsSheet({
             </section>
 
             {/* System Instructions (chat models only) */}
-            {!capabilities.isDedicatedImageModel && (
+            {!isImageApiMode && (
               <>
                 <Separator />
                 <section ref={systemRef} className='space-y-2'>
@@ -452,7 +513,7 @@ export function StudioSettingsSheet({
             )}
 
             {/* Image Settings */}
-            {capabilities.supportsImageGeneration && (
+            {(isImageApiMode || capabilities.supportsNativeImageOutput) && (
               <>
                 <Separator />
                 <section ref={imageRef} className='space-y-3'>
@@ -460,7 +521,7 @@ export function StudioSettingsSheet({
                     {t('Image Settings')}
                   </h3>
 
-                  {capabilities.supportsNativeImageOutput ? (
+                  {!isImageApiMode && capabilities.supportsNativeImageOutput ? (
                     <div className='grid grid-cols-2 gap-3'>
                       <div className='space-y-1.5'>
                         <Label className='text-xs'>{t('Aspect Ratio')}</Label>
@@ -631,7 +692,7 @@ export function StudioSettingsSheet({
             )}
 
             {/* Thinking Controls */}
-            {!capabilities.isDedicatedImageModel && (
+            {!isImageApiMode && (
               <>
                 <Separator />
                 <section ref={thinkingRef} className='space-y-3'>
@@ -761,7 +822,7 @@ export function StudioSettingsSheet({
             )}
 
             {/* Tools (chat models only) */}
-            {!capabilities.isDedicatedImageModel && (
+            {!isImageApiMode && (
               <>
                 <Separator />
                 <section ref={toolsRef} className='space-y-4'>
@@ -912,7 +973,7 @@ export function StudioSettingsSheet({
             )}
 
             {/* Generation Parameters (chat models only) */}
-            {!capabilities.isDedicatedImageModel && (
+            {!isImageApiMode && (
               <>
                 <Separator />
                 <section ref={parametersRef} className='space-y-4'>

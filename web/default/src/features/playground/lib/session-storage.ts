@@ -183,9 +183,16 @@ function normalizeSessionConfig(
 ): SessionConfig {
   const base = createDefaultSessionConfig()
   if (!partial) return base
+  const requestMode =
+    partial.requestMode === 'chat' ||
+    partial.requestMode === 'image' ||
+    partial.requestMode === 'auto'
+      ? partial.requestMode
+      : 'auto'
   return {
     ...base,
     ...partial,
+    requestMode,
     parameterEnabled: {
       ...base.parameterEnabled,
       ...(partial.parameterEnabled ?? {}),

@@ -40,11 +40,17 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { usePlaygroundStore } from '../store/use-playground-store'
-import type { GroupOption, PlaygroundModelMeta, SessionConfig } from '../types'
+import type {
+  GroupOption,
+  PlaygroundModelMeta,
+  PlaygroundRequestMode,
+  SessionConfig,
+} from '../types'
 import { type ModelCategoryFilter, ModelPicker } from './model-picker'
 
 interface PlaygroundHeaderProps {
   models: PlaygroundModelMeta[]
+  imageModelKeywords?: readonly string[]
   groups: GroupOption[]
   config: SessionConfig
   hasMessages: boolean
@@ -54,7 +60,10 @@ interface PlaygroundHeaderProps {
   onModelPickerOpenChange: (open: boolean) => void
   modelPickerCategory: ModelCategoryFilter
   onModelPickerCategoryChange: (cat: ModelCategoryFilter) => void
-  onSelectModel: (modelName: string) => void
+  onSelectModel: (
+    modelName: string,
+    preferredMode?: PlaygroundRequestMode
+  ) => void
   onSelectGroup: (group: string) => void
   onNewChat: () => void
 }
@@ -74,6 +83,7 @@ function countActiveStudioControls(config: SessionConfig): number {
 
 export function PlaygroundHeader({
   models,
+  imageModelKeywords,
   groups,
   config,
   hasMessages,
@@ -127,7 +137,9 @@ export function PlaygroundHeader({
 
         <ModelPicker
           models={models}
+          imageModelKeywords={imageModelKeywords}
           selectedModel={config.model}
+          requestMode={config.requestMode}
           onSelectModel={onSelectModel}
           open={modelPickerOpen}
           onOpenChange={onModelPickerOpenChange}

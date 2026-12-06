@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { nanoid } from 'nanoid'
 import { api, getCommonHeaders } from '@/lib/api'
+import { DEFAULT_IMAGE_MODEL_KEYWORDS } from './lib/model-capabilities'
 import { API_ENDPOINTS } from './constants'
 import type {
   ChatCompletionChunkWire,
@@ -89,14 +90,25 @@ function extractApiError(
   }
 }
 
-export async function getPlaygroundModels(): Promise<PlaygroundModelMeta[]> {
+export interface PlaygroundModelsResult {
+  models: PlaygroundModelMeta[]
+  imageModelKeywords: string[]
+}
+
+export async function getPlaygroundModels(): Promise<PlaygroundModelsResult> {
   try {
     const res = await api.get(API_ENDPOINTS.USER_MODELS_META, {
       skipErrorHandler: true,
       skipBusinessError: true,
     })
     if (res.data?.success && Array.isArray(res.data.data)) {
-      return res.data.data as PlaygroundModelMeta[]
+      const imageModelKeywords = Array.isArray(res.data.image_model_keywords)
+        ? (res.data.image_model_keywords as string[])
+        : [...DEFAULT_IMAGE_MODEL_KEYWORDS]
+      return {
+        models: res.data.data as PlaygroundModelMeta[],
+        imageModelKeywords,
+      }
     }
   } catch {
     // Fallback to plain model names if metadata endpoint is unavailable
@@ -104,9 +116,12 @@ export async function getPlaygroundModels(): Promise<PlaygroundModelMeta[]> {
 
   const res = await api.get(API_ENDPOINTS.USER_MODELS)
   if (!res.data?.success || !Array.isArray(res.data.data)) {
-    return []
+    return { models: [], imageModelKeywords: [...DEFAULT_IMAGE_MODEL_KEYWORDS] }
   }
-  return (res.data.data as string[]).map((name) => ({ model_name: name }))
+  return {
+    models: (res.data.data as string[]).map((name) => ({ model_name: name })),
+    imageModelKeywords: [...DEFAULT_IMAGE_MODEL_KEYWORDS],
+  }
 }
 
 export async function getUserGroups(): Promise<GroupOption[]> {

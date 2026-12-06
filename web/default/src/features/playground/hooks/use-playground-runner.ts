@@ -28,7 +28,10 @@ import {
   streamChatCompletion,
 } from '../api'
 import { MESSAGE_STATUS } from '../constants'
-import { resolveModelCapabilities } from '../lib/model-capabilities'
+import {
+  resolveEffectiveRequestMode,
+  resolveModelCapabilities,
+} from '../lib/model-capabilities'
 import {
   buildChatCompletionPayload,
   buildImageEditFormData,
@@ -57,10 +60,12 @@ import type {
 
 interface UsePlaygroundRunnerOptions {
   modelMetaMap: Map<string, PlaygroundModelMeta>
+  imageModelKeywords?: readonly string[]
 }
 
 export function usePlaygroundRunner({
   modelMetaMap,
+  imageModelKeywords,
 }: UsePlaygroundRunnerOptions) {
   const { t } = useTranslation()
   const [runningSessionIds, setRunningSessionIds] = useState<Set<string>>(
@@ -122,7 +127,15 @@ export function usePlaygroundRunner({
 
       const updateVersion = usePlaygroundStore.getState().updateVersion
       const meta = modelMetaMap.get(config.model)
-      const capabilities = resolveModelCapabilities(meta, config.model)
+      const capabilities = resolveModelCapabilities(
+        meta,
+        config.model,
+        imageModelKeywords
+      )
+      const effectiveMode = resolveEffectiveRequestMode(
+        capabilities,
+        config.requestMode
+      )
 
       const controller = new AbortController()
       controllersRef.current.set(sessionId, controller)
@@ -133,8 +146,8 @@ export function usePlaygroundRunner({
       let reasoningDuration = 0
 
       try {
-        // Dedicated image models -> /pg/images/generations or /pg/images/edits
-        if (capabilities.isDedicatedImageModel) {
+        // Image API mode -> /pg/images/generations or /pg/images/edits
+        if (effectiveMode === 'image') {
           const lastUser = [...historyMessages]
             .reverse()
             .find((m) => m.role === 'user')
@@ -483,7 +496,13 @@ export function usePlaygroundRunner({
         }
       }
     },
-    [modelMetaMap, markSessionRunning, unmarkSessionRunning, t]
+    [
+      modelMetaMap,
+      imageModelKeywords,
+      markSessionRunning,
+      unmarkSessionRunning,
+      t,
+    ]
   )
 
   const sendMessage = useCallback(

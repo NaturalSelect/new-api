@@ -95,6 +95,7 @@ export function createDefaultSessionConfig(
   return {
     model: '',
     group: DEFAULT_GROUP,
+    requestMode: 'auto',
     systemInstruction: '',
     stream: true,
     temperature: 1.0,

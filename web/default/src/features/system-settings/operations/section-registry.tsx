@@ -252,6 +252,8 @@ const OPERATIONS_SECTIONS = [
             settings['playground_setting.max_sessions_per_user'] ?? 500,
           'playground_setting.session_ttl_days':
             settings['playground_setting.session_ttl_days'] ?? 0,
+          'playground_setting.image_model_keywords':
+            settings['playground_setting.image_model_keywords'] ?? [],
         }}
       />
     ),

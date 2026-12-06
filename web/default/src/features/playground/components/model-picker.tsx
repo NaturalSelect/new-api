@@ -23,6 +23,7 @@ import {
   CornerDownLeft,
   Eye,
   ImageIcon,
+  MessageSquare,
   Sparkles,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -45,17 +46,23 @@ import {
 } from '@/components/ui/popover'
 import {
   formatContextLength,
+  resolveEffectiveRequestMode,
   resolveModelCapabilities,
   resolveModelIcon,
 } from '../lib/model-capabilities'
-import type { PlaygroundModelMeta } from '../types'
+import type { PlaygroundModelMeta, PlaygroundRequestMode } from '../types'
 
 export type ModelCategoryFilter = 'all' | 'chat' | 'image'
 
 interface ModelPickerProps {
   models: PlaygroundModelMeta[]
+  imageModelKeywords?: readonly string[]
   selectedModel: string
-  onSelectModel: (modelName: string) => void
+  requestMode?: PlaygroundRequestMode
+  onSelectModel: (
+    modelName: string,
+    preferredMode?: PlaygroundRequestMode
+  ) => void
   open?: boolean
   onOpenChange?: (open: boolean) => void
   categoryFilter?: ModelCategoryFilter
@@ -65,7 +72,9 @@ interface ModelPickerProps {
 
 export function ModelPicker({
   models,
+  imageModelKeywords,
   selectedModel,
+  requestMode = 'auto',
   onSelectModel,
   open: controlledOpen,
   onOpenChange: controlledOnOpenChange,
@@ -91,10 +100,25 @@ export function ModelPicker({
     }
   }
 
-  const selectModel = (modelName: string) => {
+  const selectModel = (
+    modelName: string,
+    caps?: ReturnType<typeof resolveModelCapabilities>
+  ) => {
     const trimmed = modelName.trim()
     if (!trimmed) return
-    onSelectModel(trimmed)
+    const resolvedCaps =
+      caps ??
+      resolveModelCapabilities(
+        models.find((m) => m.model_name === trimmed) ?? null,
+        trimmed,
+        imageModelKeywords
+      )
+    let preferredMode: PlaygroundRequestMode = 'auto'
+    if (resolvedCaps.supportsDualMode) {
+      if (category === 'image') preferredMode = 'image'
+      else if (category === 'chat') preferredMode = 'chat'
+    }
+    onSelectModel(trimmed, preferredMode)
     setSearch('')
     setOpen(false)
   }
@@ -107,8 +131,18 @@ export function ModelPicker({
   const isCustomSelected = Boolean(selectedModel && !selectedMeta)
 
   const selectedCaps = useMemo(
-    () => resolveModelCapabilities(selectedMeta, selectedModel),
-    [selectedMeta, selectedModel]
+    () =>
+      resolveModelCapabilities(
+        selectedMeta,
+        selectedModel,
+        imageModelKeywords
+      ),
+    [selectedMeta, selectedModel, imageModelKeywords]
+  )
+
+  const selectedEffectiveMode = useMemo(
+    () => resolveEffectiveRequestMode(selectedCaps, requestMode),
+    [selectedCaps, requestMode]
   )
 
   const selectedIcon = useMemo(
@@ -127,9 +161,13 @@ export function ModelPicker({
     >()
 
     for (const meta of models) {
-      const caps = resolveModelCapabilities(meta, meta.model_name)
+      const caps = resolveModelCapabilities(
+        meta,
+        meta.model_name,
+        imageModelKeywords
+      )
       if (category === 'image' && !caps.supportsImageGeneration) continue
-      if (category === 'chat' && caps.isDedicatedImageModel) continue
+      if (category === 'chat' && !caps.supportsChat) continue
 
       const icon = resolveModelIcon(meta.model_name, meta)
       const groupName = meta.vendor_name || icon.label || 'Other'
@@ -151,7 +189,7 @@ export function ModelPicker({
       if (idxB !== -1) return 1
       return a.localeCompare(b)
     })
-  }, [models, category])
+  }, [models, category, imageModelKeywords])
 
   const trimmedSearch = search.trim()
   const searchQuery = trimmedSearch.toLowerCase()
@@ -221,8 +259,24 @@ export function ModelPicker({
             variant='secondary'
             className='hidden h-5 gap-1 rounded-full px-1.5 text-[10px] font-normal sm:inline-flex'
           >
-            <ImageIcon className='size-2.5' />
-            {selectedCaps.isDedicatedImageModel ? t('Image') : t('Native')}
+            {selectedCaps.supportsDualMode ? (
+              selectedEffectiveMode === 'image' ? (
+                <>
+                  <ImageIcon className='size-2.5' />
+                  {t('Image')}
+                </>
+              ) : (
+                <>
+                  <MessageSquare className='size-2.5' />
+                  {t('Chat')}
+                </>
+              )
+            ) : (
+              <>
+                <ImageIcon className='size-2.5' />
+                {selectedCaps.isDedicatedImageModel ? t('Image') : t('Native')}
+              </>
+            )}
           </Badge>
         )}
         <ChevronDown className='text-muted-foreground size-3.5 shrink-0' />
@@ -309,7 +363,7 @@ export function ModelPicker({
                       key={meta.model_name}
                       value={`${meta.model_name} ${groupName} ${meta.tags ?? ''}`}
                       data-checked={isSelected}
-                      onSelect={() => selectModel(meta.model_name)}
+                      onSelect={() => selectModel(meta.model_name, caps)}
                       className='flex items-center gap-2 py-2'
                     >
                       <div className='flex min-w-0 flex-1 items-center gap-2'>
@@ -325,6 +379,14 @@ export function ModelPicker({
                         </span>
                       </div>
                       <div className='flex shrink-0 items-center gap-1'>
+                        {caps.supportsDualMode && (
+                          <span
+                            title={t('Chat')}
+                            className='bg-muted text-muted-foreground inline-flex size-5 items-center justify-center rounded'
+                          >
+                            <MessageSquare className='size-3' />
+                          </span>
+                        )}
                         {caps.supportsImageGeneration && (
                           <span
                             title={t('Image Generation')}

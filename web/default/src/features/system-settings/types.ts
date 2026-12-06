@@ -362,6 +362,7 @@ export type OperationsSettings = {
   'openrouter_catalog_setting.proxy': string
   'playground_setting.max_sessions_per_user': number
   'playground_setting.session_ttl_days': number
+  'playground_setting.image_model_keywords': string[]
 }
 
 export type SecuritySettings = {

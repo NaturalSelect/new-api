@@ -40,3 +40,28 @@ func TestGetEndpointTypesByChannelTypeGeminiSpecialModels(t *testing.T) {
 		})
 	}
 }
+
+func TestImageGenerationModelKeywordsConfigurable(t *testing.T) {
+	orig := GetImageGenerationModels()
+	t.Cleanup(func() {
+		SetImageGenerationModels(orig)
+	})
+
+	require.True(t, IsImageGenerationModel("qwen-image-plus"))
+	require.True(t, IsImageGenerationModel("z-image-turbo"))
+	require.True(t, IsImageGenerationModel("seedream-4.0"))
+	require.True(t, IsImageGenerationModel("nano-banana-pro"))
+	require.True(t, IsImageGenerationModel("grok-imagine-v1"))
+	require.False(t, IsImageGenerationModel("gpt-5"))
+	require.False(t, IsImageGenerationModel("gemini-2.5-pro"))
+
+	SetImageGenerationModels([]string{"  Custom-Art ", "prefix:draw-", "custom-art", ""})
+	require.Equal(t, []string{"custom-art", "prefix:draw-"}, GetImageGenerationModels())
+	require.True(t, IsImageGenerationModel("my-custom-art-v2"))
+	require.True(t, IsImageGenerationModel("draw-fast"))
+	require.False(t, IsImageGenerationModel("other-draw-fast"))
+	require.False(t, IsImageGenerationModel("flux-pro"))
+
+	endpoints := GetEndpointTypesByChannelType(constant.ChannelTypeOpenAI, "my-custom-art-v2")
+	require.Equal(t, []constant.EndpointType{constant.EndpointTypeImageGeneration, constant.EndpointTypeOpenAI}, endpoints)
+}

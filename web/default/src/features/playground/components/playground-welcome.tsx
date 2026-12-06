@@ -30,6 +30,7 @@ import type { ModelCapabilities } from '../types'
 
 interface PlaygroundWelcomeProps {
   capabilities: ModelCapabilities
+  requestMode: 'chat' | 'image'
   onSelectPrompt: (prompt: string) => void
   onSelectCreateImage: () => void
   onSelectWebResearch: (prompt: string) => void
@@ -38,6 +39,7 @@ interface PlaygroundWelcomeProps {
 
 export function PlaygroundWelcome({
   capabilities,
+  requestMode,
   onSelectPrompt,
   onSelectCreateImage,
   onSelectWebResearch,
@@ -46,8 +48,10 @@ export function PlaygroundWelcome({
   const { t } = useTranslation()
   const user = useAuthStore((s) => s.auth.user)
   const displayName = user?.display_name || user?.username || ''
+  const isImageApiMode =
+    requestMode === 'image' || capabilities.isDedicatedImageModel
 
-  const quickActions = capabilities.isDedicatedImageModel
+  const quickActions = isImageApiMode
     ? [
         {
           id: 'image',
@@ -125,7 +129,7 @@ export function PlaygroundWelcome({
             : t('Hello!')}
         </h1>
         <p className='text-muted-foreground mt-2 max-w-md text-sm sm:text-base'>
-          {capabilities.isDedicatedImageModel
+          {isImageApiMode
             ? t('Describe the image you want to create or attach one to edit.')
             : t('Where should we start today?')}
         </p>

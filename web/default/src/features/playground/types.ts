@@ -160,9 +160,12 @@ export interface ImageConfig {
   n: number
 }
 
+export type PlaygroundRequestMode = 'auto' | 'chat' | 'image'
+
 export interface SessionConfig {
   model: string
   group: string
+  requestMode?: PlaygroundRequestMode
   systemInstruction: string
   stream: boolean
   temperature: number
@@ -210,6 +213,10 @@ export interface PlaygroundModelMeta {
 
 export interface ModelCapabilities {
   providerFamily: ProviderFamily
+  supportsChat: boolean
+  supportsImageApi: boolean
+  supportsDualMode: boolean
+  defaultRequestMode: 'chat' | 'image'
   isDedicatedImageModel: boolean
   supportsNativeImageOutput: boolean
   supportsImageGeneration: boolean

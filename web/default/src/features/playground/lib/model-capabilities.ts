@@ -20,13 +20,14 @@ import { resolveModelProvider } from '@/lib/model-provider'
 import type {
   ModelCapabilities,
   PlaygroundModelMeta,
+  PlaygroundRequestMode,
   ProviderFamily,
 } from '../types'
 
-const DEDICATED_IMAGE_PATTERNS = [
-  'imagen',
+export const DEFAULT_IMAGE_MODEL_KEYWORDS: readonly string[] = [
   'dall-e',
   'gpt-image',
+  'imagen',
   'flux',
   'stable-diffusion',
   'sdxl',
@@ -35,12 +36,31 @@ const DEDICATED_IMAGE_PATTERNS = [
   'recraft',
   'cogview',
   'wanx',
+  'wan2.6-t2i',
+  'wan2.6-image',
+  'wan2.7-image',
   'seedream',
   'kolors',
   'midjourney',
   'mj_',
   'playground-v',
   'grok-2-image',
+  'grok-imagine',
+  'nai-diffusion',
+  'qwen-image',
+  'z-image',
+  'jimeng',
+  'kling-image',
+  'hunyuan-image',
+  'doubao-image',
+  'hidream',
+  'step-1x',
+  'nano-banana',
+  'sora-image',
+  'sora_image',
+  'ernie-irag',
+  'luma-photon',
+  'bria-',
 ]
 
 const CHAT_ENDPOINT_TYPES = new Set([
@@ -49,6 +69,31 @@ const CHAT_ENDPOINT_TYPES = new Set([
   'gemini',
   'anthropic',
 ])
+
+const IMAGE_ENDPOINT_TYPES = new Set([
+  'image-generation',
+  'openai-image',
+  'images',
+])
+
+export function matchesImageModelKeyword(
+  modelId: string,
+  keywords: readonly string[] = DEFAULT_IMAGE_MODEL_KEYWORDS
+): boolean {
+  const lower = modelId.trim().toLowerCase()
+  if (!lower) return false
+  for (const raw of keywords) {
+    const pattern = raw.trim().toLowerCase()
+    if (!pattern) continue
+    if (pattern.startsWith('prefix:')) {
+      const prefix = pattern.slice('prefix:'.length).trim()
+      if (prefix && lower.startsWith(prefix)) return true
+      continue
+    }
+    if (lower.includes(pattern)) return true
+  }
+  return false
+}
 
 const THINKING_PATTERNS = [
   'gemini-2.5',
@@ -135,7 +180,8 @@ export function resolveModelIcon(
 
 export function resolveModelCapabilities(
   meta: PlaygroundModelMeta | null | undefined,
-  modelId: string
+  modelId: string,
+  imageModelKeywords: readonly string[] = DEFAULT_IMAGE_MODEL_KEYWORDS
 ): ModelCapabilities {
   const lower = modelId.toLowerCase()
   const providerFamily = detectProviderFamily(modelId, meta)
@@ -148,33 +194,55 @@ export function resolveModelCapabilities(
   const caps = (meta?.capabilities ?? []).map((c) => c.toLowerCase())
 
   const hasChatEndpoint = endpoints.some((e) => CHAT_ENDPOINT_TYPES.has(e))
-  const hasImageEndpoint = endpoints.some(
-    (e) => e === 'image-generation' || e === 'openai-image' || e === 'images'
+  const hasImageEndpoint = endpoints.some((e) => IMAGE_ENDPOINT_TYPES.has(e))
+  const matchesImageKeyword = matchesImageModelKeyword(
+    modelId,
+    imageModelKeywords
   )
 
-  const matchesDedicatedImageName = DEDICATED_IMAGE_PATTERNS.some((p) =>
-    lower.includes(p)
-  )
+  const outputsImage = outputs.includes('image')
+  const outputsText = outputs.includes('text')
 
   const supportsNativeImageOutput = Boolean(
     meta?.supports_native_image ||
       (lower.includes('gemini') && lower.includes('image')) ||
-      (!matchesDedicatedImageName &&
-        outputs.includes('image') &&
-        (hasChatEndpoint || outputs.includes('text')))
+      (!matchesImageKeyword && outputsImage && outputsText)
   )
 
-  const isDedicatedImageModel =
-    !supportsNativeImageOutput &&
-    ((hasImageEndpoint && !hasChatEndpoint) || matchesDedicatedImageName)
+  const isPureImageModality =
+    outputsImage && !outputsText && !supportsNativeImageOutput
 
-  const supportsImageGeneration =
-    isDedicatedImageModel || supportsNativeImageOutput
+  const supportsImageApi =
+    hasImageEndpoint ||
+    (!supportsNativeImageOutput && (matchesImageKeyword || isPureImageModality))
+
+  const supportsChat =
+    hasChatEndpoint ||
+    supportsNativeImageOutput ||
+    (!hasImageEndpoint && !supportsImageApi)
+
+  const supportsDualMode = supportsChat && supportsImageApi
+  const isDedicatedImageModel = supportsImageApi && !supportsChat
+  const supportsImageGeneration = supportsImageApi || supportsNativeImageOutput
+
+  const firstEndpoint = endpoints[0]
+  const firstIsImageEndpoint = firstEndpoint
+    ? IMAGE_ENDPOINT_TYPES.has(firstEndpoint)
+    : false
+
+  let defaultRequestMode: 'chat' | 'image' = 'chat'
+  if (isDedicatedImageModel) {
+    defaultRequestMode = 'image'
+  } else if (supportsDualMode && !supportsNativeImageOutput) {
+    if (firstIsImageEndpoint || matchesImageKeyword || isPureImageModality) {
+      defaultRequestMode = 'image'
+    }
+  }
 
   // NOTE: Imagen and DALL-E 3 only support text-to-image generation, whereas gpt-image / dall-e-2 / Flux / Gemini native image models support image editing.
   const supportsImageEdits = supportsNativeImageOutput
     ? true
-    : isDedicatedImageModel &&
+    : supportsImageApi &&
       !lower.includes('imagen') &&
       !lower.includes('dall-e-3')
 
@@ -219,6 +287,10 @@ export function resolveModelCapabilities(
 
   return {
     providerFamily,
+    supportsChat,
+    supportsImageApi,
+    supportsDualMode,
+    defaultRequestMode,
     isDedicatedImageModel,
     supportsNativeImageOutput,
     supportsImageGeneration,
@@ -232,6 +304,19 @@ export function resolveModelCapabilities(
     contextLength: meta?.context_length || undefined,
     maxOutputTokens: meta?.max_output_tokens || undefined,
   }
+}
+
+export function resolveEffectiveRequestMode(
+  capabilities: ModelCapabilities,
+  configuredMode?: PlaygroundRequestMode
+): 'chat' | 'image' {
+  if (capabilities.isDedicatedImageModel) return 'image'
+  if (!capabilities.supportsImageApi) return 'chat'
+  if (configuredMode === 'chat' && capabilities.supportsChat) return 'chat'
+  if (configuredMode === 'image' && capabilities.supportsImageApi) {
+    return 'image'
+  }
+  return capabilities.defaultRequestMode
 }
 
 export function formatContextLength(tokens?: number): string | null {

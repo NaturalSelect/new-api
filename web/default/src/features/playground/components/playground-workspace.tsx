@@ -24,7 +24,11 @@ import { useAuthStore } from '@/stores/auth-store'
 import { getPlaygroundModels, getUserGroups } from '../api'
 import { usePlaygroundRunner } from '../hooks/use-playground-runner'
 import { createRemoteImageAttachment } from '../lib/media-utils'
-import { resolveModelCapabilities } from '../lib/model-capabilities'
+import {
+  DEFAULT_IMAGE_MODEL_KEYWORDS,
+  resolveEffectiveRequestMode,
+  resolveModelCapabilities,
+} from '../lib/model-capabilities'
 import { usePlaygroundStore } from '../store/use-playground-store'
 import type { PlaygroundModelMeta } from '../types'
 import type { ModelCategoryFilter } from './model-picker'
@@ -67,11 +71,14 @@ export function PlaygroundWorkspace() {
     useState<ModelCategoryFilter>('all')
   const prevUserIdRef = useRef<number | null | undefined>(undefined)
 
-  const { data: models = [] } = useQuery({
+  const { data: modelsPayload } = useQuery({
     queryKey: ['playground', 'models-meta'],
     queryFn: getPlaygroundModels,
     staleTime: 60_000,
   })
+  const models = modelsPayload?.models ?? []
+  const imageModelKeywords =
+    modelsPayload?.imageModelKeywords ?? DEFAULT_IMAGE_MODEL_KEYWORDS
 
   const { data: groups = [] } = useQuery({
     queryKey: ['playground', 'user-groups'],
@@ -98,8 +105,17 @@ export function PlaygroundWorkspace() {
   )
   const activeModelMeta = modelMetaMap.get(activeConfig.model) ?? null
   const capabilities = useMemo(
-    () => resolveModelCapabilities(activeModelMeta, activeConfig.model),
-    [activeModelMeta, activeConfig.model]
+    () =>
+      resolveModelCapabilities(
+        activeModelMeta,
+        activeConfig.model,
+        imageModelKeywords
+      ),
+    [activeModelMeta, activeConfig.model, imageModelKeywords]
+  )
+  const effectiveRequestMode = useMemo(
+    () => resolveEffectiveRequestMode(capabilities, activeConfig.requestMode),
+    [capabilities, activeConfig.requestMode]
   )
 
   // NOTE: Only pick a default model when empty so manually entered models are preserved even if absent from metadata.
@@ -116,16 +132,24 @@ export function PlaygroundWorkspace() {
       models.find((m) => m.model_name.toLowerCase().includes('gemini-2.5')) ??
       models.find((m) => m.model_name.toLowerCase().includes('gemini')) ??
       models.find(
-        (m) => !resolveModelCapabilities(m, m.model_name).isDedicatedImageModel
+        (m) =>
+          !resolveModelCapabilities(m, m.model_name, imageModelKeywords)
+            .supportsImageApi
+      ) ??
+      models.find(
+        (m) =>
+          resolveModelCapabilities(m, m.model_name, imageModelKeywords)
+            .supportsChat
       ) ??
       models[0]
     if (preferred) {
-      updateSessionConfig({ model: preferred.model_name })
+      updateSessionConfig({ model: preferred.model_name, requestMode: 'auto' })
     }
   }, [
     hydrated,
     isActiveSessionLoading,
     models,
+    imageModelKeywords,
     activeConfig.model,
     updateSessionConfig,
   ])
@@ -159,7 +183,7 @@ export function PlaygroundWorkspace() {
     continueAfterToolSubmit,
     stopGeneration,
     stopAllGenerations,
-  } = usePlaygroundRunner({ modelMetaMap })
+  } = usePlaygroundRunner({ modelMetaMap, imageModelKeywords })
 
   useEffect(() => {
     if (
@@ -256,11 +280,17 @@ export function PlaygroundWorkspace() {
   )
 
   const handleSwitchToImageModel = useCallback(() => {
+    if (capabilities.supportsDualMode && effectiveRequestMode !== 'image') {
+      updateSessionConfig({ requestMode: 'image' })
+      return
+    }
     if (capabilities.supportsImageGeneration) {
       return
     }
     const imageModels = models.filter(
-      (m) => resolveModelCapabilities(m, m.model_name).supportsImageGeneration
+      (m) =>
+        resolveModelCapabilities(m, m.model_name, imageModelKeywords)
+          .supportsImageGeneration
     )
     if (imageModels.length === 0) {
       toast.info(t('No image-capable models are available in your account'))
@@ -268,11 +298,21 @@ export function PlaygroundWorkspace() {
     }
     // Prefer Gemini native image model if available, otherwise open filtered picker
     const preferredNative = imageModels.find(
-      (m) => resolveModelCapabilities(m, m.model_name).supportsNativeImageOutput
+      (m) =>
+        resolveModelCapabilities(m, m.model_name, imageModelKeywords)
+          .supportsNativeImageOutput
     )
     if (imageModels.length === 1 || preferredNative) {
       const chosen = preferredNative ?? imageModels[0]
-      updateSessionConfig({ model: chosen.model_name })
+      const chosenCaps = resolveModelCapabilities(
+        chosen,
+        chosen.model_name,
+        imageModelKeywords
+      )
+      updateSessionConfig({
+        model: chosen.model_name,
+        requestMode: chosenCaps.supportsDualMode ? 'image' : 'auto',
+      })
       toast.success(
         t('Switched to image model: {{model}}', { model: chosen.model_name })
       )
@@ -280,7 +320,15 @@ export function PlaygroundWorkspace() {
     }
     setModelPickerCategory('image')
     setModelPickerOpen(true)
-  }, [capabilities.supportsImageGeneration, models, updateSessionConfig, t])
+  }, [
+    capabilities.supportsDualMode,
+    capabilities.supportsImageGeneration,
+    effectiveRequestMode,
+    models,
+    imageModelKeywords,
+    updateSessionConfig,
+    t,
+  ])
 
   const handleQuickCreateImage = useCallback(() => {
     handleSwitchToImageModel()
@@ -290,14 +338,34 @@ export function PlaygroundWorkspace() {
   }, [handleSwitchToImageModel, setDraftText, t])
 
   const ensureChatModelSelected = useCallback(() => {
-    if (!capabilities.isDedicatedImageModel) return true
+    if (effectiveRequestMode === 'chat') return true
+    if (capabilities.supportsChat) {
+      updateSessionConfig({ requestMode: 'chat' })
+      return true
+    }
     const chatModel = models.find(
-      (m) => !resolveModelCapabilities(m, m.model_name).isDedicatedImageModel
+      (m) =>
+        resolveModelCapabilities(m, m.model_name, imageModelKeywords)
+          .supportsChat
     )
     if (!chatModel) return false
-    updateSessionConfig({ model: chatModel.model_name })
+    const chatCaps = resolveModelCapabilities(
+      chatModel,
+      chatModel.model_name,
+      imageModelKeywords
+    )
+    updateSessionConfig({
+      model: chatModel.model_name,
+      requestMode: chatCaps.supportsDualMode ? 'chat' : 'auto',
+    })
     return true
-  }, [capabilities.isDedicatedImageModel, models, updateSessionConfig])
+  }, [
+    effectiveRequestMode,
+    capabilities.supportsChat,
+    models,
+    imageModelKeywords,
+    updateSessionConfig,
+  ])
 
   const handleQuickWebResearch = useCallback(
     (prompt: string) => {
@@ -356,6 +424,7 @@ export function PlaygroundWorkspace() {
       <div className='flex min-w-0 flex-1 flex-col overflow-hidden'>
         <PlaygroundHeader
           models={models}
+          imageModelKeywords={imageModelKeywords}
           groups={groups}
           config={activeConfig}
           hasMessages={activeSession.messages.length > 0}
@@ -368,9 +437,14 @@ export function PlaygroundWorkspace() {
           }}
           modelPickerCategory={modelPickerCategory}
           onModelPickerCategoryChange={setModelPickerCategory}
-          onSelectModel={(modelName) => {
+          onSelectModel={(modelName, preferredMode) => {
             const trimmed = modelName.trim()
-            if (trimmed) updateSessionConfig({ model: trimmed })
+            if (trimmed) {
+              updateSessionConfig({
+                model: trimmed,
+                requestMode: preferredMode ?? 'auto',
+              })
+            }
           }}
           onSelectGroup={(group) => updateSessionConfig({ group })}
           onNewChat={() => createSession()}
@@ -381,6 +455,7 @@ export function PlaygroundWorkspace() {
           modelMetaMap={modelMetaMap}
           declaredToolNames={declaredToolNames}
           capabilities={capabilities}
+          requestMode={effectiveRequestMode}
           isGenerating={isActiveGenerating}
           isLoadingSession={isActiveSessionLoading}
           onRegenerate={(id) => void regenerateMessage(id, activeSession.id)}

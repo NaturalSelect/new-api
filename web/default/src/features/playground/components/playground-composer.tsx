@@ -29,6 +29,7 @@ import {
   Globe,
   ImageIcon,
   Link2,
+  MessageSquare,
   Mic,
   MicOff,
   Monitor,
@@ -76,6 +77,7 @@ import {
   fileToPlaygroundAttachment,
   formatFileSize,
 } from '../lib/media-utils'
+import { resolveEffectiveRequestMode } from '../lib/model-capabilities'
 import { usePlaygroundStore } from '../store/use-playground-store'
 import type {
   ModelCapabilities,
@@ -402,9 +404,16 @@ export function PlaygroundComposer({
     }
   }
 
+  const effectiveMode = resolveEffectiveRequestMode(
+    capabilities,
+    config.requestMode
+  )
+  const isImageApiMode = effectiveMode === 'image'
+  const showImageSettingsPopover =
+    isImageApiMode || capabilities.supportsNativeImageOutput
+
   const hasImageAttachments = attachments.some((a) => a.kind === 'image')
-  const isDedicatedEditMode =
-    capabilities.isDedicatedImageModel && hasImageAttachments
+  const isDedicatedEditMode = isImageApiMode && hasImageAttachments
   const activeFunctionsCount = config.tools.functions.filter(
     (f) => f.enabled && f.name.trim()
   ).length
@@ -537,7 +546,7 @@ export function PlaygroundComposer({
               }}
               rows={1}
               placeholder={
-                capabilities.isDedicatedImageModel
+                isImageApiMode
                   ? hasImageAttachments
                     ? t('Describe how to edit the attached image...')
                     : t('Describe the image you want to generate...')
@@ -629,8 +638,46 @@ export function PlaygroundComposer({
                 </DialogContent>
               </Dialog>
 
+              {/* Dual-mode Chat / Image API toggle */}
+              {capabilities.supportsDualMode && (
+                <div
+                  role='group'
+                  aria-label={t('API Mode')}
+                  className='bg-muted/70 inline-flex h-7 items-center rounded-full p-0.5'
+                >
+                  <button
+                    type='button'
+                    disabled={isGenerating}
+                    onClick={() => onUpdateConfig({ requestMode: 'chat' })}
+                    className={cn(
+                      'inline-flex h-6 items-center gap-1 rounded-full px-2 text-xs font-medium transition-colors',
+                      !isImageApiMode
+                        ? 'bg-background text-foreground shadow-2xs'
+                        : 'text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    <MessageSquare className='size-3' />
+                    <span className='hidden sm:inline'>{t('Chat')}</span>
+                  </button>
+                  <button
+                    type='button'
+                    disabled={isGenerating}
+                    onClick={() => onUpdateConfig({ requestMode: 'image' })}
+                    className={cn(
+                      'inline-flex h-6 items-center gap-1 rounded-full px-2 text-xs font-medium transition-colors',
+                      isImageApiMode
+                        ? 'bg-background text-foreground shadow-2xs'
+                        : 'text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    <ImageIcon className='size-3' />
+                    <span className='hidden sm:inline'>{t('Image')}</span>
+                  </button>
+                </div>
+              )}
+
               {/* Image mode controls or switcher pill */}
-              {capabilities.supportsImageGeneration ? (
+              {showImageSettingsPopover ? (
                 <Popover>
                   <PopoverTrigger
                     render={
@@ -644,13 +691,14 @@ export function PlaygroundComposer({
                   >
                     <ImageIcon className='text-primary size-3.5' />
                     <span>
-                      {capabilities.supportsNativeImageOutput
+                      {!isImageApiMode && capabilities.supportsNativeImageOutput
                         ? `${config.imageConfig.aspectRatio} · ${config.imageConfig.imageSize}`
                         : `${config.imageConfig.size}${config.imageConfig.n > 1 ? ` ×${config.imageConfig.n}` : ''}`}
                     </span>
                   </PopoverTrigger>
                   <PopoverContent align='start' className='w-56 p-2.5'>
-                    {capabilities.supportsNativeImageOutput ? (
+                    {!isImageApiMode &&
+                    capabilities.supportsNativeImageOutput ? (
                       <div className='space-y-2'>
                         <div className='text-muted-foreground px-1 text-[11px] font-medium'>
                           {t('Aspect Ratio')}
@@ -768,7 +816,7 @@ export function PlaygroundComposer({
                     )}
                   </PopoverContent>
                 </Popover>
-              ) : (
+              ) : !capabilities.supportsDualMode ? (
                 <Button
                   type='button'
                   variant='ghost'
@@ -779,10 +827,10 @@ export function PlaygroundComposer({
                   <ImageIcon className='size-3.5' />
                   <span className='hidden sm:inline'>{t('Create image')}</span>
                 </Button>
-              )}
+              ) : null}
 
               {/* Search pill (chat models) */}
-              {!capabilities.isDedicatedImageModel && (
+              {!isImageApiMode && (
                 <Button
                   type='button'
                   variant={config.tools.webSearch ? 'secondary' : 'ghost'}
@@ -809,7 +857,7 @@ export function PlaygroundComposer({
               )}
 
               {/* Thinking / Effort quick pill */}
-              {!capabilities.isDedicatedImageModel && (
+              {!isImageApiMode && (
                 <DropdownMenu>
                   <DropdownMenuTrigger
                     render={
@@ -906,7 +954,7 @@ export function PlaygroundComposer({
               )}
 
               {/* Active Studio indicator chips */}
-              {!capabilities.isDedicatedImageModel &&
+              {!isImageApiMode &&
                 capabilities.supportsGoogleTools &&
                 config.tools.codeExecution && (
                   <button
@@ -919,7 +967,7 @@ export function PlaygroundComposer({
                   </button>
                 )}
 
-              {!capabilities.isDedicatedImageModel &&
+              {!isImageApiMode &&
                 config.structuredOutput.mode !== 'off' && (
                   <button
                     type='button'
@@ -931,7 +979,7 @@ export function PlaygroundComposer({
                   </button>
                 )}
 
-              {!capabilities.isDedicatedImageModel &&
+              {!isImageApiMode &&
                 activeFunctionsCount > 0 && (
                   <button
                     type='button'

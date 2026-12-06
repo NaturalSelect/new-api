@@ -3,10 +3,12 @@ package model
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const MaxPlaygroundSessionsPerUser = operation_setting.DefaultPlaygroundMaxSessionsPerUser
@@ -109,6 +111,22 @@ func checkPlaygroundSessionLimit(tx *gorm.DB, userId int) error {
 	return nil
 }
 
+func isPlaygroundDuplicateKeyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "idx_playground_user_session") ||
+		strings.Contains(msg, "sqlstate 23505") ||
+		strings.Contains(msg, "duplicate key") ||
+		strings.Contains(msg, "duplicate entry") ||
+		strings.Contains(msg, "error 1062") ||
+		strings.Contains(msg, "unique constraint failed")
+}
+
 func UpsertPlaygroundSession(session *PlaygroundSession) (applied bool, currentUpdatedAt int64, err error) {
 	nowMs := time.Now().UnixMilli()
 	if session.ClientUpdatedAt <= 0 {
@@ -118,43 +136,86 @@ func UpsertPlaygroundSession(session *PlaygroundSession) (applied bool, currentU
 		session.ClientCreatedAt = session.ClientUpdatedAt
 	}
 
-	var deletedConflict bool
-	txErr := DB.Transaction(func(tx *gorm.DB) error {
-		var existing PlaygroundSession
-		findErr := tx.Unscoped().
-			Where("user_id = ? AND session_id = ?", session.UserId, session.SessionId).
-			First(&existing).Error
+	const maxAttempts = 3
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		applied = false
+		currentUpdatedAt = 0
+		var deletedConflict bool
+		var conflictRetry bool
 
-		if errors.Is(findErr, gorm.ErrRecordNotFound) {
-			if err := checkPlaygroundSessionLimit(tx, session.UserId); err != nil {
-				return err
-			}
-			if err := tx.Create(session).Error; err != nil {
-				return err
-			}
-			applied = true
-			currentUpdatedAt = session.ClientUpdatedAt
-			return nil
-		}
-		if findErr != nil {
-			return findErr
-		}
+		txErr := DB.Transaction(func(tx *gorm.DB) error {
+			var existing PlaygroundSession
+			findErr := tx.Unscoped().
+				Where("user_id = ? AND session_id = ?", session.UserId, session.SessionId).
+				First(&existing).Error
 
-		if existing.DeletedAt.Valid {
-			deletedAtMs := existing.DeletedAt.Time.UnixMilli()
-			// NOTE: Reject stale pushes against a newer delete tombstone so deleted chats stay deleted.
-			if deletedAtMs >= session.ClientUpdatedAt {
-				deletedConflict = true
-				applied = false
-				currentUpdatedAt = deletedAtMs
+			if errors.Is(findErr, gorm.ErrRecordNotFound) {
+				if err := checkPlaygroundSessionLimit(tx, session.UserId); err != nil {
+					return err
+				}
+				toInsert := *session
+				// NOTE: Use DoNothing + fresh-transaction retry so concurrent inserts never abort PostgreSQL transactions or hit stale snapshots on MySQL REPEATABLE READ.
+				res := tx.Clauses(clause.OnConflict{
+					Columns:   []clause.Column{{Name: "user_id"}, {Name: "session_id"}},
+					DoNothing: true,
+				}).Create(&toInsert)
+				if res.Error != nil {
+					return res.Error
+				}
+				if res.RowsAffected == 0 {
+					conflictRetry = true
+					return nil
+				}
+				session.Id = toInsert.Id
+				applied = true
+				currentUpdatedAt = session.ClientUpdatedAt
 				return nil
 			}
-			if err := checkPlaygroundSessionLimit(tx, session.UserId); err != nil {
-				return err
+			if findErr != nil {
+				return findErr
 			}
-			if err := tx.Unscoped().
-				Model(&PlaygroundSession{}).
-				Where("id = ?", existing.Id).
+
+			if existing.DeletedAt.Valid {
+				deletedAtMs := existing.DeletedAt.Time.UnixMilli()
+				// NOTE: Reject stale pushes against a newer delete tombstone so deleted chats stay deleted.
+				if deletedAtMs >= session.ClientUpdatedAt {
+					deletedConflict = true
+					applied = false
+					currentUpdatedAt = deletedAtMs
+					return nil
+				}
+				if err := checkPlaygroundSessionLimit(tx, session.UserId); err != nil {
+					return err
+				}
+				if err := tx.Unscoped().
+					Model(&PlaygroundSession{}).
+					Where("id = ?", existing.Id).
+					Updates(map[string]any{
+						"title":             session.Title,
+						"pinned":            session.Pinned,
+						"model":             session.Model,
+						"message_count":     session.MessageCount,
+						"config_json":       session.ConfigJson,
+						"messages_json":     session.MessagesJson,
+						"client_created_at": session.ClientCreatedAt,
+						"client_updated_at": session.ClientUpdatedAt,
+						"deleted_at":        nil,
+					}).Error; err != nil {
+					return err
+				}
+				applied = true
+				currentUpdatedAt = session.ClientUpdatedAt
+				return nil
+			}
+
+			if existing.ClientUpdatedAt > session.ClientUpdatedAt {
+				applied = false
+				currentUpdatedAt = existing.ClientUpdatedAt
+				return nil
+			}
+
+			res := tx.Model(&PlaygroundSession{}).
+				Where("id = ? AND client_updated_at <= ?", existing.Id, session.ClientUpdatedAt).
 				Updates(map[string]any{
 					"title":             session.Title,
 					"pinned":            session.Pinned,
@@ -164,47 +225,46 @@ func UpsertPlaygroundSession(session *PlaygroundSession) (applied bool, currentU
 					"messages_json":     session.MessagesJson,
 					"client_created_at": session.ClientCreatedAt,
 					"client_updated_at": session.ClientUpdatedAt,
-					"deleted_at":        nil,
-				}).Error; err != nil {
-				return err
+				})
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected == 0 {
+				var latest PlaygroundSession
+				if reErr := tx.Unscoped().Where("id = ?", existing.Id).First(&latest).Error; reErr == nil {
+					if latest.DeletedAt.Valid && latest.DeletedAt.Time.UnixMilli() >= session.ClientUpdatedAt {
+						deletedConflict = true
+						applied = false
+						currentUpdatedAt = latest.DeletedAt.Time.UnixMilli()
+						return nil
+					}
+					if latest.ClientUpdatedAt > session.ClientUpdatedAt {
+						applied = false
+						currentUpdatedAt = latest.ClientUpdatedAt
+						return nil
+					}
+				}
 			}
 			applied = true
 			currentUpdatedAt = session.ClientUpdatedAt
 			return nil
-		}
+		})
 
-		if existing.ClientUpdatedAt > session.ClientUpdatedAt {
-			applied = false
-			currentUpdatedAt = existing.ClientUpdatedAt
-			return nil
+		if txErr != nil {
+			if attempt+1 < maxAttempts && isPlaygroundDuplicateKeyError(txErr) {
+				continue
+			}
+			return false, 0, txErr
 		}
-
-		if err := tx.Model(&PlaygroundSession{}).
-			Where("id = ?", existing.Id).
-			Updates(map[string]any{
-				"title":             session.Title,
-				"pinned":            session.Pinned,
-				"model":             session.Model,
-				"message_count":     session.MessageCount,
-				"config_json":       session.ConfigJson,
-				"messages_json":     session.MessagesJson,
-				"client_created_at": session.ClientCreatedAt,
-				"client_updated_at": session.ClientUpdatedAt,
-			}).Error; err != nil {
-			return err
+		if conflictRetry {
+			continue
 		}
-		applied = true
-		currentUpdatedAt = session.ClientUpdatedAt
-		return nil
-	})
-
-	if txErr != nil {
-		return false, 0, txErr
+		if deletedConflict {
+			return false, currentUpdatedAt, ErrPlaygroundSessionDeleted
+		}
+		return applied, currentUpdatedAt, nil
 	}
-	if deletedConflict {
-		return false, currentUpdatedAt, ErrPlaygroundSessionDeleted
-	}
-	return applied, currentUpdatedAt, nil
+	return false, 0, errors.New("concurrent playground session upsert conflict")
 }
 
 func DeletePlaygroundSession(userId int, sessionId string) error {

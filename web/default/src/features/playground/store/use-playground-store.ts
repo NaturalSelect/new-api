@@ -210,6 +210,7 @@ let activeAccountEpoch = 0
 let syncInFlightPromise: Promise<void> | null = null
 const remotePushTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const inFlightSessionLoads = new Map<string, Promise<void>>()
+const inFlightSessionPushes = new Map<string, Promise<boolean>>()
 
 function clearAllSyncTimers() {
   if (persistTimer) {
@@ -221,6 +222,7 @@ function clearAllSyncTimers() {
   }
   remotePushTimers.clear()
   inFlightSessionLoads.clear()
+  inFlightSessionPushes.clear()
   syncInFlightPromise = null
 }
 
@@ -306,6 +308,20 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
     sessionId: string,
     epoch: number
   ): Promise<boolean> => {
+    const pendingTimer = remotePushTimers.get(sessionId)
+    if (pendingTimer) {
+      clearTimeout(pendingTimer)
+      remotePushTimers.delete(sessionId)
+    }
+
+    while (inFlightSessionPushes.has(sessionId)) {
+      const prevOk = await inFlightSessionPushes.get(sessionId)!
+      if (epoch !== activeAccountEpoch) return true
+      if (!get().dirtySessionIds[sessionId]) {
+        return prevOk
+      }
+    }
+
     const state = get()
     if (epoch !== activeAccountEpoch || state.currentUserId == null) {
       return true
@@ -323,58 +339,67 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
     }
 
     const pushedUpdatedAt = session.updatedAt
-    try {
-      const res = await upsertRemotePlaygroundSession(session)
-      if (epoch !== activeAccountEpoch) return true
+    const task = (async (): Promise<boolean> => {
+      try {
+        const res = await upsertRemotePlaygroundSession(session)
+        if (epoch !== activeAccountEpoch) return true
 
-      if (res.deleted) {
-        const current = get().sessions.find((s) => s.id === sessionId)
-        if (current && !isSessionStreaming(current)) {
-          removeLocalSessionSafely(sessionId)
+        if (res.deleted) {
+          const current = get().sessions.find((s) => s.id === sessionId)
+          if (current && !isSessionStreaming(current)) {
+            removeLocalSessionSafely(sessionId)
+          }
+          return true
         }
-        return true
-      }
 
-      if (!res.applied) {
-        set((s) => ({
-          dirtySessionIds: removeKey(s.dirtySessionIds, sessionId),
-          unloadedSessionIds: { ...s.unloadedSessionIds, [sessionId]: true },
-        }))
+        if (!res.applied) {
+          set((s) => ({
+            dirtySessionIds: removeKey(s.dirtySessionIds, sessionId),
+            unloadedSessionIds: { ...s.unloadedSessionIds, [sessionId]: true },
+          }))
+          schedulePersist(get)
+          if (get().activeSessionId === sessionId) {
+            void get().ensureSessionLoaded(sessionId)
+          }
+          return true
+        }
+
+        set((s) => {
+          const latest = s.sessions.find((item) => item.id === sessionId)
+          const nextDirty =
+            !latest || latest.updatedAt <= pushedUpdatedAt
+              ? removeKey(s.dirtySessionIds, sessionId)
+              : s.dirtySessionIds
+          const hasPendingWork =
+            Object.keys(nextDirty).length > 0 ||
+            Object.keys(s.pendingDeleteIds).length > 0
+          return {
+            dirtySessionIds: nextDirty,
+            lastSyncedAt: Date.now(),
+            syncError: null,
+            syncStatus: hasPendingWork ? s.syncStatus : 'synced',
+          }
+        })
         schedulePersist(get)
-        if (get().activeSessionId === sessionId) {
-          void get().ensureSessionLoaded(sessionId)
-        }
         return true
-      }
-
-      set((s) => {
-        const latest = s.sessions.find((item) => item.id === sessionId)
-        const nextDirty =
-          !latest || latest.updatedAt <= pushedUpdatedAt
-            ? removeKey(s.dirtySessionIds, sessionId)
-            : s.dirtySessionIds
-        const hasPendingWork =
-          Object.keys(nextDirty).length > 0 ||
-          Object.keys(s.pendingDeleteIds).length > 0
-        return {
-          dirtySessionIds: nextDirty,
-          lastSyncedAt: Date.now(),
-          syncError: null,
-          syncStatus: hasPendingWork ? s.syncStatus : 'synced',
+      } catch (err: unknown) {
+        if (epoch !== activeAccountEpoch) return false
+        const message =
+          err instanceof Error ? err.message : 'Failed to sync conversation'
+        set({
+          syncStatus: isBrowserOffline() ? 'offline' : 'error',
+          syncError: message,
+        })
+        return false
+      } finally {
+        if (inFlightSessionPushes.get(sessionId) === task) {
+          inFlightSessionPushes.delete(sessionId)
         }
-      })
-      schedulePersist(get)
-      return true
-    } catch (err: unknown) {
-      if (epoch !== activeAccountEpoch) return false
-      const message =
-        err instanceof Error ? err.message : 'Failed to sync conversation'
-      set({
-        syncStatus: isBrowserOffline() ? 'offline' : 'error',
-        syncError: message,
-      })
-      return false
-    }
+      }
+    })()
+
+    inFlightSessionPushes.set(sessionId, task)
+    return task
   }
 
   const scheduleRemoteSessionPush = (sessionId: string, delayMs = 1200) => {

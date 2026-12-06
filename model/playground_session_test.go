@@ -1,7 +1,9 @@
 package model
 
 import (
+	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -554,4 +556,53 @@ func TestPlaygroundSessionCleanupExpiredMultiBatch(t *testing.T) {
 		assert.True(t, s.Pinned)
 	}
 	assert.Len(t, deleted, 5)
+}
+
+func TestPlaygroundSessionConcurrentUpsert(t *testing.T) {
+	cleanupPlaygroundSessions(t)
+
+	const workers = 8
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make([]error, workers)
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			_, _, errs[idx] = UpsertPlaygroundSession(&PlaygroundSession{
+				UserId:          701,
+				SessionId:       "race-sess",
+				Title:           fmt.Sprintf("Title %d", idx),
+				Model:           "gpt-5",
+				MessageCount:    idx + 1,
+				ConfigJson:      `{"model":"gpt-5"}`,
+				MessagesJson:    fmt.Sprintf(`[{"id":"m%d"}]`, idx),
+				ClientCreatedAt: 1000,
+				ClientUpdatedAt: int64(2000 + idx*100),
+			})
+		}(i)
+	}
+
+	close(start)
+	wg.Wait()
+
+	for i, err := range errs {
+		require.NoError(t, err, "worker %d should not fail on concurrent upsert", i)
+	}
+
+	got, err := GetPlaygroundSessionByID(701, "race-sess")
+	require.NoError(t, err)
+	assert.Equal(t, int64(2000+(workers-1)*100), got.ClientUpdatedAt)
+	assert.Equal(t, fmt.Sprintf("Title %d", workers-1), got.Title)
+}
+
+func TestIsPlaygroundDuplicateKeyError(t *testing.T) {
+	assert.False(t, isPlaygroundDuplicateKeyError(nil))
+	assert.False(t, isPlaygroundDuplicateKeyError(errors.New("some other db error")))
+	assert.True(t, isPlaygroundDuplicateKeyError(gorm.ErrDuplicatedKey))
+	assert.True(t, isPlaygroundDuplicateKeyError(errors.New(`ERROR: duplicate key value violates unique constraint "idx_playground_user_session" (SQLSTATE 23505)`)))
+	assert.True(t, isPlaygroundDuplicateKeyError(errors.New(`Error 1062 (23000): Duplicate entry '1-sess-1' for key 'idx_playground_user_session'`)))
+	assert.True(t, isPlaygroundDuplicateKeyError(errors.New(`UNIQUE constraint failed: playground_sessions.user_id, playground_sessions.session_id`)))
 }

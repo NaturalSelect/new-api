@@ -75,8 +75,8 @@ export function PlaygroundChat({
 
   return (
     <>
-      <Conversation className='min-h-0 flex-1'>
-        {messages.length === 0 ? (
+      {messages.length === 0 ? (
+        <div className='min-h-0 flex-1 overflow-y-auto'>
           <PlaygroundWelcome
             capabilities={capabilities}
             onSelectPrompt={onQuickPrompt}
@@ -84,7 +84,9 @@ export function PlaygroundChat({
             onSelectWebResearch={onQuickWebResearch}
             onSelectDeepThink={onQuickDeepThink}
           />
-        ) : (
+        </div>
+      ) : (
+        <Conversation className='min-h-0 flex-1'>
           <ConversationContent className='mx-auto w-full max-w-3xl space-y-6 px-4 pt-6 pb-8 sm:px-6'>
             {messages.map((message, idx) => (
               <MessageItem
@@ -104,9 +106,9 @@ export function PlaygroundChat({
               />
             ))}
           </ConversationContent>
-        )}
-        <ConversationScrollButton className='rounded-full shadow-sm' />
-      </Conversation>
+          <ConversationScrollButton className='rounded-full shadow-sm' />
+        </Conversation>
+      )}
 
       <ImageLightbox
         image={lightboxImage}

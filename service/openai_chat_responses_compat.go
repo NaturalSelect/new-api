@@ -20,3 +20,11 @@ func ResponsesResponseToChatCompletionsResponse(resp *dto.OpenAIResponsesRespons
 func ExtractOutputTextFromResponses(resp *dto.OpenAIResponsesResponse) string {
 	return openaicompat.ExtractOutputTextFromResponses(resp)
 }
+
+func ParseResponsesAnnotation(raw any) *dto.ChatAnnotation {
+	return openaicompat.ParseResponsesAnnotation(raw)
+}
+
+func ExtractAnnotationsFromResponses(resp *dto.OpenAIResponsesResponse) []dto.ChatAnnotation {
+	return openaicompat.ExtractAnnotationsFromResponses(resp)
+}

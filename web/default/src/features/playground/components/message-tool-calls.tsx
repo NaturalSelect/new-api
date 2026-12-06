@@ -33,6 +33,7 @@ import type { MessageToolCall } from '../types'
 interface MessageToolCallsProps {
   toolCalls: MessageToolCall[]
   isGenerating: boolean
+  isLastMessage?: boolean
   onSubmitResult: (toolCallId: string, result: string) => void
   onContinue: () => void
 }
@@ -49,6 +50,7 @@ function safeParseJson(raw: string): unknown {
 export function MessageToolCalls({
   toolCalls,
   isGenerating,
+  isLastMessage = true,
   onSubmitResult,
   onContinue,
 }: MessageToolCallsProps) {
@@ -128,7 +130,7 @@ export function MessageToolCalls({
         )
       })}
 
-      {(hasPending || allSubmitted) && (
+      {(hasPending || (allSubmitted && isLastMessage)) && (
         <div className='flex justify-end'>
           <Button
             size='sm'

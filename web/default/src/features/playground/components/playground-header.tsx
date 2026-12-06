@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import {
+  Check,
   Layers,
   PanelLeftOpen,
   SlidersHorizontal,
@@ -144,29 +145,44 @@ export function PlaygroundHeader({
               <span className='max-w-[100px] truncate'>{config.group}</span>
             </DropdownMenuTrigger>
             <DropdownMenuContent align='start' className='w-56'>
-              {groups.map((g) => (
-                <DropdownMenuItem
-                  key={g.value}
-                  onClick={() => onSelectGroup(g.value)}
-                  className='flex items-center justify-between gap-2'
-                >
-                  <div className='min-w-0'>
-                    <div className='truncate text-xs font-medium'>
-                      {g.label}
-                    </div>
-                    {g.desc && (
-                      <div className='text-muted-foreground truncate text-[11px]'>
-                        {g.desc}
+              {groups.map((g) => {
+                const isSelected = g.value === config.group
+                return (
+                  <DropdownMenuItem
+                    key={g.value}
+                    onClick={() => onSelectGroup(g.value)}
+                    className='flex items-center justify-between gap-2'
+                  >
+                    <div className='flex min-w-0 items-center gap-2'>
+                      <Check
+                        className={
+                          isSelected
+                            ? 'text-primary size-3.5 shrink-0'
+                            : 'size-3.5 shrink-0 opacity-0'
+                        }
+                      />
+                      <div className='min-w-0'>
+                        <div className='truncate text-xs font-medium'>
+                          {g.label}
+                        </div>
+                        {g.desc && (
+                          <div className='text-muted-foreground truncate text-[11px]'>
+                            {g.desc}
+                          </div>
+                        )}
                       </div>
+                    </div>
+                    {typeof g.ratio === 'number' && (
+                      <Badge
+                        variant='secondary'
+                        className='shrink-0 text-[10px]'
+                      >
+                        {g.ratio}x
+                      </Badge>
                     )}
-                  </div>
-                  {typeof g.ratio === 'number' && (
-                    <Badge variant='secondary' className='shrink-0 text-[10px]'>
-                      {g.ratio}x
-                    </Badge>
-                  )}
-                </DropdownMenuItem>
-              ))}
+                  </DropdownMenuItem>
+                )
+              })}
             </DropdownMenuContent>
           </DropdownMenu>
         )}

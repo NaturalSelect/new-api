@@ -47,61 +47,71 @@ export function PlaygroundWelcome({
   const user = useAuthStore((s) => s.auth.user)
   const displayName = user?.display_name || user?.username || ''
 
-  const quickActions = [
-    {
-      id: 'image',
-      icon: ImageIcon,
-      label: t('Create image'),
-      accent: 'text-emerald-500',
-      onClick: onSelectCreateImage,
-    },
-    {
-      id: 'write',
-      icon: PenLine,
-      label: t('Write anything'),
-      accent: 'text-blue-500',
-      onClick: () =>
-        onSelectPrompt(
-          t(
-            'Help me draft a concise, well-structured product launch announcement.'
-          )
-        ),
-    },
-    {
-      id: 'code',
-      icon: Code2,
-      label: t('Help me code'),
-      accent: 'text-violet-500',
-      onClick: () =>
-        onSelectPrompt(
-          t(
-            'Write a clean TypeScript debounce utility with cancel support and explain edge cases.'
-          )
-        ),
-    },
-    {
-      id: 'research',
-      icon: Globe,
-      label: t('Web research'),
-      accent: 'text-sky-500',
-      onClick: () =>
-        onSelectWebResearch(
-          t('Summarize the latest developments in multimodal AI models.')
-        ),
-    },
-    {
-      id: 'think',
-      icon: Brain,
-      label: t('Deep reasoning'),
-      accent: 'text-amber-500',
-      onClick: () =>
-        onSelectDeepThink(
-          t(
-            'Compare the tradeoffs between SQLite, PostgreSQL, and IndexedDB for local-first apps.'
-          )
-        ),
-    },
-  ]
+  const quickActions = capabilities.isDedicatedImageModel
+    ? [
+        {
+          id: 'image',
+          icon: ImageIcon,
+          label: t('Create image'),
+          accent: 'text-emerald-500',
+          onClick: onSelectCreateImage,
+        },
+      ]
+    : [
+        {
+          id: 'image',
+          icon: ImageIcon,
+          label: t('Create image'),
+          accent: 'text-emerald-500',
+          onClick: onSelectCreateImage,
+        },
+        {
+          id: 'write',
+          icon: PenLine,
+          label: t('Write anything'),
+          accent: 'text-blue-500',
+          onClick: () =>
+            onSelectPrompt(
+              t(
+                'Help me draft a concise, well-structured product launch announcement.'
+              )
+            ),
+        },
+        {
+          id: 'code',
+          icon: Code2,
+          label: t('Help me code'),
+          accent: 'text-violet-500',
+          onClick: () =>
+            onSelectPrompt(
+              t(
+                'Write a clean TypeScript debounce utility with cancel support and explain edge cases.'
+              )
+            ),
+        },
+        {
+          id: 'research',
+          icon: Globe,
+          label: t('Web research'),
+          accent: 'text-sky-500',
+          onClick: () =>
+            onSelectWebResearch(
+              t('Summarize the latest developments in multimodal AI models.')
+            ),
+        },
+        {
+          id: 'think',
+          icon: Brain,
+          label: t('Deep reasoning'),
+          accent: 'text-amber-500',
+          onClick: () =>
+            onSelectDeepThink(
+              t(
+                'Compare the tradeoffs between SQLite, PostgreSQL, and IndexedDB for local-first apps.'
+              )
+            ),
+        },
+      ]
 
   return (
     <div className='mx-auto flex h-full w-full max-w-3xl flex-col items-center justify-center px-4 py-10'>

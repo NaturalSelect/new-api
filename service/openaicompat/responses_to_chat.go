@@ -72,8 +72,9 @@ func ResponsesResponseToChatCompletionsResponse(resp *dto.OpenAIResponsesRespons
 	}
 
 	msg := dto.Message{
-		Role:    "assistant",
-		Content: text,
+		Role:        "assistant",
+		Content:     text,
+		Annotations: ExtractAnnotationsFromResponses(resp),
 	}
 	if len(toolCalls) > 0 {
 		msg.SetToolCalls(toolCalls)
@@ -130,4 +131,68 @@ func ExtractOutputTextFromResponses(resp *dto.OpenAIResponsesResponse) string {
 		}
 	}
 	return sb.String()
+}
+
+func ParseResponsesAnnotation(raw any) *dto.ChatAnnotation {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return nil
+	}
+	annType, _ := m["type"].(string)
+	if annType != "url_citation" {
+		return nil
+	}
+	source := m
+	if nested, ok := m["url_citation"].(map[string]any); ok {
+		source = nested
+	}
+	rawURL, _ := source["url"].(string)
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return nil
+	}
+	title, _ := source["title"].(string)
+	citation := &dto.ChatAnnotationURLCitation{
+		URL:   rawURL,
+		Title: strings.TrimSpace(title),
+	}
+	if start, ok := source["start_index"].(float64); ok {
+		v := int(start)
+		citation.StartIndex = &v
+	}
+	if end, ok := source["end_index"].(float64); ok {
+		v := int(end)
+		citation.EndIndex = &v
+	}
+	return &dto.ChatAnnotation{
+		Type:        "url_citation",
+		URLCitation: citation,
+	}
+}
+
+func ExtractAnnotationsFromResponses(resp *dto.OpenAIResponsesResponse) []dto.ChatAnnotation {
+	if resp == nil || len(resp.Output) == 0 {
+		return nil
+	}
+	var annotations []dto.ChatAnnotation
+	seen := make(map[string]struct{})
+	for _, out := range resp.Output {
+		for _, content := range out.Content {
+			for _, rawAnn := range content.Annotations {
+				ann := ParseResponsesAnnotation(rawAnn)
+				if ann == nil || ann.URLCitation == nil {
+					continue
+				}
+				if _, exists := seen[ann.URLCitation.URL]; exists {
+					continue
+				}
+				seen[ann.URLCitation.URL] = struct{}{}
+				annotations = append(annotations, *ann)
+			}
+		}
+	}
+	if len(annotations) == 0 {
+		return nil
+	}
+	return annotations
 }

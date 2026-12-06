@@ -237,7 +237,7 @@ export function SessionSidebar({ disabled = false }: SessionSidebarProps) {
       </div>
 
       {/* Session List */}
-      <ScrollArea className='min-h-0 flex-1 px-2'>
+      <ScrollArea className='min-h-0 flex-1 overflow-hidden px-2'>
         <div className='space-y-4 py-1 pb-4'>
           {groupedSessions.map((group) => (
             <div key={group.key} className='space-y-0.5'>
@@ -294,6 +294,7 @@ export function SessionSidebar({ disabled = false }: SessionSidebarProps) {
                               <Button
                                 variant='ghost'
                                 size='icon-xs'
+                                disabled={disabled}
                                 className={cn(
                                   'size-6 shrink-0 rounded-full opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100',
                                   isActive && 'opacity-70'
@@ -357,6 +358,7 @@ export function SessionSidebar({ disabled = false }: SessionSidebarProps) {
         <Button
           variant='ghost'
           size='sm'
+          disabled={disabled}
           onClick={() => fileInputRef.current?.click()}
           className='text-muted-foreground hover:text-foreground h-7 flex-1 gap-1.5 text-xs'
         >

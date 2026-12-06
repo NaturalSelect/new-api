@@ -53,6 +53,7 @@ export interface MessageSource {
 
 export interface MessageToolCall {
   id: string
+  streamIndex?: number
   name: string
   arguments: string
   extraContent?: Record<string, unknown>
@@ -289,6 +290,10 @@ export interface ChatCompletionRequestWire {
   seed?: number
   stop?: string[]
   reasoning_effort?: string
+  reasoning?: {
+    max_tokens?: number
+    effort?: string
+  }
   thinking?: {
     type: 'enabled' | 'disabled'
     budget_tokens?: number
@@ -360,6 +365,7 @@ export interface ChatCompletionChunkWire {
         extra_content?: Record<string, unknown>
       }>
       annotations?: ChatAnnotationWire[]
+      extra_content?: Record<string, unknown>
     }
     finish_reason?: string | null
   }>

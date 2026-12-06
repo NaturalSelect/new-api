@@ -222,42 +222,64 @@ export function buildChatCompletionPayload(
   const googleExtra: NonNullable<
     NonNullable<ChatCompletionRequestWire['extra_body']>['google']
   > = {}
+  const lowerModel = config.model.toLowerCase()
 
   if (capabilities.supportsThinking && config.thinking.mode !== 'default') {
     const { mode, effort, budget, includeThoughts } = config.thinking
     if (capabilities.providerFamily === 'gemini') {
+      const isGemini3 = lowerModel.includes('gemini-3')
+      const isGemini25Pro = lowerModel.includes('gemini-2.5-pro')
+      const effortToBudget: Record<string, number> = {
+        minimal: 1024,
+        low: 2048,
+        medium: 8192,
+        high: 24576,
+      }
       if (mode === 'off') {
-        googleExtra.thinking_config = {
-          thinking_budget: 0,
-          include_thoughts: false,
+        if (isGemini3) {
+          googleExtra.thinking_config = {
+            thinking_level: 'minimal',
+            include_thoughts: false,
+          }
+        } else {
+          googleExtra.thinking_config = {
+            thinking_budget: isGemini25Pro ? 128 : 0,
+            include_thoughts: false,
+          }
         }
       } else if (mode === 'effort') {
-        googleExtra.thinking_config = {
-          thinking_level: effort,
-          include_thoughts: includeThoughts,
+        if (isGemini3) {
+          googleExtra.thinking_config = {
+            thinking_level: effort,
+            include_thoughts: includeThoughts,
+          }
+        } else {
+          googleExtra.thinking_config = {
+            thinking_budget: effortToBudget[effort] ?? 8192,
+            include_thoughts: includeThoughts,
+          }
         }
       } else if (mode === 'budget') {
         googleExtra.thinking_config = {
-          thinking_budget: budget,
+          thinking_budget: isGemini25Pro ? Math.max(128, budget) : budget,
           include_thoughts: includeThoughts,
         }
       }
     } else if (capabilities.providerFamily === 'claude') {
-      if (mode === 'off') {
-        payload.thinking = { type: 'disabled' }
-      } else if (mode === 'budget') {
-        payload.thinking = {
-          type: 'enabled',
-          budget_tokens: Math.max(1024, budget),
+      if (mode === 'budget') {
+        payload.reasoning = {
+          max_tokens: Math.max(1024, budget),
         }
       } else if (mode === 'effort') {
-        payload.reasoning_effort = effort
+        payload.reasoning_effort = effort === 'minimal' ? 'low' : effort
       }
     } else {
+      const isOSeries = /(^|[/:_-])o[134]($|[-._])/.test(lowerModel)
       if (mode === 'effort') {
-        payload.reasoning_effort = effort
+        payload.reasoning_effort =
+          isOSeries && effort === 'minimal' ? 'low' : effort
       } else if (mode === 'off') {
-        payload.reasoning_effort = 'minimal'
+        payload.reasoning_effort = isOSeries ? 'low' : 'minimal'
       } else if (mode === 'budget') {
         payload.reasoning_effort =
           budget <= 2048 ? 'low' : budget <= 8192 ? 'medium' : 'high'
@@ -266,10 +288,15 @@ export function buildChatCompletionPayload(
   }
 
   // NOTE: relay-gemini.go expects snake_case keys under extra_body.google.image_config.
-  if (capabilities.supportsNativeImageOutput) {
+  if (
+    capabilities.supportsNativeImageOutput &&
+    capabilities.providerFamily === 'gemini'
+  ) {
     googleExtra.image_config = {
       aspect_ratio: config.imageConfig.aspectRatio,
-      image_size: config.imageConfig.imageSize,
+      ...(lowerModel.includes('gemini-2.0')
+        ? {}
+        : { image_size: config.imageConfig.imageSize }),
     }
   }
 
@@ -279,13 +306,14 @@ export function buildChatCompletionPayload(
 
   const wireTools: NonNullable<ChatCompletionRequestWire['tools']> = []
 
-  if (capabilities.supportsGoogleTools) {
-    if (config.tools.webSearch) {
-      wireTools.push({
-        type: 'function',
-        function: { name: 'googleSearch' },
-      })
+  // NOTE: Send standard web_search_options across all providers so Gemini, OpenAI, Claude, OpenRouter, xAI, Qwen, and Baidu translate it natively.
+  if (config.tools.webSearch) {
+    payload.web_search_options = {
+      search_context_size: config.tools.searchContextSize,
     }
+  }
+
+  if (capabilities.supportsGoogleTools) {
     if (config.tools.codeExecution) {
       wireTools.push({
         type: 'function',
@@ -297,10 +325,6 @@ export function buildChatCompletionPayload(
         type: 'function',
         function: { name: 'urlContext' },
       })
-    }
-  } else if (config.tools.webSearch) {
-    payload.web_search_options = {
-      search_context_size: config.tools.searchContextSize,
     }
   }
 

@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMemo, useState } from 'react'
+import { type RefObject, useEffect, useMemo, useRef, useState } from 'react'
 import { RotateCcw, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Badge } from '@/components/ui/badge'
@@ -141,8 +141,35 @@ export function StudioSettingsSheet({
 }: StudioSettingsSheetProps) {
   const { t } = useTranslation()
   const open = usePlaygroundStore((s) => s.studioSettingsOpen)
+  const targetSection = usePlaygroundStore((s) => s.studioSettingsSection)
   const setOpen = usePlaygroundStore((s) => s.setStudioSettingsOpen)
   const [stopDraft, setStopDraft] = useState('')
+
+  const generalRef = useRef<HTMLElement>(null)
+  const systemRef = useRef<HTMLElement>(null)
+  const imageRef = useRef<HTMLElement>(null)
+  const thinkingRef = useRef<HTMLElement>(null)
+  const toolsRef = useRef<HTMLElement>(null)
+  const parametersRef = useRef<HTMLElement>(null)
+
+  useEffect(() => {
+    if (!open || !targetSection) return
+    const refMap: Record<string, RefObject<HTMLElement | null>> = {
+      general: generalRef,
+      system: systemRef,
+      image: imageRef,
+      thinking: thinkingRef,
+      tools: toolsRef,
+      parameters: parametersRef,
+    }
+    const timer = window.setTimeout(() => {
+      refMap[targetSection]?.current?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'start',
+      })
+    }, 60)
+    return () => window.clearTimeout(timer)
+  }, [open, targetSection])
 
   const groupItems = useMemo(
     () =>
@@ -258,10 +285,10 @@ export function StudioSettingsSheet({
           </Button>
         </SheetHeader>
 
-        <ScrollArea className='min-h-0 flex-1'>
+        <ScrollArea className='min-h-0 flex-1 overflow-hidden'>
           <div className='space-y-6 p-5'>
             {/* Model summary & Group */}
-            <section className='space-y-3'>
+            <section ref={generalRef} className='space-y-3'>
               <div className='flex flex-wrap items-center gap-1.5'>
                 <Badge variant='secondary' className='font-mono text-[11px]'>
                   {config.model || t('No model')}
@@ -325,7 +352,7 @@ export function StudioSettingsSheet({
             {!capabilities.isDedicatedImageModel && (
               <>
                 <Separator />
-                <section className='space-y-2'>
+                <section ref={systemRef} className='space-y-2'>
                   <div className='flex items-center justify-between'>
                     <Label className='text-xs font-semibold'>
                       {t('System Instructions')}
@@ -363,7 +390,7 @@ export function StudioSettingsSheet({
             {capabilities.supportsImageGeneration && (
               <>
                 <Separator />
-                <section className='space-y-3'>
+                <section ref={imageRef} className='space-y-3'>
                   <h3 className='text-xs font-semibold'>
                     {t('Image Settings')}
                   </h3>
@@ -542,7 +569,7 @@ export function StudioSettingsSheet({
             {capabilities.supportsThinking && (
               <>
                 <Separator />
-                <section className='space-y-3'>
+                <section ref={thinkingRef} className='space-y-3'>
                   <div className='flex items-center justify-between gap-2'>
                     <div>
                       <h3 className='text-xs font-semibold'>{t('Thinking')}</h3>
@@ -672,7 +699,7 @@ export function StudioSettingsSheet({
             {!capabilities.isDedicatedImageModel && (
               <>
                 <Separator />
-                <section className='space-y-4'>
+                <section ref={toolsRef} className='space-y-4'>
                   <h3 className='text-xs font-semibold'>{t('Tools')}</h3>
 
                   {/* Web / Google Search */}
@@ -700,8 +727,7 @@ export function StudioSettingsSheet({
                       />
                     </div>
 
-                    {!capabilities.supportsGoogleTools &&
-                      config.tools.webSearch && (
+                    {config.tools.webSearch && (
                         <div className='flex items-center justify-between gap-2 pl-2'>
                           <Label className='text-muted-foreground text-[11px]'>
                             {t('Search Context Size')}
@@ -824,7 +850,7 @@ export function StudioSettingsSheet({
             {!capabilities.isDedicatedImageModel && (
               <>
                 <Separator />
-                <section className='space-y-4'>
+                <section ref={parametersRef} className='space-y-4'>
                   <div className='flex items-center justify-between'>
                     <h3 className='text-xs font-semibold'>
                       {t('Generation Parameters')}

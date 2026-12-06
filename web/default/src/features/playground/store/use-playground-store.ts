@@ -90,6 +90,15 @@ interface PlaygroundStoreState {
     model: string
   ) => string | null
 
+  appendAssistantPlaceholder: (
+    sessionId: string,
+    model: string,
+    truncateToMessageId?: string
+  ) => {
+    assistantMessageId: string
+    assistantVersionId: string
+  } | null
+
   setActiveVersion: (
     sessionId: string,
     messageId: string,
@@ -447,6 +456,54 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => (
     if (!found) return null
     schedulePersist(get)
     return versionId
+  },
+
+  appendAssistantPlaceholder: (sessionId, model, truncateToMessageId) => {
+    const assistantMessageId = nanoid()
+    const assistantVersionId = nanoid()
+    const now = Date.now()
+    let found = false
+
+    set((s) => ({
+      sessions: s.sessions.map((session) => {
+        if (session.id !== sessionId) return session
+        let baseMessages = session.messages
+        if (truncateToMessageId) {
+          const idx = session.messages.findIndex(
+            (m) => m.id === truncateToMessageId
+          )
+          if (idx === -1) return session
+          baseMessages = session.messages.slice(0, idx + 1)
+        }
+        found = true
+        return {
+          ...session,
+          updatedAt: now,
+          messages: [
+            ...baseMessages,
+            {
+              id: assistantMessageId,
+              role: 'assistant',
+              activeVersionIndex: 0,
+              createdAt: now,
+              versions: [
+                {
+                  id: assistantVersionId,
+                  content: '',
+                  model,
+                  status: MESSAGE_STATUS.LOADING,
+                  createdAt: now,
+                },
+              ],
+            },
+          ],
+        }
+      }),
+    }))
+
+    if (!found) return null
+    schedulePersist(get)
+    return { assistantMessageId, assistantVersionId }
   },
 
   setActiveVersion: (sessionId, messageId, versionIndex) => {

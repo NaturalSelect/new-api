@@ -134,6 +134,11 @@ export function PlaygroundWorkspace() {
     stopGeneration,
   } = usePlaygroundRunner({ modelMetaMap })
 
+  // Reset composer draft when switching between sessions
+  useEffect(() => {
+    setDraftText('')
+  }, [activeSession.id])
+
   const handleSaveEdit = useCallback(
     (messageId: string, content: string, resubmit: boolean) => {
       if (resubmit) {
@@ -197,19 +202,31 @@ export function PlaygroundWorkspace() {
     )
   }, [handleSwitchToImageModel, t])
 
+  const ensureChatModelSelected = useCallback(() => {
+    if (!capabilities.isDedicatedImageModel) return true
+    const chatModel = models.find(
+      (m) => !resolveModelCapabilities(m, m.model_name).isDedicatedImageModel
+    )
+    if (!chatModel) return false
+    updateSessionConfig({ model: chatModel.model_name })
+    return true
+  }, [capabilities.isDedicatedImageModel, models, updateSessionConfig])
+
   const handleQuickWebResearch = useCallback(
     (prompt: string) => {
+      if (!ensureChatModelSelected()) return
       updateSessionConfig((prev) => ({
         ...prev,
         tools: { ...prev.tools, webSearch: true },
       }))
       void sendMessage(prompt)
     },
-    [updateSessionConfig, sendMessage]
+    [ensureChatModelSelected, updateSessionConfig, sendMessage]
   )
 
   const handleQuickDeepThink = useCallback(
     (prompt: string) => {
+      if (!ensureChatModelSelected()) return
       if (capabilities.supportsThinking) {
         updateSessionConfig((prev) => ({
           ...prev,
@@ -218,7 +235,12 @@ export function PlaygroundWorkspace() {
       }
       void sendMessage(prompt)
     },
-    [capabilities.supportsThinking, updateSessionConfig, sendMessage]
+    [
+      ensureChatModelSelected,
+      capabilities.supportsThinking,
+      updateSessionConfig,
+      sendMessage,
+    ]
   )
 
   return (
@@ -275,6 +297,7 @@ export function PlaygroundWorkspace() {
         />
 
         <PlaygroundComposer
+          sessionId={activeSession.id}
           config={activeConfig}
           capabilities={capabilities}
           isGenerating={isGenerating}

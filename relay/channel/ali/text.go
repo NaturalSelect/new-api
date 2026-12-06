@@ -1,6 +1,8 @@
 package ali
 
 import (
+	"encoding/json"
+
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/samber/lo"
 )
@@ -15,6 +17,12 @@ func requestOpenAI2Ali(request dto.GeneralOpenAIRequest) *dto.GeneralOpenAIReque
 		request.TopP = lo.ToPtr(0.999)
 	} else if topP <= 0 {
 		request.TopP = lo.ToPtr(0.001)
+	}
+	if request.WebSearchOptions != nil {
+		if len(request.EnableSearch) == 0 {
+			request.EnableSearch = json.RawMessage("true")
+		}
+		request.WebSearchOptions = nil
 	}
 	return &request
 }

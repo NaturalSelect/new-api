@@ -116,6 +116,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	toolCallArgsByID := make(map[string]string)
 	toolCallNameSent := make(map[string]bool)
 	toolCallCanonicalIDByItemID := make(map[string]string)
+	seenAnnotationURLs := make(map[string]struct{})
 	hasSentReasoningSummary := false
 	needsReasoningSummarySeparator := false
 	//reasoningSummaryTextByKey := make(map[string]string)
@@ -157,6 +158,44 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 		sentStart = true
 		return true
+	}
+
+	sendAnnotations := func(annotations []dto.ChatAnnotation) bool {
+		if len(annotations) == 0 {
+			return true
+		}
+		unique := make([]dto.ChatAnnotation, 0, len(annotations))
+		for _, ann := range annotations {
+			if ann.URLCitation == nil || ann.URLCitation.URL == "" {
+				continue
+			}
+			if _, exists := seenAnnotationURLs[ann.URLCitation.URL]; exists {
+				continue
+			}
+			seenAnnotationURLs[ann.URLCitation.URL] = struct{}{}
+			unique = append(unique, ann)
+		}
+		if len(unique) == 0 {
+			return true
+		}
+		if !sendStartIfNeeded() {
+			return false
+		}
+		chunk := &dto.ChatCompletionsStreamResponse{
+			Id:      responseId,
+			Object:  "chat.completion.chunk",
+			Created: createAt,
+			Model:   model,
+			Choices: []dto.ChatCompletionsStreamResponseChoice{
+				{
+					Index: 0,
+					Delta: dto.ChatCompletionsStreamResponseChoiceDelta{
+						Annotations: unique,
+					},
+				},
+			},
+		}
+		return sendChatChunk(chunk)
 	}
 
 	//sendReasoningDelta := func(delta string) bool {
@@ -387,6 +426,19 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 				}
 			}
 
+		case "response.output_text.annotation.added":
+			if len(streamResp.Annotation) > 0 {
+				var rawAnn any
+				if err := common.Unmarshal(streamResp.Annotation, &rawAnn); err == nil {
+					if ann := service.ParseResponsesAnnotation(rawAnn); ann != nil {
+						if !sendAnnotations([]dto.ChatAnnotation{*ann}) {
+							sr.Stop(streamErr)
+							return
+						}
+					}
+				}
+			}
+
 		case "response.output_item.added", "response.output_item.done":
 			if streamResp.Item == nil {
 				break
@@ -478,6 +530,12 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			if !sendStartIfNeeded() {
 				sr.Stop(streamErr)
 				return
+			}
+			if streamResp.Response != nil {
+				if !sendAnnotations(service.ExtractAnnotationsFromResponses(streamResp.Response)) {
+					sr.Stop(streamErr)
+					return
+				}
 			}
 			if !sentStop {
 				if info.RelayFormat == types.RelayFormatClaude && info.ClaudeConvertInfo != nil {

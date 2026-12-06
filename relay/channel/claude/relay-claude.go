@@ -441,6 +441,56 @@ func claudeFileBlock(c *gin.Context, mediaMessage dto.MediaContent) (dto.ClaudeM
 	return dto.ClaudeMediaMessage{}, false
 }
 
+func extractClaudeWebSearchResultAnnotations(content any) []dto.ChatAnnotation {
+	items, ok := content.([]any)
+	if !ok || len(items) == 0 {
+		return nil
+	}
+	annotations := make([]dto.ChatAnnotation, 0, len(items))
+	seen := make(map[string]struct{}, len(items))
+	for _, raw := range items {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if typ, _ := m["type"].(string); typ != "web_search_result" {
+			continue
+		}
+		urlStr, _ := m["url"].(string)
+		urlStr = strings.TrimSpace(urlStr)
+		if urlStr == "" {
+			continue
+		}
+		if _, exists := seen[urlStr]; exists {
+			continue
+		}
+		seen[urlStr] = struct{}{}
+		title, _ := m["title"].(string)
+		annotations = append(annotations, dto.ChatAnnotation{
+			Type: "url_citation",
+			URLCitation: &dto.ChatAnnotationURLCitation{
+				URL:   urlStr,
+				Title: title,
+			},
+		})
+	}
+	return annotations
+}
+
+func appendUniqueChatAnnotations(dst []dto.ChatAnnotation, seen map[string]struct{}, items ...dto.ChatAnnotation) []dto.ChatAnnotation {
+	for _, item := range items {
+		if item.URLCitation == nil || item.URLCitation.URL == "" {
+			continue
+		}
+		if _, exists := seen[item.URLCitation.URL]; exists {
+			continue
+		}
+		seen[item.URLCitation.URL] = struct{}{}
+		dst = append(dst, item)
+	}
+	return dst
+}
+
 func StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCompletionsStreamResponse {
 	var response dto.ChatCompletionsStreamResponse
 	response.Object = "chat.completion.chunk"
@@ -476,6 +526,10 @@ func StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCo
 						Arguments: "",
 					},
 				})
+			} else if claudeResponse.ContentBlock.Type == "web_search_tool_result" {
+				if anns := extractClaudeWebSearchResultAnnotations(claudeResponse.ContentBlock.Content); len(anns) > 0 {
+					choice.Delta.Annotations = anns
+				}
 			}
 		} else {
 			return nil
@@ -485,19 +539,33 @@ func StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCo
 			choice.Delta.Content = claudeResponse.Delta.Text
 			switch claudeResponse.Delta.Type {
 			case "input_json_delta":
-				tools = append(tools, dto.ToolCallResponse{
-					Type:  "function",
-					Index: common.GetPointer(fcIdx),
-					Function: dto.FunctionResponse{
-						Arguments: *claudeResponse.Delta.PartialJson,
-					},
-				})
+				if claudeResponse.Delta.PartialJson != nil {
+					tools = append(tools, dto.ToolCallResponse{
+						Type:  "function",
+						Index: common.GetPointer(fcIdx),
+						Function: dto.FunctionResponse{
+							Arguments: *claudeResponse.Delta.PartialJson,
+						},
+					})
+				}
 			case "signature_delta":
 				// 加密的不处理
 				signatureContent := "\n"
 				choice.Delta.ReasoningContent = &signatureContent
 			case "thinking_delta":
 				choice.Delta.ReasoningContent = claudeResponse.Delta.Thinking
+			case "citations_delta":
+				if claudeResponse.Delta.Citation != nil && strings.TrimSpace(claudeResponse.Delta.Citation.URL) != "" {
+					choice.Delta.Annotations = []dto.ChatAnnotation{
+						{
+							Type: "url_citation",
+							URLCitation: &dto.ChatAnnotationURLCitation{
+								URL:   strings.TrimSpace(claudeResponse.Delta.Citation.URL),
+								Title: claudeResponse.Delta.Citation.Title,
+							},
+						},
+					}
+				}
 			}
 		}
 	} else if claudeResponse.Type == "message_delta" {
@@ -529,22 +597,21 @@ func ResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.OpenAITextRe
 		Object:  "chat.completion",
 		Created: common.GetTimestamp(),
 	}
-	var responseText string
+	var responseText strings.Builder
 	var responseThinking string
-	if len(claudeResponse.Content) > 0 {
-		responseText = claudeResponse.Content[0].GetText()
-		if claudeResponse.Content[0].Thinking != nil {
-			responseThinking = *claudeResponse.Content[0].Thinking
-		}
+	if len(claudeResponse.Content) > 0 && claudeResponse.Content[0].Thinking != nil {
+		responseThinking = *claudeResponse.Content[0].Thinking
 	}
 	tools := make([]dto.ToolCallResponse, 0)
-	thinkingContent := ""
+	var thinkingBuilder strings.Builder
+	annotations := make([]dto.ChatAnnotation, 0)
+	seenAnnotationURLs := make(map[string]struct{})
 
 	fullTextResponse.Id = claudeResponse.Id
 	for _, message := range claudeResponse.Content {
 		switch message.Type {
 		case "tool_use":
-			args, _ := json.Marshal(message.Input)
+			args, _ := common.Marshal(message.Input)
 			tools = append(tools, dto.ToolCallResponse{
 				ID:   message.Id,
 				Type: "function", // compatible with other OpenAI derivative applications
@@ -555,11 +622,29 @@ func ResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.OpenAITextRe
 			})
 		case "thinking":
 			// 加密的不管， 只输出明文的推理过程
-			if message.Thinking != nil {
-				thinkingContent = *message.Thinking
+			if message.Thinking != nil && *message.Thinking != "" {
+				if thinkingBuilder.Len() > 0 {
+					thinkingBuilder.WriteString("\n")
+				}
+				thinkingBuilder.WriteString(*message.Thinking)
 			}
 		case "text":
-			responseText = message.GetText()
+			responseText.WriteString(message.GetText())
+			for _, citation := range message.Citations {
+				urlStr := strings.TrimSpace(citation.URL)
+				if urlStr == "" {
+					continue
+				}
+				annotations = appendUniqueChatAnnotations(annotations, seenAnnotationURLs, dto.ChatAnnotation{
+					Type: "url_citation",
+					URLCitation: &dto.ChatAnnotationURLCitation{
+						URL:   urlStr,
+						Title: citation.Title,
+					},
+				})
+			}
+		case "web_search_tool_result":
+			annotations = appendUniqueChatAnnotations(annotations, seenAnnotationURLs, extractClaudeWebSearchResultAnnotations(message.Content)...)
 		}
 	}
 	choice := dto.OpenAITextResponseChoice{
@@ -569,15 +654,19 @@ func ResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.OpenAITextRe
 		},
 		FinishReason: stopReasonClaude2OpenAI(claudeResponse.StopReason),
 	}
-	choice.SetStringContent(responseText)
+	choice.SetStringContent(responseText.String())
 	if len(responseThinking) > 0 {
 		choice.ReasoningContent = &responseThinking
 	}
 	if len(tools) > 0 {
 		choice.Message.SetToolCalls(tools)
 	}
-	if thinkingContent != "" {
+	if thinkingBuilder.Len() > 0 {
+		thinkingContent := thinkingBuilder.String()
 		choice.Message.ReasoningContent = &thinkingContent
+	}
+	if len(annotations) > 0 {
+		choice.Message.Annotations = annotations
 	}
 	fullTextResponse.Model = claudeResponse.Model
 	choices = append(choices, choice)
@@ -586,13 +675,14 @@ func ResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.OpenAITextRe
 }
 
 type ClaudeResponseInfo struct {
-	ResponseId   string
-	Created      int64
-	Model        string
-	ResponseText strings.Builder
-	Usage        *dto.Usage
-	Done         bool
-	responses    *claudeResponsesTranscoder
+	ResponseId           string
+	Created              int64
+	Model                string
+	ResponseText         strings.Builder
+	Usage                *dto.Usage
+	Done                 bool
+	responses            *claudeResponsesTranscoder
+	serverToolUseIndices map[int]struct{}
 }
 
 func cacheCreationTokensForOpenAIUsage(usage *dto.Usage) int {
@@ -825,9 +915,29 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		}
 		helper.ClaudeChunkData(c, claudeResponse, data)
 	} else if info.RelayFormat == types.RelayFormatOpenAI {
+		// NOTE: Skip input_json_delta chunks from Anthropic server_tool_use blocks (e.g. web_search) so they are not emitted as client function tool calls.
+		if claudeResponse.Index != nil {
+			idx := *claudeResponse.Index
+			switch claudeResponse.Type {
+			case "content_block_start":
+				if claudeResponse.ContentBlock != nil && claudeResponse.ContentBlock.Type == "server_tool_use" {
+					if claudeInfo.serverToolUseIndices == nil {
+						claudeInfo.serverToolUseIndices = make(map[int]struct{})
+					}
+					claudeInfo.serverToolUseIndices[idx] = struct{}{}
+					return nil
+				}
+			case "content_block_delta":
+				if _, isServerTool := claudeInfo.serverToolUseIndices[idx]; isServerTool {
+					return nil
+				}
+			case "content_block_stop":
+				delete(claudeInfo.serverToolUseIndices, idx)
+			}
+		}
 		response := StreamResponseClaude2OpenAI(&claudeResponse)
 
-		if !FormatClaudeResponseInfo(&claudeResponse, response, claudeInfo) {
+		if !FormatClaudeResponseInfo(&claudeResponse, response, claudeInfo) || response == nil {
 			return nil
 		}
 

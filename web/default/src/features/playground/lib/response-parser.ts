@@ -60,7 +60,14 @@ export function parseThinkTags(raw: string): ParsedThinkContent {
     } else {
       const closeIdx = raw.indexOf(THINK_CLOSE, cursor)
       if (closeIdx === -1) {
-        reasoning += raw.slice(cursor)
+        let trailing = raw.slice(cursor)
+        for (let len = THINK_CLOSE.length - 1; len >= 2; len--) {
+          if (trailing.endsWith(THINK_CLOSE.slice(0, len))) {
+            trailing = trailing.slice(0, -len)
+            break
+          }
+        }
+        reasoning += trailing
         break
       }
       reasoning += raw.slice(cursor, closeIdx)
@@ -78,6 +85,8 @@ export function parseThinkTags(raw: string): ParsedThinkContent {
 
 const INLINE_DATA_IMAGE_RE =
   /!\[[^\]]*\]\((data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=\s]+)\)/g
+const INCOMPLETE_INLINE_DATA_IMAGE_RE =
+  /!\[[^\]]*\]\(data:image\/[^\s)]*$/
 
 export interface ExtractedInlineImages {
   cleanedMarkdown: string
@@ -117,6 +126,7 @@ export function extractInlineDataImages(
       )
       return ''
     })
+    .replace(INCOMPLETE_INLINE_DATA_IMAGE_RE, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
 
@@ -170,29 +180,48 @@ export function mergeToolCallDeltas(
   const next = [...existing]
 
   for (const delta of deltas) {
-    const idx =
-      typeof delta.index === 'number' && delta.index >= 0
-        ? delta.index
-        : next.length
+    const hasStreamIndex = typeof delta.index === 'number' && delta.index >= 0
+    let targetPos = -1
 
-    while (next.length <= idx) {
-      next.push({
-        id: nanoid(),
-        name: '',
-        arguments: '',
-        status: 'streaming',
-      })
+    if (delta.id) {
+      targetPos = next.findIndex((tc) => tc.id === delta.id)
+    }
+    if (targetPos === -1 && hasStreamIndex) {
+      targetPos = next.findIndex((tc) => tc.streamIndex === delta.index)
     }
 
-    const current = next[idx]
-    next[idx] = {
+    if (targetPos === -1) {
+      next.push({
+        id: delta.id || nanoid(),
+        streamIndex: hasStreamIndex ? delta.index : undefined,
+        name: delta.function?.name ?? '',
+        arguments: delta.function?.arguments ?? '',
+        extraContent: delta.extra_content,
+        status: 'streaming',
+      })
+      continue
+    }
+
+    const current = next[targetPos]
+    let nextName = current.name
+    if (delta.function?.name) {
+      if (!current.name) {
+        nextName = delta.function.name
+      } else if (
+        delta.function.name === current.name ||
+        delta.function.name.startsWith(current.name)
+      ) {
+        nextName = delta.function.name
+      } else {
+        nextName = `${current.name}${delta.function.name}`
+      }
+    }
+
+    next[targetPos] = {
       ...current,
       id: delta.id || current.id,
-      name: delta.function?.name
-        ? current.name
-          ? `${current.name}${delta.function.name}`
-          : delta.function.name
-        : current.name,
+      streamIndex: hasStreamIndex ? delta.index : current.streamIndex,
+      name: nextName,
       arguments: delta.function?.arguments
         ? `${current.arguments}${delta.function.arguments}`
         : current.arguments,

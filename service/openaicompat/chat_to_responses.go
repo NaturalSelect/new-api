@@ -315,8 +315,9 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 	}
 
 	var toolsRaw json.RawMessage
-	if req.Tools != nil {
-		tools := make([]map[string]any, 0, len(req.Tools))
+	if req.Tools != nil || req.WebSearchOptions != nil {
+		tools := make([]map[string]any, 0, len(req.Tools)+1)
+		hasWebSearchTool := false
 		for _, tool := range req.Tools {
 			switch tool.Type {
 			case "function":
@@ -327,6 +328,9 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 					"parameters":  tool.Function.Parameters,
 				})
 			default:
+				if tool.Type == dto.BuildInToolWebSearchPreview || tool.Type == "web_search" {
+					hasWebSearchTool = true
+				}
 				// Best-effort: keep original tool shape for unknown types.
 				var m map[string]any
 				if b, err := common.Marshal(tool); err == nil {
@@ -338,7 +342,24 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 				tools = append(tools, m)
 			}
 		}
-		toolsRaw, _ = common.Marshal(tools)
+		if req.WebSearchOptions != nil && !hasWebSearchTool {
+			webTool := map[string]any{
+				"type": dto.BuildInToolWebSearchPreview,
+			}
+			if req.WebSearchOptions.SearchContextSize != "" {
+				webTool["search_context_size"] = req.WebSearchOptions.SearchContextSize
+			}
+			if len(req.WebSearchOptions.UserLocation) > 0 {
+				var loc any
+				if err := common.Unmarshal(req.WebSearchOptions.UserLocation, &loc); err == nil && loc != nil {
+					webTool["user_location"] = loc
+				}
+			}
+			tools = append(tools, webTool)
+		}
+		if len(tools) > 0 {
+			toolsRaw, _ = common.Marshal(tools)
+		}
 	}
 
 	var toolChoiceRaw json.RawMessage

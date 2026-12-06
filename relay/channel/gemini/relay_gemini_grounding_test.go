@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -135,4 +136,44 @@ func TestExtractGeminiAnnotationsOmitsWhenAbsent(t *testing.T) {
 	encoded, err := common.Marshal(streamResp)
 	require.NoError(t, err)
 	require.NotContains(t, string(encoded), `"annotations"`)
+}
+
+func TestCovertOpenAI2GeminiMapsWebSearchOptionsToGoogleSearch(t *testing.T) {
+	t.Parallel()
+
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+	req := dto.GeneralOpenAIRequest{
+		Model:      "gemini-2.5-flash",
+		Messages:   []dto.Message{{Role: "user", Content: "latest Go release"}},
+		ToolChoice: "auto",
+		WebSearchOptions: &dto.WebSearchOptions{
+			SearchContextSize: "medium",
+		},
+	}
+	info := &relaycommon.RelayInfo{
+		ChannelMeta: &relaycommon.ChannelMeta{
+			UpstreamModelName: "gemini-2.5-flash",
+		},
+	}
+
+	geminiReq, err := CovertOpenAI2Gemini(c, req, info)
+	require.NoError(t, err)
+	require.NotNil(t, geminiReq)
+	require.Nil(t, geminiReq.ToolConfig)
+	require.NotEmpty(t, geminiReq.Tools)
+
+	var tools []dto.GeminiChatTool
+	require.NoError(t, common.Unmarshal(geminiReq.Tools, &tools))
+
+	foundGoogleSearch := false
+	for _, tool := range tools {
+		if tool.GoogleSearch != nil {
+			foundGoogleSearch = true
+		}
+		require.Nil(t, tool.FunctionDeclarations)
+	}
+	require.True(t, foundGoogleSearch, "expected GoogleSearch tool to be enabled from WebSearchOptions")
 }

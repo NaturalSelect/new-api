@@ -179,7 +179,7 @@ export function MessageItem({
 
   const commitEdit = (resubmit: boolean) => {
     const trimmed = draftContent.trim()
-    if (!trimmed) return
+    if (!trimmed && !(version.attachments?.length)) return
     setIsEditing(false)
     onSaveEdit(message.id, trimmed, resubmit)
   }
@@ -315,6 +315,7 @@ export function MessageItem({
           <MessageToolCalls
             toolCalls={version.toolCalls}
             isGenerating={isGenerating}
+            isLastMessage={isLastMessage}
             onSubmitResult={(toolCallId, result) =>
               onSubmitToolResult(message.id, version.id, toolCallId, result)
             }

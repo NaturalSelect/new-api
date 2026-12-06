@@ -75,7 +75,8 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	if info.RelayMode == relayconstant.RelayModeChatCompletions &&
 		!passThroughGlobal &&
 		!info.ChannelSetting.PassThroughBodyEnabled &&
-		service.ShouldChatCompletionsUseResponsesGlobal(info.ChannelId, info.ChannelType, info.OriginModelName) {
+		(service.ShouldChatCompletionsUseResponsesGlobal(info.ChannelId, info.ChannelType, info.OriginModelName) ||
+			shouldUseResponsesForWebSearch(info, request)) {
 		applySystemPromptIfNeeded(c, info, request)
 		usage, newApiErr := chatCompletionsViaResponses(c, info, adaptor, request)
 		if newApiErr != nil {
@@ -247,4 +248,18 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 		service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
 	}
 	return nil
+}
+
+func shouldUseResponsesForWebSearch(info *relaycommon.RelayInfo, request *dto.GeneralOpenAIRequest) bool {
+	if info == nil || request == nil || request.WebSearchOptions == nil {
+		return false
+	}
+	if info.ChannelType != constant.ChannelTypeOpenAI {
+		return false
+	}
+	if strings.Contains(strings.ToLower(info.UpstreamModelName), "search-preview") {
+		return false
+	}
+	baseURL := strings.ToLower(strings.TrimSpace(info.ChannelBaseUrl))
+	return baseURL == "" || strings.Contains(baseURL, "api.openai.com")
 }

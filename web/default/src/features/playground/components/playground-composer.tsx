@@ -44,6 +44,13 @@ import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -106,6 +113,7 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
 }
 
 interface PlaygroundComposerProps {
+  sessionId: string
   config: SessionConfig
   capabilities: ModelCapabilities
   isGenerating: boolean
@@ -122,6 +130,7 @@ interface PlaygroundComposerProps {
 }
 
 export function PlaygroundComposer({
+  sessionId,
   config,
   capabilities,
   isGenerating,
@@ -144,7 +153,7 @@ export function PlaygroundComposer({
   const [attachments, setAttachments] = useState<PlaygroundAttachment[]>([])
   const [isDragging, setIsDragging] = useState(false)
   const [cameraOpen, setCameraOpen] = useState(false)
-  const [urlPopoverOpen, setUrlPopoverOpen] = useState(false)
+  const [urlDialogOpen, setUrlDialogOpen] = useState(false)
   const [imageUrlInput, setImageUrlInput] = useState('')
   const [isListening, setIsListening] = useState(false)
 
@@ -152,6 +161,13 @@ export function PlaygroundComposer({
   const fileInputRef = useRef<HTMLInputElement>(null)
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null)
   const isComposingRef = useRef(false)
+  const draftTextRef = useRef(draftText)
+  draftTextRef.current = draftText
+
+  // Clear staged attachments when switching sessions so files do not leak across chats
+  useEffect(() => {
+    setAttachments([])
+  }, [sessionId])
 
   const speechSupported = useMemo(
     () => Boolean(getSpeechRecognitionCtor()),
@@ -228,8 +244,24 @@ export function PlaygroundComposer({
       const video = document.createElement('video')
       video.srcObject = stream
       video.muted = true
+      video.playsInline = true
+      const waitForFrame = new Promise<void>((resolve) => {
+        if (video.readyState >= 2 && video.videoWidth > 0) {
+          resolve()
+          return
+        }
+        const onReady = () => {
+          video.removeEventListener('loadeddata', onReady)
+          video.removeEventListener('loadedmetadata', onReady)
+          resolve()
+        }
+        video.addEventListener('loadeddata', onReady, { once: true })
+        video.addEventListener('loadedmetadata', onReady, { once: true })
+        setTimeout(onReady, 1500)
+      })
       await video.play()
-      await new Promise((resolve) => setTimeout(resolve, 120))
+      await waitForFrame
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)))
       const att = captureVideoFrameToAttachment(
         video,
         `screenshot-${Date.now()}.jpg`
@@ -253,7 +285,7 @@ export function PlaygroundComposer({
     }
     setAttachments((prev) => [...prev, createRemoteImageAttachment(trimmed)])
     setImageUrlInput('')
-    setUrlPopoverOpen(false)
+    setUrlDialogOpen(false)
   }
 
   const toggleVoiceInput = () => {
@@ -278,7 +310,8 @@ export function PlaygroundComposer({
       }
       const spoken = parts.join(' ').trim()
       if (spoken) {
-        onDraftTextChange(draftText ? `${draftText} ${spoken}` : spoken)
+        const currentDraft = draftTextRef.current
+        onDraftTextChange(currentDraft ? `${currentDraft} ${spoken}` : spoken)
       }
     }
     recognition.onerror = () => setIsListening(false)
@@ -504,52 +537,56 @@ export function PlaygroundComposer({
                     </DropdownMenuItem>
                   )}
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem onClick={() => setUrlPopoverOpen(true)}>
+                  <DropdownMenuItem onClick={() => setUrlDialogOpen(true)}>
                     <Link2 className='size-4' />
                     <span>{t('Add image URL')}</span>
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
 
-              {/* Image URL popover */}
-              <Popover open={urlPopoverOpen} onOpenChange={setUrlPopoverOpen}>
-                <PopoverTrigger
-                  render={<span className='sr-only' />}
-                  nativeButton={false}
-                />
-                <PopoverContent align='start' className='w-80 space-y-2 p-3'>
-                  <div className='text-xs font-medium'>
-                    {t('Attach Image from URL')}
-                  </div>
-                  <div className='flex gap-1.5'>
-                    <Input
-                      value={imageUrlInput}
-                      onChange={(e) => setImageUrlInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault()
-                          handleAddImageUrl()
-                        }
-                      }}
-                      placeholder='https://...'
-                      className='h-8 text-xs'
-                    />
+              {/* Image URL dialog */}
+              <Dialog open={urlDialogOpen} onOpenChange={setUrlDialogOpen}>
+                <DialogContent className='sm:max-w-md'>
+                  <DialogHeader>
+                    <DialogTitle>{t('Attach Image from URL')}</DialogTitle>
+                  </DialogHeader>
+                  <Input
+                    autoFocus
+                    value={imageUrlInput}
+                    onChange={(e) => setImageUrlInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        handleAddImageUrl()
+                      }
+                    }}
+                    placeholder='https://...'
+                    className='h-9 text-sm'
+                  />
+                  <DialogFooter>
+                    <Button
+                      type='button'
+                      variant='outline'
+                      size='sm'
+                      onClick={() => setUrlDialogOpen(false)}
+                    >
+                      {t('Cancel')}
+                    </Button>
                     <Button
                       type='button'
                       size='sm'
                       onClick={handleAddImageUrl}
-                      className='h-8 text-xs'
                     >
                       {t('Add')}
                     </Button>
-                  </div>
-                </PopoverContent>
-              </Popover>
+                  </DialogFooter>
+                </DialogContent>
+              </Dialog>
 
               {/* Image mode controls or switcher pill */}
               {capabilities.supportsImageGeneration ? (
-                <DropdownMenu>
-                  <DropdownMenuTrigger
+                <Popover>
+                  <PopoverTrigger
                     render={
                       <Button
                         type='button'
@@ -565,8 +602,8 @@ export function PlaygroundComposer({
                         ? `${config.imageConfig.aspectRatio} · ${config.imageConfig.imageSize}`
                         : `${config.imageConfig.size}${config.imageConfig.n > 1 ? ` ×${config.imageConfig.n}` : ''}`}
                     </span>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align='start' className='w-56 p-2'>
+                  </PopoverTrigger>
+                  <PopoverContent align='start' className='w-56 p-2.5'>
                     {capabilities.supportsNativeImageOutput ? (
                       <div className='space-y-2'>
                         <div className='text-muted-foreground px-1 text-[11px] font-medium'>
@@ -683,8 +720,8 @@ export function PlaygroundComposer({
                         </div>
                       </div>
                     )}
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                  </PopoverContent>
+                </Popover>
               ) : (
                 <Button
                   type='button'

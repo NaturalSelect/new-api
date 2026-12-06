@@ -64,6 +64,7 @@ export function usePlaygroundRunner({
 }: UsePlaygroundRunnerOptions) {
   const { t } = useTranslation()
   const [isGenerating, setIsGenerating] = useState(false)
+  const isGeneratingRef = useRef(false)
   const abortControllerRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
@@ -99,6 +100,7 @@ export function usePlaygroundRunner({
 
       const controller = new AbortController()
       abortControllerRef.current = controller
+      isGeneratingRef.current = true
       setIsGenerating(true)
 
       const startedAt = Date.now()
@@ -170,6 +172,7 @@ export function usePlaygroundRunner({
           let sources: MessageSource[] = []
           let toolCalls: MessageToolCall[] = []
           let images: GeneratedImageItem[] = []
+          let extraContent: Record<string, unknown> | undefined
           let usage: MessageUsage | undefined
 
           await streamChatCompletion(
@@ -195,7 +198,7 @@ export function usePlaygroundRunner({
                   reasoningStartAt = Date.now()
                 }
                 explicitReasoning +=
-                  delta.reasoning_content ?? delta.reasoning ?? ''
+                  delta.reasoning_content || delta.reasoning || ''
               }
 
               if (delta?.content) {
@@ -214,6 +217,13 @@ export function usePlaygroundRunner({
 
               if (delta?.tool_calls && delta.tool_calls.length > 0) {
                 toolCalls = mergeToolCallDeltas(toolCalls, delta.tool_calls)
+              }
+
+              if (delta?.extra_content) {
+                extraContent = {
+                  ...(extraContent ?? {}),
+                  ...delta.extra_content,
+                }
               }
 
               const thinkParsed = parseThinkTags(rawContent)
@@ -260,6 +270,7 @@ export function usePlaygroundRunner({
                     : undefined,
                   sources: sources.length > 0 ? sources : undefined,
                   toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+                  extraContent: extraContent ?? v.extraContent,
                   usage: usage
                     ? { ...usage, durationMs: Date.now() - startedAt }
                     : v.usage,
@@ -315,6 +326,7 @@ export function usePlaygroundRunner({
               sources: sources.length > 0 ? sources : undefined,
               toolCalls:
                 finalizedToolCalls.length > 0 ? finalizedToolCalls : undefined,
+              extraContent: extraContent ?? v.extraContent,
               usage: {
                 ...(usage ?? {}),
                 durationMs: Date.now() - startedAt,
@@ -332,7 +344,7 @@ export function usePlaygroundRunner({
           const msg = choice?.message
           const rawContent = msg?.content ?? ''
           const explicitReasoning =
-            msg?.reasoning_content ?? msg?.reasoning ?? ''
+            msg?.reasoning_content || msg?.reasoning || ''
           const thinkParsed = parseThinkTags(rawContent)
           const combinedReasoning = [
             explicitReasoning.trim(),
@@ -395,10 +407,16 @@ export function usePlaygroundRunner({
               const hasOutput = Boolean(
                 v.content ||
                   v.reasoning?.content ||
-                  (v.generatedImages && v.generatedImages.length > 0)
+                  (v.generatedImages && v.generatedImages.length > 0) ||
+                  (v.toolCalls && v.toolCalls.length > 0)
               )
+              const finalizedAbortToolCalls = v.toolCalls?.map((tc) => ({
+                ...tc,
+                status: tc.status === 'streaming' ? ('pending' as const) : tc.status,
+              }))
               return {
                 ...v,
+                toolCalls: finalizedAbortToolCalls,
                 status: hasOutput
                   ? MESSAGE_STATUS.COMPLETE
                   : MESSAGE_STATUS.ERROR,
@@ -437,6 +455,7 @@ export function usePlaygroundRunner({
         if (abortControllerRef.current === controller) {
           abortControllerRef.current = null
         }
+        isGeneratingRef.current = false
         setIsGenerating(false)
       }
     },
@@ -445,7 +464,7 @@ export function usePlaygroundRunner({
 
   const sendMessage = useCallback(
     async (text: string, attachments: PlaygroundAttachment[] = []) => {
-      if (isGenerating) {
+      if (isGeneratingRef.current) {
         toast.warning(t('Please wait for the current generation to complete'))
         return
       }
@@ -461,6 +480,7 @@ export function usePlaygroundRunner({
         return
       }
 
+      isGeneratingRef.current = true
       const {
         sessionId,
         assistantMessageId,
@@ -474,7 +494,10 @@ export function usePlaygroundRunner({
       const updatedSession = usePlaygroundStore
         .getState()
         .sessions.find((s) => s.id === sessionId)
-      if (!updatedSession) return
+      if (!updatedSession) {
+        isGeneratingRef.current = false
+        return
+      }
 
       // Exclude the newly created placeholder assistant message from history
       const historyMessages = updatedSession.messages.slice(0, -1)
@@ -487,12 +510,12 @@ export function usePlaygroundRunner({
         config: updatedSession.config,
       })
     },
-    [isGenerating, executeAssistantTurn, t]
+    [executeAssistantTurn, t]
   )
 
   const regenerateMessage = useCallback(
     async (messageId: string) => {
-      if (isGenerating) {
+      if (isGeneratingRef.current) {
         toast.warning(t('Please wait for the current generation to complete'))
         return
       }
@@ -504,12 +527,16 @@ export function usePlaygroundRunner({
       if (msgIndex === -1) return
       if (session.messages[msgIndex].role !== 'assistant') return
 
+      isGeneratingRef.current = true
       const versionId = state.appendAssistantVersion(
         session.id,
         messageId,
         session.config.model
       )
-      if (!versionId) return
+      if (!versionId) {
+        isGeneratingRef.current = false
+        return
+      }
 
       const historyMessages = session.messages.slice(0, msgIndex)
       await executeAssistantTurn({
@@ -520,77 +547,61 @@ export function usePlaygroundRunner({
         config: session.config,
       })
     },
-    [isGenerating, executeAssistantTurn, t]
+    [executeAssistantTurn, t]
   )
 
   const editAndSubmitUserMessage = useCallback(
     async (messageId: string, newContent: string) => {
-      if (isGenerating) {
+      if (isGeneratingRef.current) {
         toast.warning(t('Please wait for the current generation to complete'))
         return
       }
-      const trimmed = newContent.trim()
-      if (!trimmed) return
-
       const state = usePlaygroundStore.getState()
       const session = state.sessions.find((s) => s.id === state.activeSessionId)
       if (!session) return
 
+      const targetMessage = session.messages.find((m) => m.id === messageId)
+      const targetVersion = targetMessage
+        ? getActiveVersion(targetMessage)
+        : null
+      const trimmed = newContent.trim()
+      if (!trimmed && !(targetVersion?.attachments?.length)) return
+
+      isGeneratingRef.current = true
       state.editMessageContent(session.id, messageId, trimmed)
       state.truncateAfterMessage(session.id, messageId)
 
       const afterTruncate = usePlaygroundStore
         .getState()
         .sessions.find((s) => s.id === session.id)
-      if (!afterTruncate) return
+      if (!afterTruncate) {
+        isGeneratingRef.current = false
+        return
+      }
 
-      const assistantMessageId = nanoid()
-      const assistantVersionId = nanoid()
-      const now = Date.now()
-
-      usePlaygroundStore.setState((s) => ({
-        sessions: s.sessions.map((sess) =>
-          sess.id === session.id
-            ? {
-                ...sess,
-                updatedAt: now,
-                messages: [
-                  ...sess.messages,
-                  {
-                    id: assistantMessageId,
-                    role: 'assistant',
-                    activeVersionIndex: 0,
-                    createdAt: now,
-                    versions: [
-                      {
-                        id: assistantVersionId,
-                        content: '',
-                        model: sess.config.model,
-                        status: MESSAGE_STATUS.LOADING,
-                        createdAt: now,
-                      },
-                    ],
-                  },
-                ],
-              }
-            : sess
-        ),
-      }))
+      const placeholder = state.appendAssistantPlaceholder(
+        session.id,
+        afterTruncate.config.model
+      )
+      if (!placeholder) {
+        isGeneratingRef.current = false
+        return
+      }
 
       await executeAssistantTurn({
         sessionId: session.id,
         historyMessages: afterTruncate.messages,
-        assistantMessageId,
-        assistantVersionId,
+        assistantMessageId: placeholder.assistantMessageId,
+        assistantVersionId: placeholder.assistantVersionId,
         config: afterTruncate.config,
       })
     },
-    [isGenerating, executeAssistantTurn, t]
+    [executeAssistantTurn, t]
   )
 
   const continueAfterToolSubmit = useCallback(
     async (assistantMessageId: string) => {
-      if (isGenerating) {
+      if (isGeneratingRef.current) {
         toast.warning(t('Please wait for the current generation to complete'))
         return
       }
@@ -603,49 +614,27 @@ export function usePlaygroundRunner({
       )
       if (msgIndex === -1) return
 
+      isGeneratingRef.current = true
       const historyMessages = session.messages.slice(0, msgIndex + 1)
-      const nextAssistantId = nanoid()
-      const nextVersionId = nanoid()
-      const now = Date.now()
-
-      usePlaygroundStore.setState((s) => ({
-        sessions: s.sessions.map((sess) =>
-          sess.id === session.id
-            ? {
-                ...sess,
-                updatedAt: now,
-                messages: [
-                  ...historyMessages,
-                  {
-                    id: nextAssistantId,
-                    role: 'assistant',
-                    activeVersionIndex: 0,
-                    createdAt: now,
-                    versions: [
-                      {
-                        id: nextVersionId,
-                        content: '',
-                        model: sess.config.model,
-                        status: MESSAGE_STATUS.LOADING,
-                        createdAt: now,
-                      },
-                    ],
-                  },
-                ],
-              }
-            : sess
-        ),
-      }))
+      const placeholder = state.appendAssistantPlaceholder(
+        session.id,
+        session.config.model,
+        assistantMessageId
+      )
+      if (!placeholder) {
+        isGeneratingRef.current = false
+        return
+      }
 
       await executeAssistantTurn({
         sessionId: session.id,
         historyMessages,
-        assistantMessageId: nextAssistantId,
-        assistantVersionId: nextVersionId,
+        assistantMessageId: placeholder.assistantMessageId,
+        assistantVersionId: placeholder.assistantVersionId,
         config: session.config,
       })
     },
-    [isGenerating, executeAssistantTurn, t]
+    [executeAssistantTurn, t]
   )
 
   return {

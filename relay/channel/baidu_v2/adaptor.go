@@ -79,20 +79,25 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 	if request == nil {
 		return nil, errors.New("request is nil")
 	}
+	enableSearch := false
 	if strings.HasSuffix(info.UpstreamModelName, "-search") {
 		info.UpstreamModelName = strings.TrimSuffix(info.UpstreamModelName, "-search")
 		request.Model = info.UpstreamModelName
-		if len(request.WebSearch) == 0 {
-			toMap := request.ToMap()
-			toMap["web_search"] = map[string]any{
-				"enable":          true,
-				"enable_citation": true,
-				"enable_trace":    true,
-				"enable_status":   false,
-			}
-			return toMap, nil
+		enableSearch = true
+	}
+	if request.WebSearchOptions != nil {
+		request.WebSearchOptions = nil
+		enableSearch = true
+	}
+	if enableSearch && len(request.WebSearch) == 0 {
+		toMap := request.ToMap()
+		toMap["web_search"] = map[string]any{
+			"enable":          true,
+			"enable_citation": true,
+			"enable_trace":    true,
+			"enable_status":   false,
 		}
-		return request, nil
+		return toMap, nil
 	}
 	return request, nil
 }

@@ -199,6 +199,7 @@ export async function streamChatCompletion(
               reasoning_content: choice.message.reasoning_content,
               reasoning: choice.message.reasoning,
               annotations: choice.message.annotations,
+              extra_content: choice.message.extra_content,
               tool_calls: choice.message.tool_calls?.map((tc, i) => ({
                 index: i,
                 id: tc.id,
@@ -253,7 +254,10 @@ export async function streamChatCompletion(
   try {
     while (true) {
       const { value, done } = await reader.read()
-      if (done) break
+      if (done) {
+        buffer += decoder.decode()
+        break
+      }
 
       buffer += decoder.decode(value, { stream: true })
       const lines = buffer.split(/\r?\n/)
@@ -265,7 +269,9 @@ export async function streamChatCompletion(
     }
 
     if (buffer.trim()) {
-      processLine(buffer)
+      for (const line of buffer.split(/\r?\n/)) {
+        processLine(line)
+      }
     }
   } finally {
     reader.releaseLock()

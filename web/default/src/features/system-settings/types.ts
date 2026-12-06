@@ -360,6 +360,8 @@ export type OperationsSettings = {
   'openrouter_catalog_setting.refresh_interval': number
   'openrouter_catalog_setting.models_url': string
   'openrouter_catalog_setting.proxy': string
+  'playground_setting.max_sessions_per_user': number
+  'playground_setting.session_ttl_days': number
 }
 
 export type SecuritySettings = {

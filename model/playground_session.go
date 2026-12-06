@@ -2,12 +2,14 @@ package model
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"gorm.io/gorm"
 )
 
-const MaxPlaygroundSessionsPerUser = 500
+const MaxPlaygroundSessionsPerUser = operation_setting.DefaultPlaygroundMaxSessionsPerUser
 
 var (
 	ErrPlaygroundSessionDeleted       = errors.New("playground session has been deleted")
@@ -19,13 +21,13 @@ type PlaygroundSession struct {
 	UserId          int            `json:"-" gorm:"not null;uniqueIndex:idx_playground_user_session,priority:1;index:idx_playground_user_updated,priority:1"`
 	SessionId       string         `json:"id" gorm:"type:varchar(64);not null;uniqueIndex:idx_playground_user_session,priority:2"`
 	Title           string         `json:"title" gorm:"type:varchar(255);not null;default:''"`
-	Pinned          bool           `json:"pinned" gorm:"not null;default:false"`
+	Pinned          bool           `json:"pinned" gorm:"not null;default:false;index:idx_playground_ttl,priority:1"`
 	Model           string         `json:"model" gorm:"type:varchar(255);not null;default:''"`
 	MessageCount    int            `json:"message_count" gorm:"not null;default:0"`
 	ConfigJson      string         `json:"-" gorm:"type:text;not null"`
 	MessagesJson    string         `json:"-" gorm:"type:text;not null"`
 	ClientCreatedAt int64          `json:"created_at" gorm:"type:bigint;not null;default:0"`
-	ClientUpdatedAt int64          `json:"updated_at" gorm:"type:bigint;not null;default:0;index:idx_playground_user_updated,priority:2"`
+	ClientUpdatedAt int64          `json:"updated_at" gorm:"type:bigint;not null;default:0;index:idx_playground_user_updated,priority:2;index:idx_playground_ttl,priority:2"`
 	DeletedAt       gorm.DeletedAt `json:"-" gorm:"index"`
 }
 
@@ -92,6 +94,21 @@ func GetPlaygroundSessionByID(userId int, sessionId string) (*PlaygroundSession,
 	return &session, nil
 }
 
+func checkPlaygroundSessionLimit(tx *gorm.DB, userId int) error {
+	maxSessions := operation_setting.GetPlaygroundMaxSessionsPerUser()
+	if maxSessions <= 0 {
+		return nil
+	}
+	var count int64
+	if err := tx.Model(&PlaygroundSession{}).Where("user_id = ?", userId).Count(&count).Error; err != nil {
+		return err
+	}
+	if count >= int64(maxSessions) {
+		return fmt.Errorf("%w (%d)", ErrPlaygroundSessionLimitExceeded, maxSessions)
+	}
+	return nil
+}
+
 func UpsertPlaygroundSession(session *PlaygroundSession) (applied bool, currentUpdatedAt int64, err error) {
 	nowMs := time.Now().UnixMilli()
 	if session.ClientUpdatedAt <= 0 {
@@ -109,12 +126,8 @@ func UpsertPlaygroundSession(session *PlaygroundSession) (applied bool, currentU
 			First(&existing).Error
 
 		if errors.Is(findErr, gorm.ErrRecordNotFound) {
-			var count int64
-			if err := tx.Model(&PlaygroundSession{}).Where("user_id = ?", session.UserId).Count(&count).Error; err != nil {
+			if err := checkPlaygroundSessionLimit(tx, session.UserId); err != nil {
 				return err
-			}
-			if count >= MaxPlaygroundSessionsPerUser {
-				return ErrPlaygroundSessionLimitExceeded
 			}
 			if err := tx.Create(session).Error; err != nil {
 				return err
@@ -136,12 +149,8 @@ func UpsertPlaygroundSession(session *PlaygroundSession) (applied bool, currentU
 				currentUpdatedAt = deletedAtMs
 				return nil
 			}
-			var count int64
-			if err := tx.Model(&PlaygroundSession{}).Where("user_id = ?", session.UserId).Count(&count).Error; err != nil {
+			if err := checkPlaygroundSessionLimit(tx, session.UserId); err != nil {
 				return err
-			}
-			if count >= MaxPlaygroundSessionsPerUser {
-				return ErrPlaygroundSessionLimitExceeded
 			}
 			if err := tx.Unscoped().
 				Model(&PlaygroundSession{}).
@@ -220,6 +229,48 @@ func DeletePlaygroundSession(userId int, sessionId string) error {
 		}
 		return tx.Delete(&existing).Error
 	})
+}
+
+// NOTE: Soft-delete with cleared payloads instead of hard-deleting so offline clients see tombstones and never resurrect expired chats.
+func CleanupExpiredPlaygroundSessions(cutoffMs int64, batch int) (int64, error) {
+	if cutoffMs <= 0 {
+		return 0, nil
+	}
+	if batch <= 0 {
+		batch = 200
+	}
+	var total int64
+	for {
+		var ids []int
+		if err := DB.Model(&PlaygroundSession{}).
+			Where("pinned = ? AND client_updated_at < ?", false, cutoffMs).
+			Order("id ASC").
+			Limit(batch).
+			Pluck("id", &ids).Error; err != nil {
+			return total, err
+		}
+		if len(ids) == 0 {
+			break
+		}
+		now := gorm.DeletedAt{Time: time.Now(), Valid: true}
+		// NOTE: Re-check pinned and client_updated_at in the update predicate to avoid reclaiming a session pinned or updated concurrently.
+		res := DB.Model(&PlaygroundSession{}).
+			Where("id IN ? AND pinned = ? AND client_updated_at < ?", ids, false, cutoffMs).
+			Updates(map[string]any{
+				"config_json":   "",
+				"messages_json": "",
+				"message_count": 0,
+				"deleted_at":    now,
+			})
+		if res.Error != nil {
+			return total, res.Error
+		}
+		total += res.RowsAffected
+		if len(ids) < batch || res.RowsAffected == 0 {
+			break
+		}
+	}
+	return total, nil
 }
 
 func deletePlaygroundSessionsByUserId(tx *gorm.DB, userId int) error {

@@ -94,6 +94,8 @@ const defaultOperationsSettings: OperationsSettings = {
   'openrouter_catalog_setting.models_url':
     'https://openrouter.ai/api/v1/models',
   'openrouter_catalog_setting.proxy': '',
+  'playground_setting.max_sessions_per_user': 500,
+  'playground_setting.session_ttl_days': 0,
 }
 
 export function OperationsSettings() {

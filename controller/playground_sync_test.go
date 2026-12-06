@@ -12,6 +12,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -174,4 +175,94 @@ func TestPlaygroundSyncValidationAndAuth(t *testing.T) {
 	w = performSyncReq(t, r, http.MethodPut, "/api/user/playground/sessions/"+longId, "10", `{"config":{},"messages":[]}`)
 	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &env))
 	assert.False(t, env.Success)
+}
+
+func TestPlaygroundSettingOptionValidationAndHotReload(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	origDB := model.DB
+	origMax := operation_setting.GetPlaygroundSetting().MaxSessionsPerUser
+	origTTL := operation_setting.GetPlaygroundSetting().SessionTTLDays
+
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.Option{}))
+	model.DB = db
+
+	common.OptionMapRWMutex.Lock()
+	origOptionMap := common.OptionMap
+	common.OptionMap = make(map[string]string)
+	common.OptionMapRWMutex.Unlock()
+
+	t.Cleanup(func() {
+		model.DB = origDB
+		operation_setting.GetPlaygroundSetting().MaxSessionsPerUser = origMax
+		operation_setting.GetPlaygroundSetting().SessionTTLDays = origTTL
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = origOptionMap
+		common.OptionMapRWMutex.Unlock()
+	})
+
+	r := gin.New()
+	r.PUT("/api/option/", UpdateOption)
+
+	// Invalid values are rejected and do not mutate live config.
+	for _, tc := range []struct {
+		key   string
+		value any
+	}{
+		{"playground_setting.max_sessions_per_user", -1},
+		{"playground_setting.max_sessions_per_user", "12.5"},
+		{"playground_setting.max_sessions_per_user", "abc"},
+		{"playground_setting.session_ttl_days", -5},
+		{"playground_setting.session_ttl_days", "3.14"},
+		{"playground_setting.session_ttl_days", "never"},
+	} {
+		payload, err := common.Marshal(map[string]any{"key": tc.key, "value": tc.value})
+		require.NoError(t, err)
+		w := performSyncReq(t, r, http.MethodPut, "/api/option/", "", string(payload))
+		require.Equal(t, http.StatusOK, w.Code)
+		var env playgroundSyncAPIEnvelope
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &env))
+		assert.False(t, env.Success, "expected rejection for %s=%v", tc.key, tc.value)
+	}
+
+	// Valid positive values persist and hot-reload into operation_setting.
+	for _, tc := range []struct {
+		key   string
+		value any
+	}{
+		{"playground_setting.max_sessions_per_user", 120},
+		{"playground_setting.session_ttl_days", 30},
+	} {
+		payload, err := common.Marshal(map[string]any{"key": tc.key, "value": tc.value})
+		require.NoError(t, err)
+		w := performSyncReq(t, r, http.MethodPut, "/api/option/", "", string(payload))
+		require.Equal(t, http.StatusOK, w.Code)
+		var env playgroundSyncAPIEnvelope
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &env))
+		assert.True(t, env.Success, env.Message)
+	}
+	assert.Equal(t, 120, operation_setting.GetPlaygroundMaxSessionsPerUser())
+	assert.Equal(t, 30, operation_setting.GetPlaygroundSessionTTLDays())
+	assert.Equal(t, 30*24*time.Hour, operation_setting.GetPlaygroundSessionTTL())
+
+	// Zero values disable limit and TTL cleanly.
+	for _, tc := range []struct {
+		key   string
+		value any
+	}{
+		{"playground_setting.max_sessions_per_user", 0},
+		{"playground_setting.session_ttl_days", 0},
+	} {
+		payload, err := common.Marshal(map[string]any{"key": tc.key, "value": tc.value})
+		require.NoError(t, err)
+		w := performSyncReq(t, r, http.MethodPut, "/api/option/", "", string(payload))
+		require.Equal(t, http.StatusOK, w.Code)
+		var env playgroundSyncAPIEnvelope
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &env))
+		assert.True(t, env.Success, env.Message)
+	}
+	assert.Equal(t, 0, operation_setting.GetPlaygroundMaxSessionsPerUser())
+	assert.Equal(t, 0, operation_setting.GetPlaygroundSessionTTLDays())
+	assert.Equal(t, time.Duration(0), operation_setting.GetPlaygroundSessionTTL())
 }

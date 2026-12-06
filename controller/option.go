@@ -41,6 +41,14 @@ func parseAutoUnbanBalanceThreshold(raw string) (string, error) {
 	return strconv.FormatFloat(threshold, 'f', -1, 64), nil
 }
 
+func parseNonNegativeIntOption(raw string, label string) (string, error) {
+	value, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || value < 0 {
+		return "", fmt.Errorf("%s必须为大于等于 0 的整数", label)
+	}
+	return strconv.Itoa(value), nil
+}
+
 func isPaymentComplianceOptionKey(key string) bool {
 	return strings.HasPrefix(key, "payment_setting.compliance_")
 }
@@ -317,6 +325,26 @@ func UpdateOption(c *gin.Context) {
 			return
 		}
 		option.Value = normalizedThreshold
+	case "playground_setting.max_sessions_per_user":
+		normalizedMax, parseErr := parseNonNegativeIntOption(option.Value.(string), "每用户最大 Playground 会话数")
+		if parseErr != nil {
+			c.JSON(http.StatusOK, gin.H{
+				"success": false,
+				"message": parseErr.Error(),
+			})
+			return
+		}
+		option.Value = normalizedMax
+	case "playground_setting.session_ttl_days":
+		normalizedTTL, parseErr := parseNonNegativeIntOption(option.Value.(string), "Playground 会话自动回收天数")
+		if parseErr != nil {
+			c.JSON(http.StatusOK, gin.H{
+				"success": false,
+				"message": parseErr.Error(),
+			})
+			return
+		}
+		option.Value = normalizedTTL
 	case "console_setting.api_info":
 		err = console_setting.ValidateConsoleSettings(option.Value.(string), "ApiInfo")
 		if err != nil {

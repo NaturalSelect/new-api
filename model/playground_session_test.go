@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -320,4 +321,237 @@ func TestPlaygroundSessionCleanedUpOnHardDeleteUser(t *testing.T) {
 	var countB int64
 	require.NoError(t, DB.Unscoped().Model(&PlaygroundSession{}).Where("user_id = ?", userB.Id).Count(&countB).Error)
 	assert.Equal(t, int64(1), countB)
+}
+
+func TestPlaygroundSessionDynamicLimitAndUnlimited(t *testing.T) {
+	cleanupPlaygroundSessions(t)
+	origMax := operation_setting.GetPlaygroundSetting().MaxSessionsPerUser
+	t.Cleanup(func() {
+		operation_setting.GetPlaygroundSetting().MaxSessionsPerUser = origMax
+	})
+
+	operation_setting.GetPlaygroundSetting().MaxSessionsPerUser = 2
+
+	for i := 1; i <= 2; i++ {
+		applied, _, err := UpsertPlaygroundSession(&PlaygroundSession{
+			UserId:          501,
+			SessionId:       fmt.Sprintf("dyn-%d", i),
+			Title:           fmt.Sprintf("Chat %d", i),
+			ConfigJson:      `{}`,
+			MessagesJson:    `[]`,
+			ClientCreatedAt: int64(1000 * i),
+			ClientUpdatedAt: int64(1000 * i),
+		})
+		require.NoError(t, err)
+		assert.True(t, applied)
+	}
+
+	// Third session hits configured cap of 2.
+	applied, _, err := UpsertPlaygroundSession(&PlaygroundSession{
+		UserId:          501,
+		SessionId:       "dyn-3",
+		Title:           "Blocked",
+		ConfigJson:      `{}`,
+		MessagesJson:    `[]`,
+		ClientCreatedAt: 3000,
+		ClientUpdatedAt: 3000,
+	})
+	assert.ErrorIs(t, err, ErrPlaygroundSessionLimitExceeded)
+	assert.Contains(t, err.Error(), "(2)")
+	assert.False(t, applied)
+
+	// Lowering the cap below current count still allows updating existing sessions.
+	operation_setting.GetPlaygroundSetting().MaxSessionsPerUser = 1
+	applied, _, err = UpsertPlaygroundSession(&PlaygroundSession{
+		UserId:          501,
+		SessionId:       "dyn-1",
+		Title:           "Updated while over cap",
+		ConfigJson:      `{}`,
+		MessagesJson:    `[]`,
+		ClientCreatedAt: 1000,
+		ClientUpdatedAt: 4000,
+	})
+	require.NoError(t, err)
+	assert.True(t, applied)
+
+	// Setting limit to 0 disables the cap (unlimited).
+	operation_setting.GetPlaygroundSetting().MaxSessionsPerUser = 0
+	applied, _, err = UpsertPlaygroundSession(&PlaygroundSession{
+		UserId:          501,
+		SessionId:       "dyn-3",
+		Title:           "Allowed when unlimited",
+		ConfigJson:      `{}`,
+		MessagesJson:    `[]`,
+		ClientCreatedAt: 5000,
+		ClientUpdatedAt: 5000,
+	})
+	require.NoError(t, err)
+	assert.True(t, applied)
+}
+
+func TestPlaygroundSessionCleanupExpiredPreservesPinnedAndLeavesTombstones(t *testing.T) {
+	cleanupPlaygroundSessions(t)
+
+	cutoffMs := int64(10_000_000)
+
+	sessions := []*PlaygroundSession{
+		{
+			UserId:          601,
+			SessionId:       "expired-unpinned",
+			Title:           "Old unpinned",
+			Pinned:          false,
+			MessageCount:    3,
+			ConfigJson:      `{"model":"gpt-5"}`,
+			MessagesJson:    `[{"id":"m1","content":"heavy-payload"}]`,
+			ClientCreatedAt: cutoffMs - 5000,
+			ClientUpdatedAt: cutoffMs - 1,
+		},
+		{
+			UserId:          601,
+			SessionId:       "expired-pinned",
+			Title:           "Old favorite",
+			Pinned:          true,
+			MessageCount:    4,
+			ConfigJson:      `{"model":"gemini-2.5-pro"}`,
+			MessagesJson:    `[{"id":"m2","content":"keep-me"}]`,
+			ClientCreatedAt: cutoffMs - 9000,
+			ClientUpdatedAt: cutoffMs - 5000,
+		},
+		{
+			UserId:          601,
+			SessionId:       "exact-cutoff-unpinned",
+			Title:           "Boundary unpinned",
+			Pinned:          false,
+			MessageCount:    1,
+			ConfigJson:      `{"model":"gpt-5"}`,
+			MessagesJson:    `[{"id":"m3"}]`,
+			ClientCreatedAt: cutoffMs - 1000,
+			ClientUpdatedAt: cutoffMs,
+		},
+		{
+			UserId:          601,
+			SessionId:       "fresh-unpinned",
+			Title:           "Recent unpinned",
+			Pinned:          false,
+			MessageCount:    2,
+			ConfigJson:      `{"model":"gpt-5"}`,
+			MessagesJson:    `[{"id":"m4"}]`,
+			ClientCreatedAt: cutoffMs,
+			ClientUpdatedAt: cutoffMs + 1,
+		},
+		{
+			UserId:          601,
+			SessionId:       "already-deleted",
+			Title:           "Deleted earlier",
+			Pinned:          false,
+			MessageCount:    1,
+			ConfigJson:      `{}`,
+			MessagesJson:    `[]`,
+			ClientCreatedAt: cutoffMs - 8000,
+			ClientUpdatedAt: cutoffMs - 7000,
+		},
+	}
+	for _, s := range sessions {
+		_, _, err := UpsertPlaygroundSession(s)
+		require.NoError(t, err)
+	}
+	require.NoError(t, DeletePlaygroundSession(601, "already-deleted"))
+
+	reclaimed, err := CleanupExpiredPlaygroundSessions(cutoffMs, 200)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), reclaimed)
+
+	// Re-running cleanup immediately must be a no-op.
+	reclaimedAgain, err := CleanupExpiredPlaygroundSessions(cutoffMs, 200)
+	require.NoError(t, err)
+	assert.Zero(t, reclaimedAgain)
+
+	// Pinned, exact-cutoff, and fresh sessions must remain active with intact payloads.
+	pinnedRow, err := GetPlaygroundSessionByID(601, "expired-pinned")
+	require.NoError(t, err)
+	assert.True(t, pinnedRow.Pinned)
+	assert.Equal(t, `[{"id":"m2","content":"keep-me"}]`, pinnedRow.MessagesJson)
+	assert.Equal(t, 4, pinnedRow.MessageCount)
+
+	_, err = GetPlaygroundSessionByID(601, "exact-cutoff-unpinned")
+	require.NoError(t, err)
+	_, err = GetPlaygroundSessionByID(601, "fresh-unpinned")
+	require.NoError(t, err)
+
+	// Expired unpinned session must be soft-deleted with cleared payloads and exposed as a tombstone.
+	_, err = GetPlaygroundSessionByID(601, "expired-unpinned")
+	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+
+	var raw PlaygroundSession
+	require.NoError(t, DB.Unscoped().Where("user_id = ? AND session_id = ?", 601, "expired-unpinned").First(&raw).Error)
+	assert.True(t, raw.DeletedAt.Valid)
+	assert.Empty(t, raw.ConfigJson)
+	assert.Empty(t, raw.MessagesJson)
+	assert.Zero(t, raw.MessageCount)
+
+	summaries, deleted, err := ListPlaygroundSessionSummaries(601)
+	require.NoError(t, err)
+	assert.Len(t, summaries, 3)
+	deletedIds := make([]string, 0, len(deleted))
+	for _, d := range deleted {
+		deletedIds = append(deletedIds, d.Id)
+	}
+	assert.ElementsMatch(t, []string{"expired-unpinned", "already-deleted"}, deletedIds)
+
+	// Offline client with stale timestamp must not resurrect the TTL-reclaimed session.
+	applied, _, err := UpsertPlaygroundSession(&PlaygroundSession{
+		UserId:          601,
+		SessionId:       "expired-unpinned",
+		Title:           "Offline resurrection attempt",
+		ConfigJson:      `{}`,
+		MessagesJson:    `[]`,
+		ClientCreatedAt: cutoffMs - 5000,
+		ClientUpdatedAt: cutoffMs - 1,
+	})
+	assert.ErrorIs(t, err, ErrPlaygroundSessionDeleted)
+	assert.False(t, applied)
+}
+
+func TestPlaygroundSessionCleanupExpiredMultiBatch(t *testing.T) {
+	cleanupPlaygroundSessions(t)
+
+	cutoffMs := int64(20_000_000)
+	for i := 0; i < 5; i++ {
+		_, _, err := UpsertPlaygroundSession(&PlaygroundSession{
+			UserId:          602,
+			SessionId:       fmt.Sprintf("batch-unpinned-%d", i),
+			Title:           "Expired",
+			Pinned:          false,
+			ConfigJson:      `{"m":1}`,
+			MessagesJson:    `[{"id":"x"}]`,
+			ClientCreatedAt: cutoffMs - 2000,
+			ClientUpdatedAt: cutoffMs - int64(i+1),
+		})
+		require.NoError(t, err)
+	}
+	for i := 0; i < 2; i++ {
+		_, _, err := UpsertPlaygroundSession(&PlaygroundSession{
+			UserId:          602,
+			SessionId:       fmt.Sprintf("batch-pinned-%d", i),
+			Title:           "Favorite",
+			Pinned:          true,
+			ConfigJson:      `{"m":1}`,
+			MessagesJson:    `[{"id":"y"}]`,
+			ClientCreatedAt: cutoffMs - 2000,
+			ClientUpdatedAt: cutoffMs - int64(i+10),
+		})
+		require.NoError(t, err)
+	}
+
+	reclaimed, err := CleanupExpiredPlaygroundSessions(cutoffMs, 2)
+	require.NoError(t, err)
+	assert.Equal(t, int64(5), reclaimed)
+
+	summaries, deleted, err := ListPlaygroundSessionSummaries(602)
+	require.NoError(t, err)
+	assert.Len(t, summaries, 2)
+	for _, s := range summaries {
+		assert.True(t, s.Pinned)
+	}
+	assert.Len(t, deleted, 5)
 }

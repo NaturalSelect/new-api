@@ -26,6 +26,7 @@ import { PoeLogSettingsSection } from '../integrations/poe-log-settings-section'
 import { WorkerSettingsSection } from '../integrations/worker-settings-section'
 import { LogSettingsSection } from '../maintenance/log-settings-section'
 import { PerformanceSection } from '../maintenance/performance-section'
+import { PlaygroundSettingsSection } from '../maintenance/playground-section'
 import { TrafficCaptureSection } from '../maintenance/traffic-capture-section'
 import { UpdateCheckerSection } from '../maintenance/update-checker-section'
 import type { OperationsSettings } from '../types'
@@ -237,6 +238,20 @@ const OPERATIONS_SECTIONS = [
             settings['traffic_capture_setting.retention_size_mb'] ?? 2048,
           'traffic_capture_setting.max_body_mb':
             settings['traffic_capture_setting.max_body_mb'] ?? 2,
+        }}
+      />
+    ),
+  },
+  {
+    id: 'playground',
+    titleKey: 'Playground Sessions',
+    build: (settings: OperationsSettings) => (
+      <PlaygroundSettingsSection
+        defaultValues={{
+          'playground_setting.max_sessions_per_user':
+            settings['playground_setting.max_sessions_per_user'] ?? 500,
+          'playground_setting.session_ttl_days':
+            settings['playground_setting.session_ttl_days'] ?? 0,
         }}
       />
     ),

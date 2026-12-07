@@ -62,10 +62,9 @@ export function PlaygroundWorkspace() {
   const enqueueComposerAttachment = usePlaygroundStore(
     (s) => s.enqueueComposerAttachment
   )
+  const draftsBySession = usePlaygroundStore((s) => s.draftsBySession)
+  const setSessionDraft = usePlaygroundStore((s) => s.setSessionDraft)
 
-  const [draftsBySession, setDraftsBySession] = useState<Record<string, string>>(
-    {}
-  )
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
   const [modelPickerCategory, setModelPickerCategory] =
     useState<ModelCategoryFilter>('all')
@@ -191,7 +190,6 @@ export function PlaygroundWorkspace() {
       prevUserIdRef.current !== userId
     ) {
       stopAllGenerations()
-      setDraftsBySession({})
     }
     prevUserIdRef.current = userId
     void hydrateForUser(userId)
@@ -222,32 +220,24 @@ export function PlaygroundWorkspace() {
 
   const setDraftText = useCallback(
     (text: string) => {
-      setDraftsBySession((prev) => {
-        if (prev[activeSession.id] === text) return prev
-        if (!text) {
-          if (!(activeSession.id in prev)) return prev
-          const next = { ...prev }
-          delete next[activeSession.id]
-          return next
-        }
-        return { ...prev, [activeSession.id]: text }
-      })
+      setSessionDraft(activeSession.id, text)
     },
-    [activeSession.id]
+    [activeSession.id, setSessionDraft]
   )
 
   const handleDeleteSession = useCallback(
     (sessionId: string) => {
       stopGeneration(sessionId)
       deleteSession(sessionId)
-      setDraftsBySession((prev) => {
-        if (!(sessionId in prev)) return prev
-        const next = { ...prev }
-        delete next[sessionId]
-        return next
-      })
     },
     [stopGeneration, deleteSession]
+  )
+
+  const handleRegenerate = useCallback(
+    (messageId: string) => {
+      void regenerateMessage(messageId, activeSession.id)
+    },
+    [activeSession.id, regenerateMessage]
   )
 
   const handleSaveEdit = useCallback(
@@ -259,6 +249,59 @@ export function PlaygroundWorkspace() {
       }
     },
     [activeSession.id, editAndSubmitUserMessage, editMessageContent]
+  )
+
+  const handleDeleteMessage = useCallback(
+    (messageId: string) => {
+      deleteMessage(activeSession.id, messageId)
+    },
+    [activeSession.id, deleteMessage]
+  )
+
+  const handleSelectVersion = useCallback(
+    (messageId: string, versionIndex: number) => {
+      setActiveVersion(activeSession.id, messageId, versionIndex)
+    },
+    [activeSession.id, setActiveVersion]
+  )
+
+  const handleSubmitToolResult = useCallback(
+    (
+      messageId: string,
+      versionId: string,
+      toolCallId: string,
+      result: string
+    ) => {
+      submitToolCallResult(
+        activeSession.id,
+        messageId,
+        versionId,
+        toolCallId,
+        result
+      )
+    },
+    [activeSession.id, submitToolCallResult]
+  )
+
+  const handleDismissToolCall = useCallback(
+    (messageId: string, versionId: string, toolCallId: string) => {
+      dismissToolCall(activeSession.id, messageId, versionId, toolCallId)
+    },
+    [activeSession.id, dismissToolCall]
+  )
+
+  const handleContinueToolCalls = useCallback(
+    (messageId: string) => {
+      void continueAfterToolSubmit(messageId, activeSession.id)
+    },
+    [activeSession.id, continueAfterToolSubmit]
+  )
+
+  const handleQuickPrompt = useCallback(
+    (prompt: string) => {
+      void sendMessage(prompt, [], activeSession.id)
+    },
+    [activeSession.id, sendMessage]
   )
 
   const handleRemixImage = useCallback(
@@ -451,6 +494,7 @@ export function PlaygroundWorkspace() {
         />
 
         <PlaygroundChat
+          sessionId={activeSession.id}
           messages={activeSession.messages}
           modelMetaMap={modelMetaMap}
           declaredToolNames={declaredToolNames}
@@ -458,29 +502,15 @@ export function PlaygroundWorkspace() {
           requestMode={effectiveRequestMode}
           isGenerating={isActiveGenerating}
           isLoadingSession={isActiveSessionLoading}
-          onRegenerate={(id) => void regenerateMessage(id, activeSession.id)}
+          onRegenerate={handleRegenerate}
           onSaveEdit={handleSaveEdit}
-          onDelete={(id) => deleteMessage(activeSession.id, id)}
-          onSelectVersion={(id, idx) =>
-            setActiveVersion(activeSession.id, id, idx)
-          }
+          onDelete={handleDeleteMessage}
+          onSelectVersion={handleSelectVersion}
           onRemixImage={handleRemixImage}
-          onSubmitToolResult={(msgId, verId, toolCallId, result) =>
-            submitToolCallResult(
-              activeSession.id,
-              msgId,
-              verId,
-              toolCallId,
-              result
-            )
-          }
-          onDismissToolCall={(msgId, verId, toolCallId) =>
-            dismissToolCall(activeSession.id, msgId, verId, toolCallId)
-          }
-          onContinueToolCalls={(msgId) =>
-            void continueAfterToolSubmit(msgId, activeSession.id)
-          }
-          onQuickPrompt={(prompt) => void sendMessage(prompt, [], activeSession.id)}
+          onSubmitToolResult={handleSubmitToolResult}
+          onDismissToolCall={handleDismissToolCall}
+          onContinueToolCalls={handleContinueToolCalls}
+          onQuickPrompt={handleQuickPrompt}
           onQuickCreateImage={handleQuickCreateImage}
           onQuickWebResearch={handleQuickWebResearch}
           onQuickDeepThink={handleQuickDeepThink}
@@ -494,7 +524,7 @@ export function PlaygroundWorkspace() {
           isLoadingSession={isActiveSessionLoading}
           draftText={draftText}
           onDraftTextChange={setDraftText}
-          onSend={(text, atts) => void sendMessage(text, atts, activeSession.id)}
+          onSend={(text, atts) => sendMessage(text, atts, activeSession.id)}
           onStop={() => stopGeneration(activeSession.id)}
           onUpdateConfig={updateSessionConfig}
           onRequestImageModelSwitch={handleSwitchToImageModel}
@@ -502,6 +532,7 @@ export function PlaygroundWorkspace() {
       </div>
 
       <StudioSettingsSheet
+        sessionId={activeSession.id}
         config={activeConfig}
         groups={groups}
         modelMeta={activeModelMeta}

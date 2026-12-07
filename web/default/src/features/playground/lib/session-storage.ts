@@ -40,6 +40,7 @@ export interface PersistedPlaygroundState {
   version: 2
   activeSessionId: string | null
   sessions: PlaygroundSession[]
+  unloadedSessionIds?: string[]
   dirtySessionIds?: string[]
   pendingDeleteIds?: Record<string, number>
 }
@@ -354,6 +355,9 @@ export async function loadPlaygroundState(
       version: 2,
       activeSessionId: existing.activeSessionId,
       sessions: existing.sessions.map((s) => normalizeSession(s)),
+      unloadedSessionIds: Array.isArray(existing.unloadedSessionIds)
+        ? existing.unloadedSessionIds
+        : [],
       dirtySessionIds: Array.isArray(existing.dirtySessionIds)
         ? existing.dirtySessionIds
         : [],
@@ -451,14 +455,18 @@ export function importSessionsJson(rawJson: string): PlaygroundSession[] {
   const parsed: unknown = JSON.parse(rawJson)
   const validated = exportEnvelopeSchema.parse(parsed)
   const now = Date.now()
+  const seenIds = new Set<string>()
 
   return validated.sessions.map((raw) => {
     const messages = Array.isArray(raw.messages)
       ? sanitizeMessagesOnLoad(raw.messages as unknown as PlaygroundMessage[])
       : []
+    const rawId = typeof raw.id === 'string' ? raw.id.trim() : ''
+    const id = rawId && !seenIds.has(rawId) ? rawId : nanoid()
+    seenIds.add(id)
 
     return {
-      id: nanoid(),
+      id,
       title: raw.title ?? '',
       pinned: Boolean(raw.pinned),
       createdAt: raw.createdAt ?? now,

@@ -26,6 +26,7 @@ import type {
   ChatCompletionResponseWire,
   GeneratedImageItem,
   GroupOption,
+  ImageEditJsonRequestWire,
   ImageGenerationRequestWire,
   ImageGenerationResponseWire,
   PlaygroundMessage,
@@ -544,18 +545,19 @@ export async function generateImages(
 }
 
 export async function editImages(
-  formData: FormData,
+  payload: FormData | ImageEditJsonRequestWire,
   group: string,
   size?: string,
   signal?: AbortSignal,
   onProgress?: (images: GeneratedImageItem[]) => void
 ): Promise<GeneratedImageItem[]> {
-  // NOTE: Omit Content-Type so the browser generates the multipart boundary automatically.
+  const isFormData = payload instanceof FormData
+  // NOTE: Omit Content-Type for FormData so the browser generates the multipart boundary automatically.
   const res = await fetch(API_ENDPOINTS.IMAGES_EDITS, {
     method: 'POST',
     credentials: 'include',
-    headers: buildPlaygroundHeaders(group, false),
-    body: formData,
+    headers: buildPlaygroundHeaders(group, !isFormData),
+    body: isFormData ? payload : JSON.stringify(payload),
     signal,
   })
 

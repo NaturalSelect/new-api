@@ -23,6 +23,7 @@ import type {
   ChatCompletionRequestWire,
   ChatContentPart,
   ChatToolCallWire,
+  ImageEditJsonRequestWire,
   ImageGenerationRequestWire,
   ModelCapabilities,
   PlaygroundAttachment,
@@ -520,4 +521,36 @@ export async function buildImageEditFormData(
   }
 
   return formData
+}
+
+export function buildImageEditJsonPayload(
+  prompt: string,
+  referenceImages: PlaygroundAttachment[],
+  config: SessionConfig
+): ImageEditJsonRequestWire {
+  const base = buildImageGenerationPayload(prompt, config)
+  const urls = referenceImages.map((att) => att.dataUrl).filter(Boolean)
+  return {
+    ...base,
+    image: urls.length === 1 ? urls[0] : urls,
+  }
+}
+
+export async function buildImageEditPayload(
+  prompt: string,
+  referenceImages: PlaygroundAttachment[],
+  config: SessionConfig
+): Promise<FormData | ImageEditJsonRequestWire> {
+  try {
+    return await buildImageEditFormData(prompt, referenceImages, config)
+  } catch (err) {
+    // NOTE: Fall back to JSON URL payload when browser CORS blocks fetching a remote reference image.
+    const hasRemoteUrl = referenceImages.some((att) =>
+      /^https?:\/\//i.test(att.dataUrl)
+    )
+    if (!hasRemoteUrl) {
+      throw err
+    }
+    return buildImageEditJsonPayload(prompt, referenceImages, config)
+  }
 }

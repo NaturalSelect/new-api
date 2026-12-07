@@ -26,7 +26,7 @@ import type { LightboxImage } from './image-lightbox'
 
 interface MessageImageGalleryProps {
   images: GeneratedImageItem[]
-  onPreview: (img: LightboxImage) => void
+  onPreview: (images: LightboxImage[], index: number) => void
   onRemix?: (url: string) => void
 }
 
@@ -40,6 +40,12 @@ export function MessageImageGallery({
   if (!images || images.length === 0) {
     return null
   }
+
+  const lightboxImages: LightboxImage[] = images.map((img, idx) => ({
+    url: img.url,
+    alt: `${t('Generated image')} #${idx + 1}`,
+    revisedPrompt: img.revisedPrompt,
+  }))
 
   return (
     <div
@@ -57,13 +63,7 @@ export function MessageImageGallery({
         >
           <button
             type='button'
-            onClick={() =>
-              onPreview({
-                url: img.url,
-                alt: `${t('Generated image')} #${idx + 1}`,
-                revisedPrompt: img.revisedPrompt,
-              })
-            }
+            onClick={() => onPreview(lightboxImages, idx)}
             className='block w-full cursor-zoom-in overflow-hidden'
           >
             <img
@@ -79,13 +79,7 @@ export function MessageImageGallery({
               type='button'
               variant='ghost'
               size='icon-xs'
-              onClick={() =>
-                onPreview({
-                  url: img.url,
-                  alt: `${t('Generated image')} #${idx + 1}`,
-                  revisedPrompt: img.revisedPrompt,
-                })
-              }
+              onClick={() => onPreview(lightboxImages, idx)}
               title={t('Zoom')}
               aria-label={t('Zoom')}
               className='size-7 rounded-full text-white hover:bg-white/20 hover:text-white'

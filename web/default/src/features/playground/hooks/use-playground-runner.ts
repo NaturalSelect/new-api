@@ -35,7 +35,7 @@ import {
 } from '../lib/model-capabilities'
 import {
   buildChatCompletionPayload,
-  buildImageEditFormData,
+  buildImageEditPayload,
   buildImageGenerationPayload,
   normalizeImageSizeParam,
 } from '../lib/payload-builder'
@@ -92,13 +92,15 @@ function registerSessionRun(
   sessionId: string,
   ownerUserId: number | null,
   controller?: AbortController
-) {
+): AbortController {
   const existing = activeRuns.get(sessionId)
+  const resolved = controller ?? existing?.controller ?? new AbortController()
   activeRuns.set(sessionId, {
-    controller: controller ?? existing?.controller ?? new AbortController(),
+    controller: resolved,
     ownerUserId,
   })
   emitRunnerChange()
+  return resolved
 }
 
 function clearSessionRun(sessionId: string, controller?: AbortController) {
@@ -156,6 +158,7 @@ export function usePlaygroundRunner({
       assistantMessageId: string
       assistantVersionId: string
       config: SessionConfig
+      controller?: AbortController
     }) => {
       const {
         sessionId,
@@ -193,14 +196,21 @@ export function usePlaygroundRunner({
         config.requestMode
       )
 
-      const controller = new AbortController()
-      registerSessionRun(sessionId, ownerUserId, controller)
+      const controller = registerSessionRun(
+        sessionId,
+        ownerUserId,
+        params.controller
+      )
 
       const startedAt = Date.now()
       let reasoningStartAt: number | null = null
       let reasoningDuration = 0
 
       try {
+        if (controller.signal.aborted) {
+          throw new DOMException('Aborted', 'AbortError')
+        }
+
         // Image API mode -> /pg/images/generations or /pg/images/edits
         if (effectiveMode === 'image') {
           const lastUser = [...historyMessages]
@@ -228,13 +238,13 @@ export function usePlaygroundRunner({
 
           let generatedImages: GeneratedImageItem[]
           if (imageAttachments.length > 0) {
-            const formData = await buildImageEditFormData(
+            const editPayload = await buildImageEditPayload(
               prompt || 'Edit the provided image',
               imageAttachments,
               config
             )
             generatedImages = await editImages(
-              formData,
+              editPayload,
               config.group,
               normalizeImageSizeParam(config.imageConfig.size),
               controller.signal,
@@ -255,6 +265,23 @@ export function usePlaygroundRunner({
             .filter((p): p is string => Boolean(p))
           const summaryText =
             revisedPrompts.length > 0 ? revisedPrompts[0] : ''
+
+          if (generatedImages.length === 0 && !summaryText) {
+            updateVersion(
+              sessionId,
+              assistantMessageId,
+              assistantVersionId,
+              (v) => ({
+                ...v,
+                content: t('Model returned no image'),
+                status: MESSAGE_STATUS.ERROR,
+                usage: {
+                  durationMs: Date.now() - startedAt,
+                },
+              })
+            )
+            return
+          }
 
           updateVersion(sessionId, assistantMessageId, assistantVersionId, (v) => ({
             ...v,
@@ -283,112 +310,148 @@ export function usePlaygroundRunner({
           let images: GeneratedImageItem[] = []
           let extraContent: Record<string, unknown> | undefined
           let usage: MessageUsage | undefined
+          let flushTimer: ReturnType<typeof setTimeout> | null = null
+          let hasFlushedFirstChunk = false
+          let hasPendingChunk = false
 
-          await streamChatCompletion(
-            payload,
-            config.group,
-            (chunk) => {
-              if (chunk.usage) {
-                usage = {
-                  promptTokens: chunk.usage.prompt_tokens,
-                  completionTokens: chunk.usage.completion_tokens,
-                  totalTokens: chunk.usage.total_tokens,
-                  reasoningTokens:
-                    chunk.usage.completion_tokens_details?.reasoning_tokens,
-                }
-              }
+          const flushStreamSnapshot = () => {
+            if (flushTimer !== null) {
+              clearTimeout(flushTimer)
+              flushTimer = null
+            }
+            if (!hasPendingChunk) return
+            hasPendingChunk = false
+            hasFlushedFirstChunk = true
 
-              const choice = chunk.choices?.[0]
-              const delta = choice?.delta
-              if (!delta && !chunk.usage) return
-
-              if (delta?.reasoning_content || delta?.reasoning) {
-                if (reasoningStartAt === null) {
-                  reasoningStartAt = Date.now()
-                }
-                explicitReasoning +=
-                  delta.reasoning_content || delta.reasoning || ''
-              }
-
-              if (delta?.content) {
-                if (reasoningStartAt !== null && reasoningDuration === 0) {
-                  reasoningDuration = Math.max(
-                    1,
-                    Math.round((Date.now() - reasoningStartAt) / 1000)
-                  )
-                }
-                rawContent += delta.content
-              }
-
-              if (delta?.annotations && delta.annotations.length > 0) {
-                sources = parseAnnotations(delta.annotations, sources)
-              }
-
-              if (delta?.tool_calls && delta.tool_calls.length > 0) {
-                toolCalls = mergeToolCallDeltas(toolCalls, delta.tool_calls)
-              }
-
-              if (delta?.extra_content) {
-                extraContent = {
-                  ...(extraContent ?? {}),
-                  ...delta.extra_content,
-                }
-              }
-
-              const thinkParsed = parseThinkTags(rawContent)
-              if (thinkParsed.inThinkBlock && reasoningStartAt === null) {
-                reasoningStartAt = Date.now()
-              } else if (
-                !thinkParsed.inThinkBlock &&
-                thinkParsed.reasoning &&
-                reasoningStartAt !== null &&
-                reasoningDuration === 0
-              ) {
-                reasoningDuration = Math.max(
-                  1,
-                  Math.round((Date.now() - reasoningStartAt) / 1000)
-                )
-              }
-
-              const combinedReasoning = [
-                explicitReasoning.trim(),
-                thinkParsed.reasoning,
-              ]
-                .filter(Boolean)
-                .join('\n\n')
-
-              const extracted = extractInlineDataImages(
-                thinkParsed.content,
-                images
+            const thinkParsed = parseThinkTags(rawContent)
+            if (thinkParsed.inThinkBlock && reasoningStartAt === null) {
+              reasoningStartAt = Date.now()
+            } else if (
+              !thinkParsed.inThinkBlock &&
+              thinkParsed.reasoning &&
+              reasoningStartAt !== null &&
+              reasoningDuration === 0
+            ) {
+              reasoningDuration = Math.max(
+                1,
+                Math.round((Date.now() - reasoningStartAt) / 1000)
               )
-              images = extracted.images
+            }
 
-              updateVersion(
-                sessionId,
-                assistantMessageId,
-                assistantVersionId,
-                (v) => ({
-                  ...v,
-                  content: extracted.cleanedMarkdown,
-                  generatedImages: images.length > 0 ? images : undefined,
-                  reasoning: combinedReasoning
-                    ? {
-                        content: combinedReasoning,
-                        duration: reasoningDuration,
-                      }
-                    : undefined,
-                  sources: sources.length > 0 ? sources : undefined,
-                  toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
-                  extraContent: extraContent ?? v.extraContent,
-                  usage: usage
-                    ? { ...usage, durationMs: Date.now() - startedAt }
-                    : v.usage,
-                  status: MESSAGE_STATUS.STREAMING,
-                })
-              )
-            },
-            controller.signal
-          )
+            const combinedReasoning = [
+              explicitReasoning.trim(),
+              thinkParsed.reasoning,
+            ]
+              .filter(Boolean)
+              .join('\n\n')
+
+            const extracted = extractInlineDataImages(
+              thinkParsed.content,
+              images
+            )
+            images = extracted.images
+
+            updateVersion(
+              sessionId,
+              assistantMessageId,
+              assistantVersionId,
+              (v) => ({
+                ...v,
+                content: extracted.cleanedMarkdown,
+                generatedImages: images.length > 0 ? images : undefined,
+                reasoning: combinedReasoning
+                  ? {
+                      content: combinedReasoning,
+                      duration: reasoningDuration,
+                    }
+                  : undefined,
+                sources: sources.length > 0 ? sources : undefined,
+                toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+                extraContent: extraContent ?? v.extraContent,
+                usage: usage
+                  ? { ...usage, durationMs: Date.now() - startedAt }
+                  : v.usage,
+                status: MESSAGE_STATUS.STREAMING,
+              })
+            )
+          }
+
+          const scheduleStreamFlush = () => {
+            hasPendingChunk = true
+            if (!hasFlushedFirstChunk) {
+              flushStreamSnapshot()
+              return
+            }
+            if (flushTimer !== null) return
+            flushTimer = setTimeout(flushStreamSnapshot, 40)
+          }
+
+          try {
+            await streamChatCompletion(
+              payload,
+              config.group,
+              (chunk) => {
+                if (chunk.usage) {
+                  usage = {
+                    promptTokens: chunk.usage.prompt_tokens,
+                    completionTokens: chunk.usage.completion_tokens,
+                    totalTokens: chunk.usage.total_tokens,
+                    reasoningTokens:
+                      chunk.usage.completion_tokens_details?.reasoning_tokens,
+                  }
+                }
+
+                const choice = chunk.choices?.[0]
+                const delta = choice?.delta
+                if (!delta && !chunk.usage) return
+
+                if (delta?.reasoning_content || delta?.reasoning) {
+                  if (reasoningStartAt === null) {
+                    reasoningStartAt = Date.now()
+                  }
+                  explicitReasoning +=
+                    delta.reasoning_content || delta.reasoning || ''
+                }
+
+                if (delta?.content) {
+                  if (reasoningStartAt !== null && reasoningDuration === 0) {
+                    reasoningDuration = Math.max(
+                      1,
+                      Math.round((Date.now() - reasoningStartAt) / 1000)
+                    )
+                  }
+                  rawContent += delta.content
+                }
+
+                if (delta?.annotations && delta.annotations.length > 0) {
+                  sources = parseAnnotations(delta.annotations, sources)
+                }
+
+                if (delta?.tool_calls && delta.tool_calls.length > 0) {
+                  toolCalls = mergeToolCallDeltas(toolCalls, delta.tool_calls)
+                }
+
+                if (delta?.extra_content) {
+                  extraContent = {
+                    ...(extraContent ?? {}),
+                    ...delta.extra_content,
+                  }
+                }
+
+                scheduleStreamFlush()
+              },
+              controller.signal
+            )
+          } catch (streamErr) {
+            // NOTE: Flush buffered chunks before handling abort/error so received partial output is preserved.
+            flushStreamSnapshot()
+            throw streamErr
+          } finally {
+            if (flushTimer !== null) {
+              clearTimeout(flushTimer)
+              flushTimer = null
+            }
+          }
 
           // Finalize streaming turn
           const finalThink = parseThinkTags(rawContent)
@@ -417,6 +480,12 @@ export function usePlaygroundRunner({
             ...tc,
             status: tc.status === 'streaming' ? 'pending' : tc.status,
           }))
+          const hasOutput = Boolean(
+            finalExtracted.cleanedMarkdown.trim() ||
+              finalReasoning ||
+              finalExtracted.images.length > 0 ||
+              finalizedToolCalls.length > 0
+          )
 
           updateVersion(
             sessionId,
@@ -424,7 +493,9 @@ export function usePlaygroundRunner({
             assistantVersionId,
             (v) => ({
               ...v,
-              content: finalExtracted.cleanedMarkdown,
+              content: hasOutput
+                ? finalExtracted.cleanedMarkdown
+                : t('Model returned an empty response'),
               generatedImages:
                 finalExtracted.images.length > 0
                   ? finalExtracted.images
@@ -440,7 +511,9 @@ export function usePlaygroundRunner({
                 ...(usage ?? {}),
                 durationMs: Date.now() - startedAt,
               },
-              status: MESSAGE_STATUS.COMPLETE,
+              status: hasOutput
+                ? MESSAGE_STATUS.COMPLETE
+                : MESSAGE_STATUS.ERROR,
             })
           )
         } else {
@@ -473,6 +546,12 @@ export function usePlaygroundRunner({
               status: 'pending',
             })
           )
+          const hasOutput = Boolean(
+            extracted.cleanedMarkdown.trim() ||
+              combinedReasoning ||
+              extracted.images.length > 0 ||
+              toolCalls.length > 0
+          )
 
           updateVersion(
             sessionId,
@@ -480,7 +559,9 @@ export function usePlaygroundRunner({
             assistantVersionId,
             (v) => ({
               ...v,
-              content: extracted.cleanedMarkdown,
+              content: hasOutput
+                ? extracted.cleanedMarkdown
+                : t('Model returned an empty response'),
               generatedImages:
                 extracted.images.length > 0 ? extracted.images : undefined,
               reasoning: combinedReasoning
@@ -497,7 +578,9 @@ export function usePlaygroundRunner({
                   response.usage?.completion_tokens_details?.reasoning_tokens,
                 durationMs: Date.now() - startedAt,
               },
-              status: MESSAGE_STATUS.COMPLETE,
+              status: hasOutput
+                ? MESSAGE_STATUS.COMPLETE
+                : MESSAGE_STATUS.ERROR,
             })
           )
         }
@@ -568,29 +651,29 @@ export function usePlaygroundRunner({
   )
 
   const sendMessage = useCallback(
-    async (
+    (
       text: string,
       attachments: PlaygroundAttachment[] = [],
       targetSessionId?: string
-    ) => {
+    ): boolean => {
       const trimmed = text.trim()
-      if (!trimmed && attachments.length === 0) return
+      if (!trimmed && attachments.length === 0) return false
 
       const state = usePlaygroundStore.getState()
       const sessionId = targetSessionId ?? state.activeSessionId
       if (activeRuns.has(sessionId)) {
         toast.warning(t('Please wait for the current generation to complete'))
-        return
+        return false
       }
       const session = state.sessions.find((s) => s.id === sessionId)
-      if (!session) return
+      if (!session) return false
 
       if (!session.config.model.trim()) {
         toast.warning(t('Please select a model first'))
-        return
+        return false
       }
 
-      registerSessionRun(sessionId, state.currentUserId)
+      const controller = registerSessionRun(sessionId, state.currentUserId)
       const {
         assistantMessageId,
         assistantVersionId,
@@ -605,20 +688,22 @@ export function usePlaygroundRunner({
         .getState()
         .sessions.find((s) => s.id === sessionId)
       if (!updatedSession) {
-        clearSessionRun(sessionId)
-        return
+        clearSessionRun(sessionId, controller)
+        return false
       }
 
       // Exclude the newly created placeholder assistant message from history
       const historyMessages = updatedSession.messages.slice(0, -1)
 
-      await executeAssistantTurn({
+      void executeAssistantTurn({
         sessionId,
         historyMessages,
         assistantMessageId,
         assistantVersionId,
         config: updatedSession.config,
+        controller,
       })
+      return true
     },
     [executeAssistantTurn, t]
   )
@@ -638,14 +723,14 @@ export function usePlaygroundRunner({
       if (msgIndex === -1) return
       if (session.messages[msgIndex].role !== 'assistant') return
 
-      registerSessionRun(sessionId, state.currentUserId)
+      const controller = registerSessionRun(sessionId, state.currentUserId)
       const versionId = state.appendAssistantVersion(
         session.id,
         messageId,
         session.config.model
       )
       if (!versionId) {
-        clearSessionRun(sessionId)
+        clearSessionRun(sessionId, controller)
         return
       }
 
@@ -656,6 +741,7 @@ export function usePlaygroundRunner({
         assistantMessageId: messageId,
         assistantVersionId: versionId,
         config: session.config,
+        controller,
       })
     },
     [executeAssistantTurn, t]
@@ -683,7 +769,7 @@ export function usePlaygroundRunner({
       const trimmed = newContent.trim()
       if (!trimmed && !(targetVersion?.attachments?.length)) return
 
-      registerSessionRun(sessionId, state.currentUserId)
+      const controller = registerSessionRun(sessionId, state.currentUserId)
       state.editMessageContent(session.id, messageId, trimmed)
       state.truncateAfterMessage(session.id, messageId)
 
@@ -691,7 +777,7 @@ export function usePlaygroundRunner({
         .getState()
         .sessions.find((s) => s.id === session.id)
       if (!afterTruncate) {
-        clearSessionRun(sessionId)
+        clearSessionRun(sessionId, controller)
         return
       }
 
@@ -700,7 +786,7 @@ export function usePlaygroundRunner({
         afterTruncate.config.model
       )
       if (!placeholder) {
-        clearSessionRun(sessionId)
+        clearSessionRun(sessionId, controller)
         return
       }
 
@@ -710,6 +796,7 @@ export function usePlaygroundRunner({
         assistantMessageId: placeholder.assistantMessageId,
         assistantVersionId: placeholder.assistantVersionId,
         config: afterTruncate.config,
+        controller,
       })
     },
     [executeAssistantTurn, t]
@@ -731,7 +818,7 @@ export function usePlaygroundRunner({
       )
       if (msgIndex === -1) return
 
-      registerSessionRun(sessionId, state.currentUserId)
+      const controller = registerSessionRun(sessionId, state.currentUserId)
       const historyMessages = session.messages.slice(0, msgIndex + 1)
       const placeholder = state.appendAssistantPlaceholder(
         session.id,
@@ -739,7 +826,7 @@ export function usePlaygroundRunner({
         assistantMessageId
       )
       if (!placeholder) {
-        clearSessionRun(sessionId)
+        clearSessionRun(sessionId, controller)
         return
       }
 
@@ -749,6 +836,7 @@ export function usePlaygroundRunner({
         assistantMessageId: placeholder.assistantMessageId,
         assistantVersionId: placeholder.assistantVersionId,
         config: session.config,
+        controller,
       })
     },
     [executeAssistantTurn, t]

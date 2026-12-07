@@ -235,8 +235,9 @@ export function SessionSidebar({
       if (currentUserId != null) {
         await ensureAllSessionsLoaded()
       }
-      const latestSessions = usePlaygroundStore.getState().sessions
-      const json = exportSessionsJson(latestSessions)
+      const storeState = usePlaygroundStore.getState()
+      const unloadedCount = Object.keys(storeState.unloadedSessionIds).length
+      const json = exportSessionsJson(storeState.sessions)
       const blob = new Blob([json], { type: 'application/json' })
       const url = URL.createObjectURL(blob)
       const link = document.createElement('a')
@@ -246,7 +247,16 @@ export function SessionSidebar({
       link.click()
       link.remove()
       URL.revokeObjectURL(url)
-      toast.success(t('Conversations exported'))
+      if (unloadedCount > 0) {
+        toast.warning(
+          t(
+            'Exported conversations, but {{count}} remote conversations could not be loaded',
+            { count: unloadedCount }
+          )
+        )
+      } else {
+        toast.success(t('Conversations exported'))
+      }
     } catch {
       toast.error(t('Failed to export conversations'))
     }
@@ -263,10 +273,21 @@ export function SessionSidebar({
         toast.warning(t('No conversations found in file'))
         return
       }
-      importSessions(imported)
-      toast.success(
-        t('Imported {{count}} conversations', { count: imported.length })
-      )
+      const { importedCount, skippedCount } = importSessions(imported)
+      if (importedCount === 0 && skippedCount > 0) {
+        toast.info(t('All conversations already exist'))
+      } else if (skippedCount > 0) {
+        toast.success(
+          t('Imported {{count}} conversations ({{skipped}} skipped)', {
+            count: importedCount,
+            skipped: skippedCount,
+          })
+        )
+      } else {
+        toast.success(
+          t('Imported {{count}} conversations', { count: importedCount })
+        )
+      }
     } catch {
       toast.error(t('Invalid conversation backup file'))
     }

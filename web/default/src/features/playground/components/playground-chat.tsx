@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -34,6 +34,7 @@ import { MessageItem } from './message-item'
 import { PlaygroundWelcome } from './playground-welcome'
 
 interface PlaygroundChatProps {
+  sessionId: string
   messages: PlaygroundMessage[]
   modelMetaMap: Map<string, PlaygroundModelMeta>
   declaredToolNames: string[]
@@ -65,6 +66,7 @@ interface PlaygroundChatProps {
 }
 
 export function PlaygroundChat({
+  sessionId,
   messages,
   modelMetaMap,
   declaredToolNames,
@@ -86,7 +88,22 @@ export function PlaygroundChat({
   onQuickDeepThink,
 }: PlaygroundChatProps) {
   const { t } = useTranslation()
-  const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null)
+  const [lightboxState, setLightboxState] = useState<{
+    images: LightboxImage[]
+    index: number
+  } | null>(null)
+
+  useEffect(() => {
+    setLightboxState(null)
+  }, [sessionId])
+
+  const handlePreviewImage = useCallback(
+    (images: LightboxImage[], index: number) => {
+      if (images.length === 0) return
+      setLightboxState({ images, index })
+    },
+    []
+  )
 
   return (
     <>
@@ -107,7 +124,7 @@ export function PlaygroundChat({
           />
         </div>
       ) : (
-        <Conversation className='min-h-0 flex-1'>
+        <Conversation key={sessionId} className='min-h-0 flex-1'>
           <ConversationContent className='mx-auto w-full max-w-3xl space-y-6 px-4 pt-6 pb-8 sm:px-6'>
             {messages.map((message, idx) => (
               <MessageItem
@@ -121,7 +138,7 @@ export function PlaygroundChat({
                 onSaveEdit={onSaveEdit}
                 onDelete={onDelete}
                 onSelectVersion={onSelectVersion}
-                onPreviewImage={setLightboxImage}
+                onPreviewImage={handlePreviewImage}
                 onRemixImage={onRemixImage}
                 onSubmitToolResult={onSubmitToolResult}
                 onDismissToolCall={onDismissToolCall}
@@ -134,8 +151,14 @@ export function PlaygroundChat({
       )}
 
       <ImageLightbox
-        image={lightboxImage}
-        onClose={() => setLightboxImage(null)}
+        images={lightboxState?.images ?? []}
+        currentIndex={lightboxState?.index ?? 0}
+        onIndexChange={(nextIndex) =>
+          setLightboxState((prev) =>
+            prev ? { ...prev, index: nextIndex } : prev
+          )
+        }
+        onClose={() => setLightboxState(null)}
         onRemix={onRemixImage}
       />
     </>

@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   Brain,
   ChevronDown,
@@ -94,11 +94,19 @@ export function ModelPicker({
   const setCategory = controlledOnCategoryChange ?? setInternalCategory
 
   const handleOpenChange = (nextOpen: boolean) => {
+    if (disabled && nextOpen) return
     setOpen(nextOpen)
     if (!nextOpen) {
       setSearch('')
     }
   }
+
+  useEffect(() => {
+    if (disabled && open) {
+      setOpen(false)
+      setSearch('')
+    }
+  }, [disabled, open, setOpen])
 
   const selectModel = (
     modelName: string,
@@ -423,7 +431,7 @@ export function ModelPicker({
               </CommandGroup>
             ))}
 
-            {showCustomOption && !hasAnyMatchedItems && (
+            {showCustomOption && (
               <CommandGroup heading={t('Custom Model')}>
                 <CommandItem
                   key={`__custom__:${trimmedSearch}`}
@@ -445,24 +453,6 @@ export function ModelPicker({
               </CommandGroup>
             )}
           </CommandList>
-
-          {showCustomOption && hasAnyMatchedItems && (
-            <div className='border-border/60 border-t p-1'>
-              <button
-                type='button'
-                onClick={() => selectModel(trimmedSearch)}
-                className='hover:bg-muted flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm transition-colors'
-              >
-                <CornerDownLeft className='text-muted-foreground size-3.5 shrink-0' />
-                <span className='min-w-0 flex-1 truncate'>
-                  {t('Use "{{model}}"', { model: trimmedSearch })}
-                </span>
-                <span className='bg-muted text-muted-foreground shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium'>
-                  {t('Custom')}
-                </span>
-              </button>
-            </div>
-          )}
         </Command>
       </PopoverContent>
     </Popover>

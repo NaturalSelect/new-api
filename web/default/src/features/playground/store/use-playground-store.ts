@@ -63,6 +63,8 @@ interface PlaygroundStoreState {
   studioSettingsOpen: boolean
   studioSettingsSection: StudioSettingsSection
   pendingComposerAttachments: PlaygroundAttachment[]
+  draftsBySession: Record<string, string>
+  attachmentsBySession: Record<string, PlaygroundAttachment[]>
 
   syncStatus: SyncStatus
   lastSyncedAt: number | null
@@ -84,13 +86,23 @@ interface PlaygroundStoreState {
 
   enqueueComposerAttachment: (attachment: PlaygroundAttachment) => void
   consumeComposerAttachments: () => PlaygroundAttachment[]
+  setSessionDraft: (sessionId: string, text: string) => void
+  setSessionAttachments: (
+    sessionId: string,
+    updater:
+      | PlaygroundAttachment[]
+      | ((prev: PlaygroundAttachment[]) => PlaygroundAttachment[])
+  ) => void
 
   createSession: (overrides?: Partial<SessionConfig>) => string
   selectSession: (sessionId: string) => void
   renameSession: (sessionId: string, title: string) => void
   togglePinSession: (sessionId: string) => void
   deleteSession: (sessionId: string) => void
-  importSessions: (sessions: PlaygroundSession[]) => void
+  importSessions: (sessions: PlaygroundSession[]) => {
+    importedCount: number
+    skippedCount: number
+  }
   clearActiveSessionMessages: () => void
 
   updateSessionConfig: (
@@ -208,6 +220,7 @@ let quotaToastShown = false
 let hydratedUserKey: number | null | undefined = undefined
 let activeAccountEpoch = 0
 let syncInFlightPromise: Promise<void> | null = null
+let syncQueued = false
 const remotePushTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const inFlightSessionLoads = new Map<string, Promise<void>>()
 const inFlightSessionPushes = new Map<string, Promise<boolean>>()
@@ -224,6 +237,7 @@ function clearAllSyncTimers() {
   inFlightSessionLoads.clear()
   inFlightSessionPushes.clear()
   syncInFlightPromise = null
+  syncQueued = false
 }
 
 function schedulePersist(getState: () => PlaygroundStoreState) {
@@ -237,6 +251,7 @@ function schedulePersist(getState: () => PlaygroundStoreState) {
       currentUserId,
       sessions,
       activeSessionId,
+      unloadedSessionIds,
       dirtySessionIds,
       pendingDeleteIds,
       hydrated,
@@ -246,6 +261,7 @@ function schedulePersist(getState: () => PlaygroundStoreState) {
       version: 2,
       activeSessionId,
       sessions,
+      unloadedSessionIds: Object.keys(unloadedSessionIds),
       dirtySessionIds: Object.keys(dirtySessionIds),
       pendingDeleteIds,
     }).catch((err: unknown) => {
@@ -277,6 +293,8 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
       const nextUnloaded = removeKey(s.unloadedSessionIds, sessionId)
       const nextLoading = removeKey(s.loadingSessionIds, sessionId)
       const nextDirty = removeKey(s.dirtySessionIds, sessionId)
+      const nextDrafts = removeKey(s.draftsBySession, sessionId)
+      const nextAttachments = removeKey(s.attachmentsBySession, sessionId)
       if (remaining.length === 0) {
         const deleted = s.sessions.find((session) => session.id === sessionId)
         const fresh = createEmptySession({
@@ -289,6 +307,8 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
           unloadedSessionIds: nextUnloaded,
           loadingSessionIds: nextLoading,
           dirtySessionIds: nextDirty,
+          draftsBySession: nextDrafts,
+          attachmentsBySession: nextAttachments,
         }
       }
       const nextActive =
@@ -299,6 +319,8 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
         unloadedSessionIds: nextUnloaded,
         loadingSessionIds: nextLoading,
         dirtySessionIds: nextDirty,
+        draftsBySession: nextDrafts,
+        attachmentsBySession: nextAttachments,
       }
     })
     schedulePersist(get)
@@ -384,12 +406,22 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
         return true
       } catch (err: unknown) {
         if (epoch !== activeAccountEpoch) return false
+        const status = (err as { response?: { status?: number } })?.response
+          ?.status
         const message =
           err instanceof Error ? err.message : 'Failed to sync conversation'
-        set({
+        // NOTE: Stop retrying oversized sessions (413) until the user modifies them again.
+        set((s) => ({
+          dirtySessionIds:
+            status === 413
+              ? removeKey(s.dirtySessionIds, sessionId)
+              : s.dirtySessionIds,
           syncStatus: isBrowserOffline() ? 'offline' : 'error',
           syncError: message,
-        })
+        }))
+        if (status === 413) {
+          schedulePersist(get)
+        }
         return false
       } finally {
         if (inFlightSessionPushes.get(sessionId) === task) {
@@ -440,6 +472,8 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
     studioSettingsOpen: false,
     studioSettingsSection: 'general',
     pendingComposerAttachments: [],
+    draftsBySession: {},
+    attachmentsBySession: {},
 
     syncStatus: 'idle',
     lastSyncedAt: null,
@@ -465,6 +499,8 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
         sessions: [fresh],
         activeSessionId: fresh.id,
         pendingComposerAttachments: [],
+        draftsBySession: {},
+        attachmentsBySession: {},
         syncStatus: userId != null && isBrowserOffline() ? 'offline' : 'idle',
         lastSyncedAt: null,
         syncError: null,
@@ -478,19 +514,28 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
       if (epoch !== activeAccountEpoch) return
 
       if (loaded && loaded.sessions.length > 0) {
+        const sessionIds = new Set(loaded.sessions.map((s) => s.id))
         const activeExists = loaded.sessions.some(
           (s) => s.id === loaded.activeSessionId
         )
+        const restoredUnloaded = dirtyIdsToRecord(
+          (loaded.unloadedSessionIds ?? []).filter((id) => sessionIds.has(id))
+        )
+        const nextActiveId = activeExists
+          ? (loaded.activeSessionId as string)
+          : loaded.sessions[0].id
         set({
           hydrated: true,
           currentUserId: userId,
           sessions: loaded.sessions,
-          activeSessionId: activeExists
-            ? (loaded.activeSessionId as string)
-            : loaded.sessions[0].id,
+          activeSessionId: nextActiveId,
+          unloadedSessionIds: restoredUnloaded,
           dirtySessionIds: dirtyIdsToRecord(loaded.dirtySessionIds),
           pendingDeleteIds: loaded.pendingDeleteIds ?? {},
         })
+        if (userId != null && restoredUnloaded[nextActiveId]) {
+          void get().ensureSessionLoaded(nextActiveId)
+        }
       } else {
         set({ hydrated: true, currentUserId: userId })
         schedulePersist(get)
@@ -526,12 +571,23 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
             return
           }
 
+          let shouldPushMergedMeta = false
           set((s) => {
             const exists = s.sessions.some((item) => item.id === sessionId)
             const nextSessions = exists
               ? s.sessions.map((item) => {
                   if (item.id !== sessionId) return item
                   if (isSessionStreaming(item)) return item
+                  // NOTE: Preserve local rename/pin edits made while this session was still unloaded.
+                  if (item.updatedAt > detail.updatedAt) {
+                    shouldPushMergedMeta = true
+                    return {
+                      ...detail,
+                      title: item.title,
+                      pinned: item.pinned,
+                      updatedAt: item.updatedAt,
+                    }
+                  }
                   return detail
                 })
               : [detail, ...s.sessions]
@@ -543,6 +599,9 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
             }
           })
           schedulePersist(get)
+          if (shouldPushMergedMeta) {
+            scheduleRemoteSessionPush(sessionId, 300)
+          }
         } catch (err: unknown) {
           if (epoch !== activeAccountEpoch) return
           const message =
@@ -577,6 +636,7 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
         return
       }
       if (syncInFlightPromise) {
+        syncQueued = true
         await syncInFlightPromise
         return
       }
@@ -679,6 +739,10 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
         } finally {
           if (epoch === activeAccountEpoch) {
             syncInFlightPromise = null
+            if (syncQueued) {
+              syncQueued = false
+              void get().syncWithServer()
+            }
           }
         }
       })()
@@ -709,6 +773,36 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
       }
       return items
     },
+
+    setSessionDraft: (sessionId, text) =>
+      set((s) => {
+        if (s.draftsBySession[sessionId] === text) return s
+        if (!text) {
+          if (!(sessionId in s.draftsBySession)) return s
+          return { draftsBySession: removeKey(s.draftsBySession, sessionId) }
+        }
+        return {
+          draftsBySession: { ...s.draftsBySession, [sessionId]: text },
+        }
+      }),
+
+    setSessionAttachments: (sessionId, updater) =>
+      set((s) => {
+        const current = s.attachmentsBySession[sessionId] ?? []
+        const next = typeof updater === 'function' ? updater(current) : updater
+        if (next.length === 0) {
+          if (!(sessionId in s.attachmentsBySession)) return s
+          return {
+            attachmentsBySession: removeKey(s.attachmentsBySession, sessionId),
+          }
+        }
+        return {
+          attachmentsBySession: {
+            ...s.attachmentsBySession,
+            [sessionId]: next,
+          },
+        }
+      }),
 
     createSession: (overrides) => {
       const current = get().sessions.find((s) => s.id === get().activeSessionId)
@@ -743,7 +837,11 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
         ),
       }))
       schedulePersist(get)
-      scheduleRemoteSessionPush(sessionId)
+      if (get().unloadedSessionIds[sessionId]) {
+        void get().ensureSessionLoaded(sessionId)
+      } else {
+        scheduleRemoteSessionPush(sessionId)
+      }
     },
 
     togglePinSession: (sessionId) => {
@@ -755,7 +853,11 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
         ),
       }))
       schedulePersist(get)
-      scheduleRemoteSessionPush(sessionId)
+      if (get().unloadedSessionIds[sessionId]) {
+        void get().ensureSessionLoaded(sessionId)
+      } else {
+        scheduleRemoteSessionPush(sessionId)
+      }
     },
 
     deleteSession: (sessionId) => {
@@ -808,24 +910,61 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
     },
 
     importSessions: (imported) => {
-      if (imported.length === 0) return
+      if (imported.length === 0) return { importedCount: 0, skippedCount: 0 }
+      let importedCount = 0
+      let skippedCount = 0
+      const toPush: string[] = []
       set((s) => {
+        const existingById = new Map(s.sessions.map((item) => [item.id, item]))
+        const nextSessions = [...s.sessions]
         const nextDirty = { ...s.dirtySessionIds }
+        const nextUnloaded = { ...s.unloadedSessionIds }
+        let firstImportedId: string | null = null
+
         for (const item of imported) {
-          if (isSessionSyncable(item)) {
-            nextDirty[item.id] = true
+          const existing = existingById.get(item.id)
+          if (existing) {
+            if (item.updatedAt > existing.updatedAt || nextUnloaded[item.id]) {
+              const idx = nextSessions.findIndex((sItem) => sItem.id === item.id)
+              if (idx !== -1) {
+                nextSessions[idx] = item
+              }
+              delete nextUnloaded[item.id]
+              if (isSessionSyncable(item)) {
+                nextDirty[item.id] = true
+                toPush.push(item.id)
+              }
+              importedCount += 1
+              firstImportedId ??= item.id
+            } else {
+              skippedCount += 1
+            }
+          } else {
+            nextSessions.unshift(item)
+            existingById.set(item.id, item)
+            if (isSessionSyncable(item)) {
+              nextDirty[item.id] = true
+              toPush.push(item.id)
+            }
+            importedCount += 1
+            firstImportedId ??= item.id
           }
         }
+
         return {
-          sessions: [...imported, ...s.sessions],
-          activeSessionId: imported[0].id,
+          sessions: nextSessions,
+          activeSessionId: firstImportedId ?? s.activeSessionId,
+          unloadedSessionIds: nextUnloaded,
           dirtySessionIds: nextDirty,
         }
       })
-      schedulePersist(get)
-      for (const item of imported) {
-        scheduleRemoteSessionPush(item.id, 600)
+      if (importedCount > 0) {
+        schedulePersist(get)
+        for (const id of toPush) {
+          scheduleRemoteSessionPush(id, 600)
+        }
       }
+      return { importedCount, skippedCount }
     },
 
     clearActiveSessionMessages: () => {

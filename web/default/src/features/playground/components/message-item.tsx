@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import {
   FileText,
   Film,
@@ -67,7 +67,7 @@ interface MessageItemProps {
   onSaveEdit: (messageId: string, content: string, resubmit: boolean) => void
   onDelete: (messageId: string) => void
   onSelectVersion: (messageId: string, versionIndex: number) => void
-  onPreviewImage: (img: LightboxImage) => void
+  onPreviewImage: (images: LightboxImage[], index: number) => void
   onRemixImage: (url: string) => void
   onSubmitToolResult: (
     messageId: string,
@@ -88,19 +88,27 @@ function AttachmentList({
   onPreview,
 }: {
   attachments: PlaygroundAttachment[]
-  onPreview: (img: LightboxImage) => void
+  onPreview: (images: LightboxImage[], index: number) => void
 }) {
   if (!attachments || attachments.length === 0) return null
+
+  const imageAttachments = attachments.filter((att) => att.kind === 'image')
+  const lightboxImages: LightboxImage[] = imageAttachments.map((att) => ({
+    url: att.dataUrl,
+    alt: att.name,
+  }))
+  let imageCursor = 0
 
   return (
     <div className='mb-2 flex flex-wrap justify-end gap-2'>
       {attachments.map((att) => {
         if (att.kind === 'image') {
+          const currentImageIndex = imageCursor++
           return (
             <button
               key={att.id}
               type='button'
-              onClick={() => onPreview({ url: att.dataUrl, alt: att.name })}
+              onClick={() => onPreview(lightboxImages, currentImageIndex)}
               className='border-border/60 bg-background/60 group relative overflow-hidden rounded-xl border'
             >
               <img
@@ -149,7 +157,7 @@ function AttachmentList({
   )
 }
 
-export function MessageItem({
+export const MessageItem = memo(function MessageItem({
   message,
   modelMetaMap,
   declaredToolNames,
@@ -232,6 +240,19 @@ export function MessageItem({
               autoFocus
               value={draftContent}
               onChange={(e) => setDraftContent(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault()
+                  cancelEdit()
+                } else if (
+                  e.key === 'Enter' &&
+                  (e.metaKey || e.ctrlKey) &&
+                  !e.nativeEvent.isComposing
+                ) {
+                  e.preventDefault()
+                  commitEdit(!isGenerating)
+                }
+              }}
               rows={3}
               className='min-h-[72px] resize-y text-sm'
             />
@@ -297,8 +318,13 @@ export function MessageItem({
       </div>
 
       <div className='min-w-0 flex-1 space-y-2'>
-        {/* Loading state */}
-        {isLoading && (
+        {/* Loading or empty-stream phase */}
+        {(isLoading ||
+          (isStreaming &&
+            !version.content &&
+            !version.reasoning?.content &&
+            !(version.generatedImages && version.generatedImages.length > 0) &&
+            !(version.toolCalls && version.toolCalls.length > 0))) && (
           <div className='text-muted-foreground flex items-center gap-2 py-1 text-sm'>
             <Loader size={14} />
             <Shimmer duration={1.5}>{t('Thinking...')}</Shimmer>
@@ -337,11 +363,19 @@ export function MessageItem({
 
         {/* Generated Images Gallery */}
         {version.generatedImages && version.generatedImages.length > 0 && (
-          <MessageImageGallery
-            images={version.generatedImages}
-            onPreview={onPreviewImage}
-            onRemix={onRemixImage}
-          />
+          <div className='space-y-1.5'>
+            <MessageImageGallery
+              images={version.generatedImages}
+              onPreview={onPreviewImage}
+              onRemix={onRemixImage}
+            />
+            {isStreaming && !version.content && (
+              <div className='text-muted-foreground flex items-center gap-2 text-xs'>
+                <Loader size={12} />
+                <Shimmer duration={1.5}>{t('Generating...')}</Shimmer>
+              </div>
+            )}
+          </div>
         )}
 
         {/* Error Alert */}
@@ -356,6 +390,19 @@ export function MessageItem({
                   autoFocus
                   value={draftContent}
                   onChange={(e) => setDraftContent(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault()
+                      cancelEdit()
+                    } else if (
+                      e.key === 'Enter' &&
+                      (e.metaKey || e.ctrlKey) &&
+                      !e.nativeEvent.isComposing
+                    ) {
+                      e.preventDefault()
+                      commitEdit(false)
+                    }
+                  }}
                   rows={5}
                   className='min-h-[100px] resize-y text-sm'
                 />
@@ -427,4 +474,4 @@ export function MessageItem({
       </div>
     </div>
   )
-}
+})

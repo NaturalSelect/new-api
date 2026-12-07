@@ -123,7 +123,7 @@ interface PlaygroundComposerProps {
   isLoadingSession?: boolean
   draftText: string
   onDraftTextChange: (text: string) => void
-  onSend: (text: string, attachments: PlaygroundAttachment[]) => void
+  onSend: (text: string, attachments: PlaygroundAttachment[]) => boolean
   onStop: () => void
   onUpdateConfig: (
     updater:
@@ -154,35 +154,14 @@ export function PlaygroundComposer({
   const consumeComposerAttachments = usePlaygroundStore(
     (s) => s.consumeComposerAttachments
   )
+  const attachmentsBySession = usePlaygroundStore((s) => s.attachmentsBySession)
+  const setSessionAttachments = usePlaygroundStore(
+    (s) => s.setSessionAttachments
+  )
 
-  const [attachmentsBySession, setAttachmentsBySession] = useState<
-    Record<string, PlaygroundAttachment[]>
-  >({})
   const attachments = useMemo(
     () => attachmentsBySession[sessionId] ?? [],
     [attachmentsBySession, sessionId]
-  )
-  const setSessionAttachments = useCallback(
-    (
-      targetSessionId: string,
-      updater:
-        | PlaygroundAttachment[]
-        | ((prev: PlaygroundAttachment[]) => PlaygroundAttachment[])
-    ) => {
-      setAttachmentsBySession((prev) => {
-        const current = prev[targetSessionId] ?? []
-        const nextList =
-          typeof updater === 'function' ? updater(current) : updater
-        if (nextList.length === 0) {
-          if (!(targetSessionId in prev)) return prev
-          const next = { ...prev }
-          delete next[targetSessionId]
-          return next
-        }
-        return { ...prev, [targetSessionId]: nextList }
-      })
-    },
-    []
   )
   const [isDragging, setIsDragging] = useState(false)
   const [cameraOpen, setCameraOpen] = useState(false)
@@ -368,18 +347,23 @@ export function PlaygroundComposer({
     recognition.start()
   }
 
-  const handleSubmit = () => {
+  const handleSend = () => {
+    if (isGenerating || isLoadingSession) return
+    if (!draftText.trim() && attachments.length === 0) return
+    const currentText = draftText
+    const currentAttachments = attachments
+    if (onSend(currentText, currentAttachments)) {
+      onDraftTextChange('')
+      setSessionAttachments(sessionId, [])
+    }
+  }
+
+  const handleActionClick = () => {
     if (isGenerating) {
       onStop()
       return
     }
-    if (isLoadingSession) return
-    if (!draftText.trim() && attachments.length === 0) return
-    const currentText = draftText
-    const currentAttachments = attachments
-    onDraftTextChange('')
-    setSessionAttachments(sessionId, [])
-    onSend(currentText, currentAttachments)
+    handleSend()
   }
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -534,14 +518,17 @@ export function PlaygroundComposer({
               onCompositionEnd={() => {
                 isComposingRef.current = false
               }}
+              onBlur={() => {
+                isComposingRef.current = false
+              }}
               onKeyDown={(e) => {
-                if (
-                  e.key === 'Enter' &&
-                  !e.shiftKey &&
-                  !isComposingRef.current
-                ) {
+                const isComposing =
+                  isComposingRef.current ||
+                  e.nativeEvent.isComposing ||
+                  e.keyCode === 229
+                if (e.key === 'Enter' && !e.shiftKey && !isComposing) {
                   e.preventDefault()
-                  handleSubmit()
+                  handleSend()
                 }
               }}
               rows={1}
@@ -610,7 +597,11 @@ export function PlaygroundComposer({
                     value={imageUrlInput}
                     onChange={(e) => setImageUrlInput(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
+                      if (
+                        e.key === 'Enter' &&
+                        !e.nativeEvent.isComposing &&
+                        e.keyCode !== 229
+                      ) {
                         e.preventDefault()
                         handleAddImageUrl()
                       }
@@ -1048,7 +1039,7 @@ export function PlaygroundComposer({
                 size='icon-sm'
                 variant={isGenerating ? 'destructive' : 'default'}
                 disabled={!isGenerating && (!canSend || isLoadingSession)}
-                onClick={handleSubmit}
+                onClick={handleActionClick}
                 aria-label={isGenerating ? t('Stop generation') : t('Send')}
                 className='size-8 rounded-full'
               >

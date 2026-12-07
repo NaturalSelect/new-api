@@ -68,6 +68,7 @@ import { FunctionDeclarationsEditor } from './function-declarations-editor'
 import { StructuredOutputEditor } from './structured-output-editor'
 
 interface StudioSettingsSheetProps {
+  sessionId: string
   config: SessionConfig
   groups: GroupOption[]
   modelMeta: PlaygroundModelMeta | null
@@ -100,6 +101,27 @@ function ParamSliderRow({
   step: number
   onChange: (next: number) => void
 }) {
+  const [draft, setDraft] = useState(String(value))
+  const isFocusedRef = useRef(false)
+
+  useEffect(() => {
+    if (!isFocusedRef.current) {
+      setDraft(String(value))
+    }
+  }, [value])
+
+  const commitDraft = () => {
+    const trimmed = draft.trim()
+    const num = trimmed === '' ? Number.NaN : Number(trimmed)
+    if (Number.isFinite(num)) {
+      const clamped = Math.min(max, Math.max(min, num))
+      onChange(clamped)
+      setDraft(String(clamped))
+    } else {
+      setDraft(String(value))
+    }
+  }
+
   return (
     <div className='space-y-2'>
       <div className='flex items-center justify-between gap-2'>
@@ -108,15 +130,41 @@ function ParamSliderRow({
           <Label className='text-xs font-medium'>{label}</Label>
         </div>
         <Input
-          type='number'
-          value={value}
-          min={min}
-          max={max}
-          step={step}
+          type='text'
+          inputMode='decimal'
+          value={draft}
           disabled={!enabled}
+          onFocus={() => {
+            isFocusedRef.current = true
+          }}
           onChange={(e) => {
-            const num = Number(e.target.value)
-            if (Number.isFinite(num)) onChange(num)
+            const raw = e.target.value
+            setDraft(raw)
+            const trimmed = raw.trim()
+            if (
+              !trimmed ||
+              trimmed === '-' ||
+              trimmed === '.' ||
+              trimmed === '-.'
+            ) {
+              return
+            }
+            const num = Number(trimmed)
+            if (Number.isFinite(num) && num >= min && num <= max) {
+              onChange(num)
+            }
+          }}
+          onBlur={() => {
+            isFocusedRef.current = false
+            commitDraft()
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              e.currentTarget.blur()
+            } else if (e.key === 'Escape') {
+              setDraft(String(value))
+              e.currentTarget.blur()
+            }
           }}
           className='h-6 w-20 text-right font-mono text-xs'
         />
@@ -137,6 +185,7 @@ function ParamSliderRow({
 }
 
 export function StudioSettingsSheet({
+  sessionId,
   config,
   groups,
   modelMeta,
@@ -154,7 +203,11 @@ export function StudioSettingsSheet({
 
   useEffect(() => {
     setModelDraft(config.model)
-  }, [config.model])
+  }, [sessionId, config.model])
+
+  useEffect(() => {
+    setStopDraft('')
+  }, [sessionId])
 
   const commitModelDraft = () => {
     const trimmed = modelDraft.trim()
@@ -399,7 +452,11 @@ export function StudioSettingsSheet({
                     onChange={(e) => setModelDraft(e.target.value)}
                     onBlur={commitModelDraft}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
+                      if (
+                        e.key === 'Enter' &&
+                        !e.nativeEvent.isComposing &&
+                        e.keyCode !== 229
+                      ) {
                         e.preventDefault()
                         commitModelDraft()
                       } else if (e.key === 'Escape') {
@@ -1167,7 +1224,11 @@ export function StudioSettingsSheet({
                         value={stopDraft}
                         onChange={(e) => setStopDraft(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
+                          if (
+                            e.key === 'Enter' &&
+                            !e.nativeEvent.isComposing &&
+                            e.keyCode !== 229
+                          ) {
                             e.preventDefault()
                             addStopSequence()
                           }

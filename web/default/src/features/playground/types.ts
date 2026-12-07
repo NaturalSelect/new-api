@@ -423,6 +423,10 @@ export interface ImageGenerationRequestWire {
   response_format?: 'b64_json' | 'url'
 }
 
+export interface ImageEditJsonRequestWire extends ImageGenerationRequestWire {
+  image?: string | string[]
+}
+
 export interface ImageGenerationResponseWire {
   created?: number
   data?: Array<{

@@ -17,11 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type {
+  RemotePlaygroundDeletedFolder,
   RemotePlaygroundDeletedSession,
+  RemotePlaygroundFolderSummary,
   RemotePlaygroundSessionSummary,
 } from '../api'
 import { createDefaultSessionConfig, MESSAGE_STATUS } from '../constants'
-import type { PlaygroundSession } from '../types'
+import type { PlaygroundFolder, PlaygroundSession } from '../types'
 
 export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'error' | 'offline'
 
@@ -62,6 +64,7 @@ function buildPlaceholderSession(
   return {
     id: summary.id,
     title: summary.title,
+    folderId: summary.folderId,
     pinned: summary.pinned,
     createdAt: summary.createdAt || existing?.createdAt || Date.now(),
     updatedAt: summary.updatedAt || existing?.updatedAt || Date.now(),
@@ -74,33 +77,132 @@ function buildPlaceholderSession(
 
 export interface ReconcileRemoteStateParams {
   localSessions: PlaygroundSession[]
+  localFolders?: PlaygroundFolder[]
   activeSessionId: string
   dirtySessionIds: Record<string, true>
   pendingDeleteIds: Record<string, number>
+  dirtyFolderIds?: Record<string, true>
+  pendingDeleteFolderIds?: Record<string, number>
   existingUnloadedIds: Record<string, true>
   remoteSummaries: RemotePlaygroundSessionSummary[]
   remoteDeleted: RemotePlaygroundDeletedSession[]
+  remoteFolders?: RemotePlaygroundFolderSummary[]
+  remoteDeletedFolders?: RemotePlaygroundDeletedFolder[]
 }
 
 export interface ReconcileRemoteStateResult {
   sessions: PlaygroundSession[]
+  folders: PlaygroundFolder[]
   activeSessionId: string
   unloadedSessionIds: Record<string, true>
   dirtySessionIds: Record<string, true>
   pendingDeleteIds: Record<string, number>
+  dirtyFolderIds: Record<string, true>
+  pendingDeleteFolderIds: Record<string, number>
   uploadIds: string[]
   deleteIds: string[]
+  uploadFolderIds: string[]
+  deleteFolderIds: string[]
 }
 
 export function reconcileRemoteState({
   localSessions,
+  localFolders = [],
   activeSessionId,
   dirtySessionIds,
   pendingDeleteIds,
+  dirtyFolderIds = {},
+  pendingDeleteFolderIds = {},
   existingUnloadedIds,
   remoteSummaries,
   remoteDeleted,
+  remoteFolders = [],
+  remoteDeletedFolders = [],
 }: ReconcileRemoteStateParams): ReconcileRemoteStateResult {
+  // 1. Reconcile folders with LWW + delete tombstones
+  const remoteFolderById = new Map<string, RemotePlaygroundFolderSummary>()
+  for (const folder of remoteFolders) {
+    remoteFolderById.set(folder.id, folder)
+  }
+
+  const remoteDeletedFolderById = new Map<
+    string,
+    RemotePlaygroundDeletedFolder
+  >()
+  for (const tombstone of remoteDeletedFolders) {
+    remoteDeletedFolderById.set(tombstone.id, tombstone)
+  }
+
+  const nextPendingDeleteFolders: Record<string, number> = {}
+  const deleteFolderIds: string[] = []
+  const deleteFolderIdSet = new Set<string>()
+
+  for (const [id, deletedAt] of Object.entries(pendingDeleteFolderIds)) {
+    const remote = remoteFolderById.get(id)
+    if (!remote || remoteDeletedFolderById.has(id)) {
+      continue
+    }
+    if (remote.updatedAt > deletedAt) {
+      continue
+    }
+    nextPendingDeleteFolders[id] = deletedAt
+    deleteFolderIds.push(id)
+    deleteFolderIdSet.add(id)
+  }
+
+  const nextDirtyFolders: Record<string, true> = {}
+  const mergedFolders = new Map<string, PlaygroundFolder>()
+
+  for (const local of localFolders) {
+    if (deleteFolderIdSet.has(local.id)) {
+      continue
+    }
+    const tombstone = remoteDeletedFolderById.get(local.id)
+    if (tombstone && tombstone.deletedAt >= local.updatedAt) {
+      continue
+    }
+    mergedFolders.set(local.id, local)
+    if (dirtyFolderIds[local.id]) {
+      nextDirtyFolders[local.id] = true
+    }
+  }
+
+  const uploadFolderIdSet = new Set<string>()
+
+  for (const remote of remoteFolders) {
+    if (deleteFolderIdSet.has(remote.id)) {
+      continue
+    }
+    const local = mergedFolders.get(remote.id)
+    if (!local || remote.updatedAt > local.updatedAt) {
+      mergedFolders.set(remote.id, {
+        id: remote.id,
+        name: remote.name,
+        createdAt: remote.createdAt || local?.createdAt || Date.now(),
+        updatedAt: remote.updatedAt || local?.updatedAt || Date.now(),
+      })
+      delete nextDirtyFolders[remote.id]
+    } else if (remote.updatedAt === local.updatedAt) {
+      delete nextDirtyFolders[remote.id]
+    } else {
+      nextDirtyFolders[remote.id] = true
+      uploadFolderIdSet.add(remote.id)
+    }
+  }
+
+  for (const id of mergedFolders.keys()) {
+    if (!remoteFolderById.has(id) || nextDirtyFolders[id]) {
+      nextDirtyFolders[id] = true
+      uploadFolderIdSet.add(id)
+    }
+  }
+
+  const sortedFolders = Array.from(mergedFolders.values()).sort(
+    (a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id)
+  )
+  const validFolderIds = new Set(sortedFolders.map((f) => f.id))
+
+  // 2. Reconcile sessions with LWW + delete tombstones
   const remoteById = new Map<string, RemotePlaygroundSessionSummary>()
   for (const summary of remoteSummaries) {
     remoteById.set(summary.id, summary)
@@ -181,6 +283,23 @@ export function reconcileRemoteState({
     }
   }
 
+  // NOTE: Clear dangling folder references after folder reconciliation so sessions never point to deleted folders.
+  for (const [id, session] of merged.entries()) {
+    if (session.folderId && !validFolderIds.has(session.folderId)) {
+      const cleaned: PlaygroundSession = { ...session, folderId: null }
+      merged.set(id, cleaned)
+      const remoteSummary = remoteById.get(id)
+      if (
+        remoteSummary?.folderId &&
+        !nextUnloaded[id] &&
+        isSessionSyncable(cleaned)
+      ) {
+        nextDirty[id] = true
+        uploadIdSet.add(id)
+      }
+    }
+  }
+
   for (const [id, session] of merged.entries()) {
     if (!remoteById.has(id)) {
       if (!nextUnloaded[id] && isSessionSyncable(session)) {
@@ -196,9 +315,10 @@ export function reconcileRemoteState({
     }
   }
 
-  // NOTE: Drop the auto-created blank session on a fresh device once remote chats arrive.
+  // NOTE: Drop the auto-created blank session on a fresh device once remote chats arrive, unless placed in a folder.
   if (
     localSessions.length === 1 &&
+    !localSessions[0].folderId &&
     isUntouchedEmptySession(localSessions[0]) &&
     remoteSummaries.length > 0 &&
     merged.size > 1
@@ -222,12 +342,17 @@ export function reconcileRemoteState({
 
   return {
     sessions: sortedSessions,
+    folders: sortedFolders,
     activeSessionId: nextActiveSessionId,
     unloadedSessionIds: nextUnloaded,
     dirtySessionIds: nextDirty,
     pendingDeleteIds: nextPendingDeletes,
+    dirtyFolderIds: nextDirtyFolders,
+    pendingDeleteFolderIds: nextPendingDeleteFolders,
     uploadIds: Array.from(uploadIdSet),
     deleteIds,
+    uploadFolderIds: Array.from(uploadFolderIdSet),
+    deleteFolderIds,
   }
 }
 

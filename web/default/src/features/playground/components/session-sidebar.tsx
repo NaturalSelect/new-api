@@ -19,16 +19,18 @@ For commercial licensing, please contact support@quantumnous.com
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
+  ChevronDown,
+  ChevronRight,
   Cloud,
   CloudOff,
   Download,
+  Folder,
+  FolderOpen,
+  FolderPlus,
   Loader2,
-  MessageSquare,
   MoreHorizontal,
   PanelLeftClose,
   Pencil,
-  Pin,
-  PinOff,
   Plus,
   RefreshCw,
   Search,
@@ -58,10 +60,14 @@ import {
 } from '@/components/ui/sheet'
 import {
   exportSessionsJson,
-  importSessionsJson,
+  importPlaygroundBackupJson,
 } from '../lib/session-storage'
 import { usePlaygroundStore } from '../store/use-playground-store'
-import type { PlaygroundSession } from '../types'
+import type { PlaygroundFolder, PlaygroundSession } from '../types'
+import {
+  PLAYGROUND_SESSION_DRAG_MIME,
+  SidebarSessionRow,
+} from './sidebar-session-row'
 
 interface SessionSidebarProps {
   runningSessionIds: ReadonlySet<string>
@@ -71,6 +77,8 @@ interface SessionSidebarProps {
 }
 
 type SessionBucket = 'pinned' | 'today' | 'yesterday' | 'week' | 'older'
+
+const ROOT_DROP_TARGET = '__root__'
 
 function getSessionBucket(session: PlaygroundSession): SessionBucket {
   if (session.pinned) return 'pinned'
@@ -87,6 +95,13 @@ function getSessionBucket(session: PlaygroundSession): SessionBucket {
   return 'older'
 }
 
+function matchesSessionQuery(session: PlaygroundSession, q: string): boolean {
+  return (
+    session.title.toLowerCase().includes(q) ||
+    session.config.model.toLowerCase().includes(q)
+  )
+}
+
 export function SessionSidebar({
   runningSessionIds,
   onStopSession,
@@ -97,6 +112,8 @@ export function SessionSidebar({
   const isMobile = useIsMobile()
 
   const sessions = usePlaygroundStore((s) => s.sessions)
+  const folders = usePlaygroundStore((s) => s.folders)
+  const collapsedFolderIds = usePlaygroundStore((s) => s.collapsedFolderIds)
   const activeSessionId = usePlaygroundStore((s) => s.activeSessionId)
   const currentUserId = usePlaygroundStore((s) => s.currentUserId)
   const syncStatus = usePlaygroundStore((s) => s.syncStatus)
@@ -111,18 +128,38 @@ export function SessionSidebar({
   const selectSession = usePlaygroundStore((s) => s.selectSession)
   const renameSession = usePlaygroundStore((s) => s.renameSession)
   const togglePinSession = usePlaygroundStore((s) => s.togglePinSession)
+  const createFolder = usePlaygroundStore((s) => s.createFolder)
+  const renameFolder = usePlaygroundStore((s) => s.renameFolder)
+  const deleteFolder = usePlaygroundStore((s) => s.deleteFolder)
+  const toggleFolderCollapsed = usePlaygroundStore(
+    (s) => s.toggleFolderCollapsed
+  )
+  const moveSessionToFolder = usePlaygroundStore((s) => s.moveSessionToFolder)
   const importSessions = usePlaygroundStore((s) => s.importSessions)
 
   const [query, setQuery] = useState('')
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editingTitle, setEditingTitle] = useState('')
+  const [isCreatingFolder, setIsCreatingFolder] = useState(false)
+  const [newFolderName, setNewFolderName] = useState('')
+  const [editingFolderId, setEditingFolderId] = useState<string | null>(null)
+  const [editingFolderName, setEditingFolderName] = useState('')
+  const [draggingSessionId, setDraggingSessionId] = useState<string | null>(
+    null
+  )
+  const [dragOverTarget, setDragOverTarget] = useState<string | null>(null)
+
   const fileInputRef = useRef<HTMLInputElement>(null)
   const renameInputRef = useRef<HTMLInputElement>(null)
+  const newFolderInputRef = useRef<HTMLInputElement>(null)
+  const folderRenameInputRef = useRef<HTMLInputElement>(null)
   const editingIdRef = useRef<string | null>(null)
+  const editingFolderIdRef = useRef<string | null>(null)
+  const creatingFolderRef = useRef(false)
   const suppressMenuReturnFocusRef = useRef(false)
   const frozenOrderRef = useRef<Map<
     string,
-    { bucket: SessionBucket; index: number }
+    { groupKey: string; index: number }
   > | null>(null)
 
   const bucketLabels: Record<SessionBucket, string> = {
@@ -133,15 +170,80 @@ export function SessionSidebar({
     older: t('Older'),
   }
 
-  const groupedSessions = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    const filtered = q
-      ? sessions.filter(
-          (s) =>
-            s.title.toLowerCase().includes(q) ||
-            s.config.model.toLowerCase().includes(q)
-        )
-      : sessions
+  const folderIdSet = useMemo(
+    () => new Set(folders.map((folder) => folder.id)),
+    [folders]
+  )
+
+  const trimmedQuery = query.trim().toLowerCase()
+
+  const folderSections = useMemo(() => {
+    const byFolder = new Map<string, PlaygroundSession[]>()
+    for (const folder of folders) {
+      byFolder.set(folder.id, [])
+    }
+    for (const session of sessions) {
+      if (session.folderId && byFolder.has(session.folderId)) {
+        byFolder.get(session.folderId)!.push(session)
+      }
+    }
+
+    const frozenOrder = editingId ? frozenOrderRef.current : null
+    const sections: Array<{
+      folder: PlaygroundFolder
+      items: PlaygroundSession[]
+      totalCount: number
+    }> = []
+
+    for (const folder of folders) {
+      const allItems = byFolder.get(folder.id) ?? []
+      const folderMatches =
+        trimmedQuery.length > 0 &&
+        folder.name.toLowerCase().includes(trimmedQuery)
+      const filtered =
+        trimmedQuery.length > 0 && !folderMatches
+          ? allItems.filter((s) => matchesSessionQuery(s, trimmedQuery))
+          : allItems
+
+      if (trimmedQuery.length > 0 && !folderMatches && filtered.length === 0) {
+        continue
+      }
+
+      const ordered = [...filtered]
+      if (frozenOrder) {
+        ordered.sort((a, b) => {
+          const posA = frozenOrder.get(a.id)
+          const posB = frozenOrder.get(b.id)
+          if (posA && posB) return posA.index - posB.index
+          if (posA) return 1
+          if (posB) return -1
+          if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
+          return b.updatedAt - a.updatedAt
+        })
+      } else {
+        ordered.sort((a, b) => {
+          if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
+          return b.updatedAt - a.updatedAt
+        })
+      }
+
+      sections.push({
+        folder,
+        items: ordered,
+        totalCount: allItems.length,
+      })
+    }
+
+    return sections
+  }, [folders, sessions, trimmedQuery, editingId])
+
+  const groupedUncategorizedSessions = useMemo(() => {
+    const uncategorized = sessions.filter(
+      (s) => !s.folderId || !folderIdSet.has(s.folderId)
+    )
+    const filtered = trimmedQuery
+      ? uncategorized.filter((s) => matchesSessionQuery(s, trimmedQuery))
+      : uncategorized
 
     const buckets: Record<SessionBucket, PlaygroundSession[]> = {
       pinned: [],
@@ -154,7 +256,11 @@ export function SessionSidebar({
     if (frozenOrder) {
       for (const session of filtered) {
         const entry = frozenOrder.get(session.id)
-        buckets[entry ? entry.bucket : getSessionBucket(session)].push(session)
+        const bucket =
+          entry && entry.groupKey in buckets
+            ? (entry.groupKey as SessionBucket)
+            : getSessionBucket(session)
+        buckets[bucket].push(session)
       }
       for (const key of Object.keys(buckets) as SessionBucket[]) {
         buckets[key].sort((a, b) => {
@@ -177,7 +283,15 @@ export function SessionSidebar({
     )
       .filter((key) => buckets[key].length > 0)
       .map((key) => ({ key, items: buckets[key] }))
-  }, [sessions, query, editingId])
+  }, [sessions, folderIdSet, trimmedQuery, editingId])
+
+  const draggingSession = useMemo(
+    () =>
+      draggingSessionId
+        ? (sessions.find((s) => s.id === draggingSessionId) ?? null)
+        : null,
+    [draggingSessionId, sessions]
+  )
 
   useEffect(() => {
     if (!editingId) return
@@ -190,8 +304,27 @@ export function SessionSidebar({
     return () => cancelAnimationFrame(rafId)
   }, [editingId])
 
-  const handleNewChat = () => {
-    createSession()
+  useEffect(() => {
+    if (!isCreatingFolder) return
+    const rafId = requestAnimationFrame(() => {
+      newFolderInputRef.current?.focus()
+    })
+    return () => cancelAnimationFrame(rafId)
+  }, [isCreatingFolder])
+
+  useEffect(() => {
+    if (!editingFolderId) return
+    const rafId = requestAnimationFrame(() => {
+      const input = folderRenameInputRef.current
+      if (!input) return
+      input.focus()
+      input.select()
+    })
+    return () => cancelAnimationFrame(rafId)
+  }, [editingFolderId])
+
+  const handleNewChat = (folderId?: string | null) => {
+    createSession(undefined, folderId ? { folderId } : undefined)
     if (isMobile) setSidebarOpen(false)
   }
 
@@ -202,10 +335,15 @@ export function SessionSidebar({
 
   const startRename = (session: PlaygroundSession) => {
     // NOTE: Freeze sidebar ordering while renaming so finishing streams cannot move and blur the input.
-    const snapshot = new Map<string, { bucket: SessionBucket; index: number }>()
-    for (const group of groupedSessions) {
+    const snapshot = new Map<string, { groupKey: string; index: number }>()
+    for (const section of folderSections) {
+      section.items.forEach((item, index) => {
+        snapshot.set(item.id, { groupKey: `folder:${section.folder.id}`, index })
+      })
+    }
+    for (const group of groupedUncategorizedSessions) {
       group.items.forEach((item, index) => {
-        snapshot.set(item.id, { bucket: group.key, index })
+        snapshot.set(item.id, { groupKey: group.key, index })
       })
     }
     frozenOrderRef.current = snapshot
@@ -230,6 +368,95 @@ export function SessionSidebar({
     setEditingId(null)
   }
 
+  const startCreateFolder = () => {
+    creatingFolderRef.current = true
+    setNewFolderName('')
+    setIsCreatingFolder(true)
+  }
+
+  const cancelCreateFolder = () => {
+    creatingFolderRef.current = false
+    setIsCreatingFolder(false)
+    setNewFolderName('')
+  }
+
+  const commitCreateFolder = () => {
+    if (!creatingFolderRef.current) return
+    creatingFolderRef.current = false
+    const trimmed = newFolderName.trim()
+    setIsCreatingFolder(false)
+    setNewFolderName('')
+    if (trimmed) {
+      createFolder(trimmed)
+    }
+  }
+
+  const startRenameFolder = (folder: PlaygroundFolder) => {
+    suppressMenuReturnFocusRef.current = true
+    editingFolderIdRef.current = folder.id
+    setEditingFolderId(folder.id)
+    setEditingFolderName(folder.name)
+  }
+
+  const cancelRenameFolder = () => {
+    editingFolderIdRef.current = null
+    setEditingFolderId(null)
+  }
+
+  const commitRenameFolder = () => {
+    const targetId = editingFolderIdRef.current
+    if (!targetId) return
+    editingFolderIdRef.current = null
+    renameFolder(targetId, editingFolderName)
+    setEditingFolderId(null)
+  }
+
+  const handleDeleteFolder = (folderId: string) => {
+    deleteFolder(folderId)
+    toast.info(t('Folder deleted; conversations moved to uncategorized'))
+  }
+
+  const resolveDraggedSessionId = (e: React.DragEvent): string | null => {
+    const fromTransfer = e.dataTransfer.getData(PLAYGROUND_SESSION_DRAG_MIME)
+    return fromTransfer || draggingSessionId
+  }
+
+  const handleDragOverTarget = (e: React.DragEvent, targetKey: string) => {
+    if (
+      !draggingSessionId &&
+      !e.dataTransfer.types.includes(PLAYGROUND_SESSION_DRAG_MIME)
+    ) {
+      return
+    }
+    e.preventDefault()
+    e.dataTransfer.dropEffect = 'move'
+    if (dragOverTarget !== targetKey) {
+      setDragOverTarget(targetKey)
+    }
+  }
+
+  const handleDropOnFolder = (e: React.DragEvent, folderId: string) => {
+    e.preventDefault()
+    e.stopPropagation()
+    const sessionId = resolveDraggedSessionId(e)
+    setDragOverTarget(null)
+    setDraggingSessionId(null)
+    if (sessionId) {
+      moveSessionToFolder(sessionId, folderId)
+    }
+  }
+
+  const handleDropOnRoot = (e: React.DragEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    const sessionId = resolveDraggedSessionId(e)
+    setDragOverTarget(null)
+    setDraggingSessionId(null)
+    if (sessionId) {
+      moveSessionToFolder(sessionId, null)
+    }
+  }
+
   const handleExport = async () => {
     try {
       if (currentUserId != null) {
@@ -237,7 +464,7 @@ export function SessionSidebar({
       }
       const storeState = usePlaygroundStore.getState()
       const unloadedCount = Object.keys(storeState.unloadedSessionIds).length
-      const json = exportSessionsJson(storeState.sessions)
+      const json = exportSessionsJson(storeState.sessions, storeState.folders)
       const blob = new Blob([json], { type: 'application/json' })
       const url = URL.createObjectURL(blob)
       const link = document.createElement('a')
@@ -268,12 +495,15 @@ export function SessionSidebar({
     if (!file) return
     try {
       const raw = await file.text()
-      const imported = importSessionsJson(raw)
-      if (imported.length === 0) {
+      const imported = importPlaygroundBackupJson(raw)
+      if (imported.sessions.length === 0 && imported.folders.length === 0) {
         toast.warning(t('No conversations found in file'))
         return
       }
-      const { importedCount, skippedCount } = importSessions(imported)
+      const { importedCount, skippedCount } = importSessions(
+        imported.sessions,
+        imported.folders
+      )
       if (importedCount === 0 && skippedCount > 0) {
         toast.info(t('All conversations already exist'))
       } else if (skippedCount > 0) {
@@ -293,18 +523,59 @@ export function SessionSidebar({
     }
   }
 
+  const renderSessionRow = (session: PlaygroundSession) => (
+    <SidebarSessionRow
+      key={session.id}
+      session={session}
+      folders={folders}
+      isActive={session.id === activeSessionId}
+      isRunning={runningSessionIds.has(session.id)}
+      isEditing={editingId === session.id}
+      isDragging={draggingSessionId === session.id}
+      editingTitle={editingTitle}
+      renameInputRef={renameInputRef}
+      suppressMenuReturnFocusRef={suppressMenuReturnFocusRef}
+      onSelect={handleSelect}
+      onStop={onStopSession}
+      onTogglePin={togglePinSession}
+      onStartRename={startRename}
+      onEditingTitleChange={setEditingTitle}
+      onCommitRename={commitRename}
+      onCancelRename={cancelRename}
+      onMoveToFolder={moveSessionToFolder}
+      onDelete={onDeleteSession}
+      onDragSessionStart={(id) => setDraggingSessionId(id)}
+      onDragSessionEnd={() => {
+        setDraggingSessionId(null)
+        setDragOverTarget(null)
+      }}
+    />
+  )
+
+  const showFoldersSection = folderSections.length > 0 || isCreatingFolder
+
   const sidebarBody = (
     <div className='bg-muted/20 flex h-full flex-col'>
       {/* Top action bar */}
-      <div className='flex items-center justify-between gap-2 px-3 pt-3 pb-2'>
+      <div className='flex items-center justify-between gap-1.5 px-3 pt-3 pb-2'>
         <Button
           variant='secondary'
           size='sm'
-          onClick={handleNewChat}
+          onClick={() => handleNewChat()}
           className='h-9 flex-1 justify-start gap-2 rounded-full px-3.5 text-sm font-medium'
         >
           <Plus className='size-4' />
           <span>{t('New Chat')}</span>
+        </Button>
+        <Button
+          variant='ghost'
+          size='icon-sm'
+          onClick={startCreateFolder}
+          title={t('New folder')}
+          aria-label={t('New folder')}
+          className='text-muted-foreground hover:text-foreground rounded-full'
+        >
+          <FolderPlus className='size-4' />
         </Button>
         {!isMobile && (
           <Button
@@ -334,7 +605,7 @@ export function SessionSidebar({
 
       {/* Active concurrent tasks bar */}
       {runningSessionIds.size > 0 && (
-        <div className='mx-3 mb-2 flex items-center justify-between gap-2 rounded-full border border-primary/20 bg-primary/5 px-2.5 py-1 text-[11px]'>
+        <div className='border-primary/20 bg-primary/5 mx-3 mb-2 flex items-center justify-between gap-2 rounded-full border px-2.5 py-1 text-[11px]'>
           <div className='text-primary flex min-w-0 items-center gap-1.5 font-medium'>
             <Loader2 className='size-3 shrink-0 animate-spin' />
             <span className='truncate'>
@@ -355,147 +626,246 @@ export function SessionSidebar({
         </div>
       )}
 
-      {/* Session List */}
+      {/* Folders & Session List */}
       <ScrollArea className='min-h-0 flex-1 overflow-hidden px-2'>
         <div className='space-y-4 py-1 pb-4'>
-          {groupedSessions.map((group) => (
-            <div key={group.key} className='space-y-0.5'>
+          {/* Folders section */}
+          {showFoldersSection && (
+            <div className='space-y-1'>
               <div className='text-muted-foreground px-2.5 py-1 text-[11px] font-medium'>
-                {bucketLabels[group.key]}
+                {t('Folders')}
               </div>
-              {group.items.map((session) => {
-                const isActive = session.id === activeSessionId
-                const isRunning = runningSessionIds.has(session.id)
-                const isEditing = editingId === session.id
-                const displayTitle = session.title || t('New Chat')
+
+              {isCreatingFolder && (
+                <div className='bg-accent/40 flex items-center gap-1.5 rounded-xl px-2.5 py-1.5'>
+                  <Folder className='text-primary size-3.5 shrink-0' />
+                  <Input
+                    ref={newFolderInputRef}
+                    autoFocus
+                    value={newFolderName}
+                    onChange={(e) => setNewFolderName(e.target.value)}
+                    onBlur={commitCreateFolder}
+                    onKeyDown={(e) => {
+                      if (
+                        e.key === 'Enter' &&
+                        !e.nativeEvent.isComposing &&
+                        e.keyCode !== 229
+                      ) {
+                        e.preventDefault()
+                        commitCreateFolder()
+                      }
+                      if (e.key === 'Escape') {
+                        e.preventDefault()
+                        cancelCreateFolder()
+                      }
+                    }}
+                    placeholder={t('Folder name...')}
+                    className='h-6 flex-1 rounded px-1.5 text-xs'
+                  />
+                </div>
+              )}
+
+              {folderSections.map(({ folder, items, totalCount }) => {
+                const isExpanded =
+                  trimmedQuery.length > 0 || !collapsedFolderIds[folder.id]
+                const isRenaming = editingFolderId === folder.id
+                const isDropTarget = dragOverTarget === folder.id
 
                 return (
                   <div
-                    key={session.id}
+                    key={folder.id}
+                    onDragOver={(e) => handleDragOverTarget(e, folder.id)}
+                    onDragLeave={(e) => {
+                      if (
+                        !e.currentTarget.contains(
+                          e.relatedTarget as Node | null
+                        ) &&
+                        dragOverTarget === folder.id
+                      ) {
+                        setDragOverTarget(null)
+                      }
+                    }}
+                    onDrop={(e) => handleDropOnFolder(e, folder.id)}
                     className={cn(
-                      'group relative flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-sm transition-colors',
-                      isActive
-                        ? 'bg-accent text-accent-foreground font-medium'
-                        : 'text-foreground/80 hover:bg-accent/50'
+                      'rounded-xl transition-colors',
+                      isDropTarget && 'bg-primary/10 ring-primary/50 ring-1'
                     )}
                   >
-                    {isEditing ? (
-                      <Input
-                        ref={renameInputRef}
-                        autoFocus
-                        value={editingTitle}
-                        onChange={(e) => setEditingTitle(e.target.value)}
-                        onBlur={commitRename}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                            e.preventDefault()
-                            commitRename()
-                          }
-                          if (e.key === 'Escape') {
-                            e.preventDefault()
-                            cancelRename()
-                          }
-                        }}
-                        className='h-6 flex-1 rounded px-1.5 text-xs'
-                      />
-                    ) : (
-                      <>
-                        <button
-                          type='button'
-                          onClick={() => handleSelect(session.id)}
-                          className='flex min-w-0 flex-1 items-center gap-2 text-left'
-                        >
-                          {isRunning ? (
-                            <Loader2 className='text-primary size-3.5 shrink-0 animate-spin' />
-                          ) : session.pinned ? (
-                            <Pin className='text-primary size-3.5 shrink-0' />
-                          ) : (
-                            <MessageSquare className='text-muted-foreground size-3.5 shrink-0' />
-                          )}
-                          <span className='truncate text-xs'>
-                            {displayTitle}
-                          </span>
-                        </button>
-                        {isRunning && (
+                    <div className='group text-foreground/85 hover:bg-accent/50 flex items-center gap-1 rounded-xl px-2 py-1.5 text-sm transition-colors'>
+                      {isRenaming ? (
+                        <div className='flex flex-1 items-center gap-1.5'>
+                          <Folder className='text-primary size-3.5 shrink-0' />
+                          <Input
+                            ref={folderRenameInputRef}
+                            autoFocus
+                            value={editingFolderName}
+                            onChange={(e) =>
+                              setEditingFolderName(e.target.value)
+                            }
+                            onBlur={commitRenameFolder}
+                            onKeyDown={(e) => {
+                              if (
+                                e.key === 'Enter' &&
+                                !e.nativeEvent.isComposing &&
+                                e.keyCode !== 229
+                              ) {
+                                e.preventDefault()
+                                commitRenameFolder()
+                              }
+                              if (e.key === 'Escape') {
+                                e.preventDefault()
+                                cancelRenameFolder()
+                              }
+                            }}
+                            className='h-6 flex-1 rounded px-1.5 text-xs'
+                          />
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            type='button'
+                            onClick={() => toggleFolderCollapsed(folder.id)}
+                            className='flex min-w-0 flex-1 items-center gap-1.5 text-left'
+                          >
+                            {isExpanded ? (
+                              <ChevronDown className='text-muted-foreground size-3.5 shrink-0' />
+                            ) : (
+                              <ChevronRight className='text-muted-foreground size-3.5 shrink-0' />
+                            )}
+                            {isExpanded ? (
+                              <FolderOpen className='text-primary/80 size-3.5 shrink-0' />
+                            ) : (
+                              <Folder className='text-muted-foreground size-3.5 shrink-0' />
+                            )}
+                            <span className='truncate text-xs font-medium'>
+                              {folder.name}
+                            </span>
+                            <span className='text-muted-foreground ml-0.5 text-[10px] tabular-nums'>
+                              {totalCount}
+                            </span>
+                          </button>
+
                           <Button
                             variant='ghost'
                             size='icon-xs'
                             onClick={(e) => {
                               e.stopPropagation()
-                              onStopSession(session.id)
+                              handleNewChat(folder.id)
                             }}
-                            title={t('Stop generation')}
-                            aria-label={t('Stop generation')}
-                            className='text-destructive hover:bg-destructive/10 hover:text-destructive size-6 shrink-0 rounded-full'
+                            title={t('New chat in folder')}
+                            aria-label={t('New chat in folder')}
+                            className='size-6 shrink-0 rounded-full opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100'
                           >
-                            <Square className='size-3 fill-current' />
+                            <Plus className='size-3.5' />
                           </Button>
-                        )}
-                        <DropdownMenu>
-                          <DropdownMenuTrigger
-                            render={
-                              <Button
-                                variant='ghost'
-                                size='icon-xs'
-                                className={cn(
-                                  'size-6 shrink-0 rounded-full opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100',
-                                  isActive && 'opacity-70'
-                                )}
-                                aria-label={t('Session actions')}
-                              />
-                            }
-                          >
-                            <MoreHorizontal className='size-3.5' />
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent
-                            align='end'
-                            className='w-36'
-                            finalFocus={() => {
-                              // NOTE: Prevent menu unmount from returning focus to the composer and blurring the rename input.
-                              if (suppressMenuReturnFocusRef.current) {
-                                suppressMenuReturnFocusRef.current = false
-                                return false
+
+                          <DropdownMenu>
+                            <DropdownMenuTrigger
+                              render={
+                                <Button
+                                  variant='ghost'
+                                  size='icon-xs'
+                                  className='size-6 shrink-0 rounded-full opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100'
+                                  aria-label={t('Folder actions')}
+                                />
                               }
-                              return true
-                            }}
-                          >
-                            <DropdownMenuItem
-                              onClick={() => togglePinSession(session.id)}
                             >
-                              {session.pinned ? (
-                                <>
-                                  <PinOff className='size-3.5' />
-                                  <span>{t('Unpin')}</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Pin className='size-3.5' />
-                                  <span>{t('Pin')}</span>
-                                </>
-                              )}
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              onClick={() => startRename(session)}
+                              <MoreHorizontal className='size-3.5' />
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent
+                              align='end'
+                              className='w-36'
+                              finalFocus={() => {
+                                if (suppressMenuReturnFocusRef.current) {
+                                  suppressMenuReturnFocusRef.current = false
+                                  return false
+                                }
+                                return true
+                              }}
                             >
-                              <Pencil className='size-3.5' />
-                              <span>{t('Rename')}</span>
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              variant='destructive'
-                              onClick={() => onDeleteSession(session.id)}
-                            >
-                              <Trash2 className='size-3.5' />
-                              <span>{t('Delete')}</span>
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      </>
+                              <DropdownMenuItem
+                                onClick={() => startRenameFolder(folder)}
+                              >
+                                <Pencil className='size-3.5' />
+                                <span>{t('Rename')}</span>
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                variant='destructive'
+                                onClick={() => handleDeleteFolder(folder.id)}
+                              >
+                                <Trash2 className='size-3.5' />
+                                <span>{t('Delete')}</span>
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </>
+                      )}
+                    </div>
+
+                    {isExpanded && (
+                      <div className='border-border/60 ml-3.5 space-y-0.5 border-l pl-1.5 pt-0.5 pb-1'>
+                        {items.length > 0 ? (
+                          items.map(renderSessionRow)
+                        ) : (
+                          <div className='text-muted-foreground/70 px-2.5 py-1 text-[11px]'>
+                            {t('No chats in this folder')}
+                          </div>
+                        )}
+                      </div>
                     )}
                   </div>
                 )
               })}
             </div>
-          ))}
+          )}
+
+          {/* Uncategorized sessions */}
+          <div
+            onDragOver={(e) => {
+              if (draggingSession?.folderId) {
+                handleDragOverTarget(e, ROOT_DROP_TARGET)
+              }
+            }}
+            onDragLeave={(e) => {
+              if (
+                !e.currentTarget.contains(e.relatedTarget as Node | null) &&
+                dragOverTarget === ROOT_DROP_TARGET
+              ) {
+                setDragOverTarget(null)
+              }
+            }}
+            onDrop={(e) => {
+              if (draggingSession?.folderId) {
+                handleDropOnRoot(e)
+              }
+            }}
+            className={cn(
+              'space-y-4 rounded-xl transition-colors',
+              dragOverTarget === ROOT_DROP_TARGET &&
+                'bg-primary/5 ring-primary/40 ring-1'
+            )}
+          >
+            {draggingSession?.folderId && (
+              <div
+                className={cn(
+                  'border-border/80 text-muted-foreground mx-1 rounded-xl border border-dashed px-3 py-2 text-center text-[11px] transition-colors',
+                  dragOverTarget === ROOT_DROP_TARGET &&
+                    'border-primary text-primary bg-primary/5'
+                )}
+              >
+                {t('Drop here to remove from folder')}
+              </div>
+            )}
+
+            {groupedUncategorizedSessions.map((group) => (
+              <div key={group.key} className='space-y-0.5'>
+                <div className='text-muted-foreground px-2.5 py-1 text-[11px] font-medium'>
+                  {bucketLabels[group.key]}
+                </div>
+                {group.items.map(renderSessionRow)}
+              </div>
+            ))}
+          </div>
         </div>
       </ScrollArea>
 
@@ -570,7 +940,7 @@ export function SessionSidebar({
         <Button
           variant='ghost'
           size='sm'
-          onClick={() => void handleExport()}
+          onClick={handleExport}
           className='text-muted-foreground hover:text-foreground h-7 flex-1 gap-1.5 text-xs'
         >
           <Download className='size-3.5' />
@@ -583,15 +953,11 @@ export function SessionSidebar({
   if (isMobile) {
     return (
       <Sheet open={sidebarOpen} onOpenChange={setSidebarOpen}>
-        <SheetContent
-          side='left'
-          showCloseButton={false}
-          className='w-[280px] gap-0 p-0'
-        >
+        <SheetContent side='left' className='w-72 p-0' showCloseButton={false}>
           <SheetHeader className='sr-only'>
             <SheetTitle>{t('Conversations')}</SheetTitle>
             <SheetDescription>
-              {t('Manage your playground chat history')}
+              {t('Manage your Playground conversations')}
             </SheetDescription>
           </SheetHeader>
           {sidebarBody}
@@ -600,13 +966,14 @@ export function SessionSidebar({
     )
   }
 
-  if (!sidebarOpen) {
-    return null
-  }
-
   return (
-    <aside className='border-border/60 hidden h-full w-[260px] shrink-0 border-r md:block'>
-      {sidebarBody}
+    <aside
+      className={cn(
+        'border-border/60 shrink-0 overflow-hidden border-r transition-[width] duration-200 ease-out',
+        sidebarOpen ? 'w-64' : 'w-0 border-r-0'
+      )}
+    >
+      <div className='h-full w-64'>{sidebarBody}</div>
     </aside>
   )
 }

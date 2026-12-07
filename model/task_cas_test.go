@@ -53,6 +53,7 @@ func TestMain(m *testing.M) {
 		&TokenWindowBucket{},
 		&TrafficCapture{},
 		&PlaygroundSession{},
+		&PlaygroundFolder{},
 	); err != nil {
 		panic("failed to migrate: " + err.Error())
 	}
@@ -78,6 +79,8 @@ func truncateTables(t *testing.T) {
 		DB.Exec("DELETE FROM options")
 		DB.Exec("DELETE FROM token_stats_cache")
 		DB.Exec("DELETE FROM token_window_buckets")
+		DB.Exec("DELETE FROM playground_sessions")
+		DB.Exec("DELETE FROM playground_folders")
 	})
 }
 

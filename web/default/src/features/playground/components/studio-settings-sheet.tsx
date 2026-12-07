@@ -300,10 +300,11 @@ export function StudioSettingsSheet({
     []
   )
   const sizeItems = useMemo(() => {
-    const items = DEDICATED_IMAGE_SIZES.map((s) => ({
-      value: s,
-      label: s === 'auto' ? t('Auto') : s,
-    }))
+    const items: Array<{ value: string; label: string }> =
+      DEDICATED_IMAGE_SIZES.map((s) => ({
+        value: s,
+        label: s === 'auto' ? t('Auto') : s,
+      }))
     const current = config.imageConfig.size.trim()
     if (
       current &&

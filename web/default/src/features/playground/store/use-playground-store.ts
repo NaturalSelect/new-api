@@ -20,9 +20,11 @@ import { nanoid } from 'nanoid'
 import { toast } from 'sonner'
 import { create } from 'zustand'
 import {
+  deleteRemotePlaygroundFolder,
   deleteRemotePlaygroundSession,
   getRemotePlaygroundSession,
   listRemotePlaygroundSessions,
+  upsertRemotePlaygroundFolder,
   upsertRemotePlaygroundSession,
 } from '../api'
 import { createDefaultSessionConfig, MESSAGE_STATUS } from '../constants'
@@ -41,6 +43,7 @@ import {
 import type {
   MessageVersion,
   PlaygroundAttachment,
+  PlaygroundFolder,
   PlaygroundMessage,
   PlaygroundSession,
   SessionConfig,
@@ -58,6 +61,8 @@ interface PlaygroundStoreState {
   hydrated: boolean
   currentUserId: number | null
   sessions: PlaygroundSession[]
+  folders: PlaygroundFolder[]
+  collapsedFolderIds: Record<string, true>
   activeSessionId: string
   sidebarOpen: boolean
   studioSettingsOpen: boolean
@@ -73,6 +78,8 @@ interface PlaygroundStoreState {
   loadingSessionIds: Record<string, true>
   dirtySessionIds: Record<string, true>
   pendingDeleteIds: Record<string, number>
+  dirtyFolderIds: Record<string, true>
+  pendingDeleteFolderIds: Record<string, number>
 
   hydrateForUser: (userId: number | null) => Promise<void>
   syncWithServer: () => Promise<void>
@@ -94,14 +101,26 @@ interface PlaygroundStoreState {
       | ((prev: PlaygroundAttachment[]) => PlaygroundAttachment[])
   ) => void
 
-  createSession: (overrides?: Partial<SessionConfig>) => string
+  createSession: (
+    overrides?: Partial<SessionConfig>,
+    options?: { folderId?: string | null }
+  ) => string
   selectSession: (sessionId: string) => void
   renameSession: (sessionId: string, title: string) => void
   togglePinSession: (sessionId: string) => void
   deleteSession: (sessionId: string) => void
-  importSessions: (sessions: PlaygroundSession[]) => {
+  createFolder: (name: string) => PlaygroundFolder | null
+  renameFolder: (folderId: string, name: string) => void
+  deleteFolder: (folderId: string) => void
+  toggleFolderCollapsed: (folderId: string) => void
+  moveSessionToFolder: (sessionId: string, folderId: string | null) => void
+  importSessions: (
+    sessions: PlaygroundSession[],
+    folders?: PlaygroundFolder[]
+  ) => {
     importedCount: number
     skippedCount: number
+    importedFoldersCount: number
   }
   clearActiveSessionMessages: () => void
 
@@ -178,12 +197,14 @@ interface PlaygroundStoreState {
 }
 
 function createEmptySession(
-  configOverrides?: Partial<SessionConfig>
+  configOverrides?: Partial<SessionConfig>,
+  folderId: string | null = null
 ): PlaygroundSession {
   const now = Date.now()
   return {
     id: nanoid(),
     title: '',
+    folderId,
     pinned: false,
     createdAt: now,
     updatedAt: now,
@@ -222,8 +243,10 @@ let activeAccountEpoch = 0
 let syncInFlightPromise: Promise<void> | null = null
 let syncQueued = false
 const remotePushTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const remoteFolderPushTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const inFlightSessionLoads = new Map<string, Promise<void>>()
 const inFlightSessionPushes = new Map<string, Promise<boolean>>()
+const inFlightFolderPushes = new Map<string, Promise<boolean>>()
 
 function clearAllSyncTimers() {
   if (persistTimer) {
@@ -234,8 +257,13 @@ function clearAllSyncTimers() {
     clearTimeout(timer)
   }
   remotePushTimers.clear()
+  for (const timer of remoteFolderPushTimers.values()) {
+    clearTimeout(timer)
+  }
+  remoteFolderPushTimers.clear()
   inFlightSessionLoads.clear()
   inFlightSessionPushes.clear()
+  inFlightFolderPushes.clear()
   syncInFlightPromise = null
   syncQueued = false
 }
@@ -250,10 +278,14 @@ function schedulePersist(getState: () => PlaygroundStoreState) {
     const {
       currentUserId,
       sessions,
+      folders,
+      collapsedFolderIds,
       activeSessionId,
       unloadedSessionIds,
       dirtySessionIds,
       pendingDeleteIds,
+      dirtyFolderIds,
+      pendingDeleteFolderIds,
       hydrated,
     } = getState()
     if (!hydrated) return
@@ -261,9 +293,13 @@ function schedulePersist(getState: () => PlaygroundStoreState) {
       version: 2,
       activeSessionId,
       sessions,
+      folders,
+      collapsedFolderIds: Object.keys(collapsedFolderIds),
       unloadedSessionIds: Object.keys(unloadedSessionIds),
       dirtySessionIds: Object.keys(dirtySessionIds),
       pendingDeleteIds,
+      dirtyFolderIds: Object.keys(dirtyFolderIds),
+      pendingDeleteFolderIds,
     }).catch((err: unknown) => {
       const name = err instanceof Error ? err.name : ''
       if (name === 'QuotaExceededError' && !quotaToastShown) {
@@ -361,7 +397,8 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
     }
 
     const pushedUpdatedAt = session.updatedAt
-    const task = (async (): Promise<boolean> => {
+    let task!: Promise<boolean>
+    task = (async (): Promise<boolean> => {
       try {
         const res = await upsertRemotePlaygroundSession(session)
         if (epoch !== activeAccountEpoch) return true
@@ -394,7 +431,9 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
               : s.dirtySessionIds
           const hasPendingWork =
             Object.keys(nextDirty).length > 0 ||
-            Object.keys(s.pendingDeleteIds).length > 0
+            Object.keys(s.pendingDeleteIds).length > 0 ||
+            Object.keys(s.dirtyFolderIds).length > 0 ||
+            Object.keys(s.pendingDeleteFolderIds).length > 0
           return {
             dirtySessionIds: nextDirty,
             lastSyncedAt: Date.now(),
@@ -463,10 +502,140 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
     remotePushTimers.set(sessionId, timer)
   }
 
+  const pushFolderNow = async (
+    folderId: string,
+    epoch: number
+  ): Promise<boolean> => {
+    const pendingTimer = remoteFolderPushTimers.get(folderId)
+    if (pendingTimer) {
+      clearTimeout(pendingTimer)
+      remoteFolderPushTimers.delete(folderId)
+    }
+
+    while (inFlightFolderPushes.has(folderId)) {
+      const prevOk = await inFlightFolderPushes.get(folderId)!
+      if (epoch !== activeAccountEpoch) return true
+      if (!get().dirtyFolderIds[folderId]) {
+        return prevOk
+      }
+    }
+
+    const state = get()
+    if (epoch !== activeAccountEpoch || state.currentUserId == null) {
+      return true
+    }
+    const folder = state.folders.find((f) => f.id === folderId)
+    if (!folder) {
+      return true
+    }
+    if (isBrowserOffline()) {
+      set({ syncStatus: 'offline' })
+      return false
+    }
+
+    const pushedUpdatedAt = folder.updatedAt
+    let task!: Promise<boolean>
+    task = (async (): Promise<boolean> => {
+      try {
+        const res = await upsertRemotePlaygroundFolder(folder)
+        if (epoch !== activeAccountEpoch) return true
+
+        if (res.deleted) {
+          set((s) => ({
+            folders: s.folders.filter((f) => f.id !== folderId),
+            sessions: s.sessions.map((session) =>
+              session.folderId === folderId
+                ? { ...session, folderId: null }
+                : session
+            ),
+            collapsedFolderIds: removeKey(s.collapsedFolderIds, folderId),
+            dirtyFolderIds: removeKey(s.dirtyFolderIds, folderId),
+          }))
+          schedulePersist(get)
+          return true
+        }
+
+        if (!res.applied) {
+          set((s) => ({
+            dirtyFolderIds: removeKey(s.dirtyFolderIds, folderId),
+          }))
+          schedulePersist(get)
+          void get().syncWithServer()
+          return true
+        }
+
+        set((s) => {
+          const latest = s.folders.find((item) => item.id === folderId)
+          const nextDirtyFolders =
+            !latest || latest.updatedAt <= pushedUpdatedAt
+              ? removeKey(s.dirtyFolderIds, folderId)
+              : s.dirtyFolderIds
+          const hasPendingWork =
+            Object.keys(s.dirtySessionIds).length > 0 ||
+            Object.keys(s.pendingDeleteIds).length > 0 ||
+            Object.keys(nextDirtyFolders).length > 0 ||
+            Object.keys(s.pendingDeleteFolderIds).length > 0
+          return {
+            dirtyFolderIds: nextDirtyFolders,
+            lastSyncedAt: Date.now(),
+            syncError: null,
+            syncStatus: hasPendingWork ? s.syncStatus : 'synced',
+          }
+        })
+        schedulePersist(get)
+        return true
+      } catch (err: unknown) {
+        if (epoch !== activeAccountEpoch) return false
+        const message =
+          err instanceof Error ? err.message : 'Failed to sync folder'
+        set({
+          syncStatus: isBrowserOffline() ? 'offline' : 'error',
+          syncError: message,
+        })
+        return false
+      } finally {
+        if (inFlightFolderPushes.get(folderId) === task) {
+          inFlightFolderPushes.delete(folderId)
+        }
+      }
+    })()
+
+    inFlightFolderPushes.set(folderId, task)
+    return task
+  }
+
+  const scheduleRemoteFolderPush = (folderId: string, delayMs = 400) => {
+    const state = get()
+    if (state.currentUserId == null) return
+    if (!state.folders.some((f) => f.id === folderId)) return
+
+    set((s) =>
+      s.dirtyFolderIds[folderId]
+        ? s
+        : { dirtyFolderIds: { ...s.dirtyFolderIds, [folderId]: true } }
+    )
+    schedulePersist(get)
+
+    const prevTimer = remoteFolderPushTimers.get(folderId)
+    if (prevTimer) {
+      clearTimeout(prevTimer)
+    }
+
+    const epoch = activeAccountEpoch
+    const timer = setTimeout(() => {
+      remoteFolderPushTimers.delete(folderId)
+      if (epoch !== activeAccountEpoch) return
+      void pushFolderNow(folderId, epoch)
+    }, delayMs)
+    remoteFolderPushTimers.set(folderId, timer)
+  }
+
   return {
     hydrated: false,
     currentUserId: null,
     sessions: [initialSession],
+    folders: [],
+    collapsedFolderIds: {},
     activeSessionId: initialSession.id,
     sidebarOpen: true,
     studioSettingsOpen: false,
@@ -482,6 +651,8 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
     loadingSessionIds: {},
     dirtySessionIds: {},
     pendingDeleteIds: {},
+    dirtyFolderIds: {},
+    pendingDeleteFolderIds: {},
 
     hydrateForUser: async (userId) => {
       if (hydratedUserKey === userId && get().hydrated) {
@@ -497,6 +668,8 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
         hydrated: false,
         currentUserId: userId,
         sessions: [fresh],
+        folders: [],
+        collapsedFolderIds: {},
         activeSessionId: fresh.id,
         pendingComposerAttachments: [],
         draftsBySession: {},
@@ -508,6 +681,8 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
         loadingSessionIds: {},
         dirtySessionIds: {},
         pendingDeleteIds: {},
+        dirtyFolderIds: {},
+        pendingDeleteFolderIds: {},
       })
 
       const loaded = await loadPlaygroundState(userId)
@@ -515,11 +690,16 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
 
       if (loaded && loaded.sessions.length > 0) {
         const sessionIds = new Set(loaded.sessions.map((s) => s.id))
+        const restoredFolders = loaded.folders ?? []
+        const folderIdSet = new Set(restoredFolders.map((f) => f.id))
         const activeExists = loaded.sessions.some(
           (s) => s.id === loaded.activeSessionId
         )
         const restoredUnloaded = dirtyIdsToRecord(
           (loaded.unloadedSessionIds ?? []).filter((id) => sessionIds.has(id))
+        )
+        const restoredCollapsed = dirtyIdsToRecord(
+          (loaded.collapsedFolderIds ?? []).filter((id) => folderIdSet.has(id))
         )
         const nextActiveId = activeExists
           ? (loaded.activeSessionId as string)
@@ -527,11 +707,19 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
         set({
           hydrated: true,
           currentUserId: userId,
-          sessions: loaded.sessions,
+          sessions: loaded.sessions.map((s) =>
+            s.folderId && !folderIdSet.has(s.folderId)
+              ? { ...s, folderId: null }
+              : s
+          ),
+          folders: restoredFolders,
+          collapsedFolderIds: restoredCollapsed,
           activeSessionId: nextActiveId,
           unloadedSessionIds: restoredUnloaded,
           dirtySessionIds: dirtyIdsToRecord(loaded.dirtySessionIds),
           pendingDeleteIds: loaded.pendingDeleteIds ?? {},
+          dirtyFolderIds: dirtyIdsToRecord(loaded.dirtyFolderIds),
+          pendingDeleteFolderIds: loaded.pendingDeleteFolderIds ?? {},
         })
         if (userId != null && restoredUnloaded[nextActiveId]) {
           void get().ensureSessionLoaded(nextActiveId)
@@ -573,24 +761,34 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
 
           let shouldPushMergedMeta = false
           set((s) => {
+            const validFolderIds = new Set(s.folders.map((f) => f.id))
+            const sanitizedDetail: PlaygroundSession =
+              detail.folderId && !validFolderIds.has(detail.folderId)
+                ? { ...detail, folderId: null }
+                : detail
             const exists = s.sessions.some((item) => item.id === sessionId)
             const nextSessions = exists
               ? s.sessions.map((item) => {
                   if (item.id !== sessionId) return item
                   if (isSessionStreaming(item)) return item
-                  // NOTE: Preserve local rename/pin edits made while this session was still unloaded.
-                  if (item.updatedAt > detail.updatedAt) {
+                  // NOTE: Preserve local rename/pin/move edits made while this session was still unloaded.
+                  if (item.updatedAt > sanitizedDetail.updatedAt) {
                     shouldPushMergedMeta = true
+                    const mergedFolderId =
+                      item.folderId && validFolderIds.has(item.folderId)
+                        ? item.folderId
+                        : null
                     return {
-                      ...detail,
+                      ...sanitizedDetail,
                       title: item.title,
+                      folderId: mergedFolderId,
                       pinned: item.pinned,
                       updatedAt: item.updatedAt,
                     }
                   }
-                  return detail
+                  return sanitizedDetail
                 })
-              : [detail, ...s.sessions]
+              : [sanitizedDetail, ...s.sessions]
 
             return {
               sessions: nextSessions,
@@ -651,12 +849,17 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
           const latest = get()
           const reconciled = reconcileRemoteState({
             localSessions: latest.sessions,
+            localFolders: latest.folders,
             activeSessionId: latest.activeSessionId,
             dirtySessionIds: latest.dirtySessionIds,
             pendingDeleteIds: latest.pendingDeleteIds,
+            dirtyFolderIds: latest.dirtyFolderIds,
+            pendingDeleteFolderIds: latest.pendingDeleteFolderIds,
             existingUnloadedIds: latest.unloadedSessionIds,
             remoteSummaries: remote.sessions,
             remoteDeleted: remote.deleted,
+            remoteFolders: remote.folders,
+            remoteDeletedFolders: remote.deletedFolders,
           })
 
           let nextSessions = reconciled.sessions
@@ -670,12 +873,24 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
             nextActiveId = fallback.id
           }
 
+          const folderIdSet = new Set(reconciled.folders.map((f) => f.id))
+          const nextCollapsedFolders: Record<string, true> = {}
+          for (const id of Object.keys(latest.collapsedFolderIds)) {
+            if (folderIdSet.has(id)) {
+              nextCollapsedFolders[id] = true
+            }
+          }
+
           set({
             sessions: nextSessions,
+            folders: reconciled.folders,
+            collapsedFolderIds: nextCollapsedFolders,
             activeSessionId: nextActiveId,
             unloadedSessionIds: reconciled.unloadedSessionIds,
             dirtySessionIds: reconciled.dirtySessionIds,
             pendingDeleteIds: reconciled.pendingDeleteIds,
+            dirtyFolderIds: reconciled.dirtyFolderIds,
+            pendingDeleteFolderIds: reconciled.pendingDeleteFolderIds,
           })
           schedulePersist(get)
 
@@ -685,6 +900,45 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
 
           let hadError = false
           let lastError: string | null = null
+
+          // NOTE: Sync folder deletes and uploads before sessions so remote devices never see sessions pointing to unsynced folders.
+          await runWithConcurrency(
+            reconciled.deleteFolderIds,
+            2,
+            async (delFolderId) => {
+              if (epoch !== activeAccountEpoch) return
+              try {
+                await deleteRemotePlaygroundFolder(delFolderId)
+                if (epoch !== activeAccountEpoch) return
+                set((s) => ({
+                  pendingDeleteFolderIds: removeKey(
+                    s.pendingDeleteFolderIds,
+                    delFolderId
+                  ),
+                }))
+                schedulePersist(get)
+              } catch (err: unknown) {
+                hadError = true
+                lastError =
+                  err instanceof Error
+                    ? err.message
+                    : 'Failed to delete synced folder'
+              }
+            }
+          )
+
+          await runWithConcurrency(
+            reconciled.uploadFolderIds,
+            2,
+            async (uploadFolderId) => {
+              if (epoch !== activeAccountEpoch) return
+              const ok = await pushFolderNow(uploadFolderId, epoch)
+              if (!ok) {
+                hadError = true
+                lastError = get().syncError ?? lastError
+              }
+            }
+          )
 
           await runWithConcurrency(reconciled.deleteIds, 2, async (delId) => {
             if (epoch !== activeAccountEpoch) return
@@ -804,17 +1058,26 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
         }
       }),
 
-    createSession: (overrides) => {
-      const current = get().sessions.find((s) => s.id === get().activeSessionId)
+    createSession: (overrides, options) => {
+      const state = get()
+      const current = state.sessions.find((s) => s.id === state.activeSessionId)
       const nextConfig: Partial<SessionConfig> = {
         model: current?.config.model ?? '',
         group: current?.config.group ?? 'default',
         ...overrides,
       }
-      const created = createEmptySession(nextConfig)
+      const targetFolderId =
+        options?.folderId &&
+        state.folders.some((f) => f.id === options.folderId)
+          ? options.folderId
+          : null
+      const created = createEmptySession(nextConfig, targetFolderId)
       set((s) => ({
         sessions: [created, ...s.sessions],
         activeSessionId: created.id,
+        collapsedFolderIds: targetFolderId
+          ? removeKey(s.collapsedFolderIds, targetFolderId)
+          : s.collapsedFolderIds,
       }))
       schedulePersist(get)
       return created.id
@@ -909,19 +1172,189 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
       }
     },
 
-    importSessions: (imported) => {
-      if (imported.length === 0) return { importedCount: 0, skippedCount: 0 }
+    createFolder: (name) => {
+      const trimmed = name.trim().slice(0, 100)
+      if (!trimmed) return null
+      const now = Date.now()
+      const folder: PlaygroundFolder = {
+        id: nanoid(),
+        name: trimmed,
+        createdAt: now,
+        updatedAt: now,
+      }
+      set((s) => ({
+        folders: [...s.folders, folder],
+      }))
+      schedulePersist(get)
+      scheduleRemoteFolderPush(folder.id, 300)
+      return folder
+    },
+
+    renameFolder: (folderId, name) => {
+      const trimmed = name.trim().slice(0, 100)
+      if (!trimmed) return
+      const existing = get().folders.find((f) => f.id === folderId)
+      if (!existing || existing.name === trimmed) return
+      set((s) => ({
+        folders: s.folders.map((folder) =>
+          folder.id === folderId
+            ? { ...folder, name: trimmed, updatedAt: Date.now() }
+            : folder
+        ),
+      }))
+      schedulePersist(get)
+      scheduleRemoteFolderPush(folderId, 300)
+    },
+
+    deleteFolder: (folderId) => {
+      const exists = get().folders.some((f) => f.id === folderId)
+      if (!exists) return
+
+      const pendingTimer = remoteFolderPushTimers.get(folderId)
+      if (pendingTimer) {
+        clearTimeout(pendingTimer)
+        remoteFolderPushTimers.delete(folderId)
+      }
+
+      const deletedAt = Date.now()
+      const shouldSyncDelete = get().currentUserId != null
+
+      set((s) => ({
+        folders: s.folders.filter((f) => f.id !== folderId),
+        collapsedFolderIds: removeKey(s.collapsedFolderIds, folderId),
+        dirtyFolderIds: removeKey(s.dirtyFolderIds, folderId),
+        sessions: s.sessions.map((session) =>
+          session.folderId === folderId
+            ? { ...session, folderId: null }
+            : session
+        ),
+        pendingDeleteFolderIds: shouldSyncDelete
+          ? { ...s.pendingDeleteFolderIds, [folderId]: deletedAt }
+          : s.pendingDeleteFolderIds,
+      }))
+      schedulePersist(get)
+
+      if (shouldSyncDelete) {
+        if (!isBrowserOffline()) {
+          const epoch = activeAccountEpoch
+          void deleteRemotePlaygroundFolder(folderId)
+            .then(() => {
+              if (epoch !== activeAccountEpoch) return
+              set((s) => ({
+                pendingDeleteFolderIds: removeKey(
+                  s.pendingDeleteFolderIds,
+                  folderId
+                ),
+              }))
+              schedulePersist(get)
+            })
+            .catch((err: unknown) => {
+              if (epoch !== activeAccountEpoch) return
+              const message =
+                err instanceof Error
+                  ? err.message
+                  : 'Failed to delete synced folder'
+              set({
+                syncStatus: isBrowserOffline() ? 'offline' : 'error',
+                syncError: message,
+              })
+            })
+        } else {
+          set({ syncStatus: 'offline' })
+        }
+      }
+    },
+
+    toggleFolderCollapsed: (folderId) => {
+      set((s) => ({
+        collapsedFolderIds: s.collapsedFolderIds[folderId]
+          ? removeKey(s.collapsedFolderIds, folderId)
+          : { ...s.collapsedFolderIds, [folderId]: true },
+      }))
+      schedulePersist(get)
+    },
+
+    moveSessionToFolder: (sessionId, folderId) => {
+      const state = get()
+      const session = state.sessions.find((s) => s.id === sessionId)
+      if (!session) return
+      const targetFolderId =
+        folderId && state.folders.some((f) => f.id === folderId)
+          ? folderId
+          : null
+      if ((session.folderId ?? null) === targetFolderId) return
+
+      set((s) => ({
+        sessions: s.sessions.map((item) =>
+          item.id === sessionId
+            ? { ...item, folderId: targetFolderId, updatedAt: Date.now() }
+            : item
+        ),
+        collapsedFolderIds: targetFolderId
+          ? removeKey(s.collapsedFolderIds, targetFolderId)
+          : s.collapsedFolderIds,
+      }))
+      schedulePersist(get)
+      if (get().unloadedSessionIds[sessionId]) {
+        void get().ensureSessionLoaded(sessionId)
+      } else {
+        scheduleRemoteSessionPush(sessionId, 300)
+      }
+    },
+
+    importSessions: (imported, importedFolders = []) => {
+      if (imported.length === 0 && importedFolders.length === 0) {
+        return { importedCount: 0, skippedCount: 0, importedFoldersCount: 0 }
+      }
       let importedCount = 0
       let skippedCount = 0
+      let importedFoldersCount = 0
+      const foldersToPush: string[] = []
       const toPush: string[] = []
       set((s) => {
+        const existingFoldersById = new Map(
+          s.folders.map((folder) => [folder.id, folder])
+        )
+        const nextFolders = [...s.folders]
+        const nextDirtyFolders = { ...s.dirtyFolderIds }
+
+        for (const folder of importedFolders) {
+          const existing = existingFoldersById.get(folder.id)
+          if (existing) {
+            if (folder.updatedAt > existing.updatedAt) {
+              const idx = nextFolders.findIndex((f) => f.id === folder.id)
+              if (idx !== -1) {
+                nextFolders[idx] = folder
+              }
+              existingFoldersById.set(folder.id, folder)
+              nextDirtyFolders[folder.id] = true
+              foldersToPush.push(folder.id)
+              importedFoldersCount += 1
+            }
+          } else {
+            nextFolders.push(folder)
+            existingFoldersById.set(folder.id, folder)
+            nextDirtyFolders[folder.id] = true
+            foldersToPush.push(folder.id)
+            importedFoldersCount += 1
+          }
+        }
+
         const existingById = new Map(s.sessions.map((item) => [item.id, item]))
         const nextSessions = [...s.sessions]
         const nextDirty = { ...s.dirtySessionIds }
         const nextUnloaded = { ...s.unloadedSessionIds }
         let firstImportedId: string | null = null
 
-        for (const item of imported) {
+        for (const rawItem of imported) {
+          const validFolderId =
+            rawItem.folderId && existingFoldersById.has(rawItem.folderId)
+              ? rawItem.folderId
+              : null
+          const item: PlaygroundSession = {
+            ...rawItem,
+            folderId: validFolderId,
+          }
           const existing = existingById.get(item.id)
           if (existing) {
             if (item.updatedAt > existing.updatedAt || nextUnloaded[item.id]) {
@@ -953,18 +1386,23 @@ export const usePlaygroundStore = create<PlaygroundStoreState>()((set, get) => {
 
         return {
           sessions: nextSessions,
+          folders: nextFolders,
           activeSessionId: firstImportedId ?? s.activeSessionId,
           unloadedSessionIds: nextUnloaded,
           dirtySessionIds: nextDirty,
+          dirtyFolderIds: nextDirtyFolders,
         }
       })
-      if (importedCount > 0) {
+      if (importedCount > 0 || importedFoldersCount > 0) {
         schedulePersist(get)
+        for (const folderId of foldersToPush) {
+          scheduleRemoteFolderPush(folderId, 300)
+        }
         for (const id of toPush) {
           scheduleRemoteSessionPush(id, 600)
         }
       }
-      return { importedCount, skippedCount }
+      return { importedCount, skippedCount, importedFoldersCount }
     },
 
     clearActiveSessionMessages: () => {

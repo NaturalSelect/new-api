@@ -129,6 +129,8 @@ func SetApiRouter(router *gin.Engine) {
 				selfRoute.GET("/playground/sessions/:id", controller.GetPlaygroundSession)
 				selfRoute.PUT("/playground/sessions/:id", controller.UpsertPlaygroundSession)
 				selfRoute.DELETE("/playground/sessions/:id", controller.DeletePlaygroundSession)
+				selfRoute.PUT("/playground/folders/:id", controller.UpsertPlaygroundFolder)
+				selfRoute.DELETE("/playground/folders/:id", controller.DeletePlaygroundFolder)
 			}
 
 			adminRoute := userRoute.Group("/")

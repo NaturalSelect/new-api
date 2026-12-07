@@ -285,6 +285,7 @@ func migrateDB() error {
 		&PoeLogSyncState{},
 		&TokenWindowBucket{},
 		&PlaygroundSession{},
+		&PlaygroundFolder{},
 		// TokenStatsCache is derived from logs and always lives on LOG_DB. When
 		// LOG_SQL_DSN is unset, LOG_DB == DB and InitLogDB() returns early without
 		// calling migrateLOGDB() (see below) — so it must also be migrated here to
@@ -355,6 +356,7 @@ func migrateDBFast() error {
 		{&PoeLogSyncState{}, "PoeLogSyncState"},
 		{&TokenWindowBucket{}, "TokenWindowBucket"},
 		{&PlaygroundSession{}, "PlaygroundSession"},
+		{&PlaygroundFolder{}, "PlaygroundFolder"},
 		{&WarningLog{}, "WarningLog"},
 		{&TrafficCapture{}, "TrafficCapture"},
 	}

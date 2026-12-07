@@ -331,6 +331,9 @@ func HardDeleteUserById(id int) error {
 		if err := deletePlaygroundSessionsByUserId(tx, id); err != nil {
 			return err
 		}
+		if err := deletePlaygroundFoldersByUserId(tx, id); err != nil {
+			return err
+		}
 		return tx.Unscoped().Delete(&User{}, "id = ?", id).Error
 	})
 }

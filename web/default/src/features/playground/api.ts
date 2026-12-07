@@ -29,12 +29,13 @@ import type {
   ImageEditJsonRequestWire,
   ImageGenerationRequestWire,
   ImageGenerationResponseWire,
+  PlaygroundFolder,
   PlaygroundMessage,
   PlaygroundModelMeta,
   PlaygroundSession,
   SessionConfig,
 } from './types'
-import { normalizeSession } from './lib/session-storage'
+import { normalizeFolderId, normalizeSession } from './lib/session-storage'
 
 export class PlaygroundApiError extends Error {
   code?: string | null
@@ -572,6 +573,7 @@ export async function editImages(
 export interface RemotePlaygroundSessionSummary {
   id: string
   title: string
+  folderId: string | null
   pinned: boolean
   model: string
   messageCount: number
@@ -584,9 +586,23 @@ export interface RemotePlaygroundDeletedSession {
   deletedAt: number
 }
 
+export interface RemotePlaygroundFolderSummary {
+  id: string
+  name: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface RemotePlaygroundDeletedFolder {
+  id: string
+  deletedAt: number
+}
+
 export interface RemotePlaygroundSessionList {
   sessions: RemotePlaygroundSessionSummary[]
   deleted: RemotePlaygroundDeletedSession[]
+  folders: RemotePlaygroundFolderSummary[]
+  deletedFolders: RemotePlaygroundDeletedFolder[]
   serverTime: number
 }
 
@@ -600,6 +616,7 @@ export interface RemotePlaygroundUpsertResult {
 interface WireSessionSummary {
   id: string
   title: string
+  folder_id?: string
   pinned: boolean
   model: string
   message_count: number
@@ -612,9 +629,22 @@ interface WireDeletedSession {
   deleted_at: number
 }
 
+interface WireFolderSummary {
+  id: string
+  name: string
+  created_at: number
+  updated_at: number
+}
+
+interface WireDeletedFolder {
+  id: string
+  deleted_at: number
+}
+
 interface WireSessionDetail {
   id: string
   title: string
+  folder_id?: string
   pinned: boolean
   created_at: number
   updated_at: number
@@ -657,12 +687,15 @@ export async function listRemotePlaygroundSessions(): Promise<RemotePlaygroundSe
     const payload = res.data.data as {
       sessions?: WireSessionSummary[]
       deleted?: WireDeletedSession[]
+      folders?: WireFolderSummary[]
+      deleted_folders?: WireDeletedFolder[]
       server_time?: number
     }
     return {
       sessions: (payload.sessions ?? []).map((s) => ({
         id: s.id,
         title: s.title ?? '',
+        folderId: normalizeFolderId(s.folder_id),
         pinned: Boolean(s.pinned),
         model: s.model ?? '',
         messageCount: s.message_count ?? 0,
@@ -670,6 +703,19 @@ export async function listRemotePlaygroundSessions(): Promise<RemotePlaygroundSe
         updatedAt: s.updated_at ?? 0,
       })),
       deleted: (payload.deleted ?? []).map((d) => ({
+        id: d.id,
+        deletedAt: d.deleted_at ?? 0,
+      })),
+      folders: (payload.folders ?? [])
+        .filter((f) => typeof f.id === 'string' && f.id.trim() !== '')
+        .map((f) => ({
+          id: f.id.trim(),
+          name: (f.name ?? '').trim(),
+          createdAt: f.created_at ?? 0,
+          updatedAt: f.updated_at ?? 0,
+        }))
+        .filter((f) => f.name.length > 0),
+      deletedFolders: (payload.deleted_folders ?? []).map((d) => ({
         id: d.id,
         deletedAt: d.deleted_at ?? 0,
       })),
@@ -702,6 +748,7 @@ export async function getRemotePlaygroundSession(
     return normalizeSession({
       id: detail.id,
       title: detail.title ?? '',
+      folderId: normalizeFolderId(detail.folder_id),
       pinned: Boolean(detail.pinned),
       createdAt: detail.created_at,
       updatedAt: detail.updated_at,
@@ -725,6 +772,7 @@ export async function upsertRemotePlaygroundSession(
       `${API_ENDPOINTS.PLAYGROUND_SESSIONS}/${encodeURIComponent(session.id)}`,
       {
         title: session.title,
+        folder_id: session.folderId ?? '',
         pinned: session.pinned,
         created_at: session.createdAt,
         updated_at: session.updatedAt,
@@ -780,5 +828,68 @@ export async function deleteRemotePlaygroundSession(
     }
   } catch (err) {
     throw toSyncApiError(err, 'Failed to delete synced conversation')
+  }
+}
+
+export async function upsertRemotePlaygroundFolder(
+  folder: PlaygroundFolder
+): Promise<RemotePlaygroundUpsertResult> {
+  try {
+    const res = await api.put(
+      `${API_ENDPOINTS.PLAYGROUND_FOLDERS}/${encodeURIComponent(folder.id)}`,
+      {
+        name: folder.name,
+        created_at: folder.createdAt,
+        updated_at: folder.updatedAt,
+      },
+      {
+        skipErrorHandler: true,
+        skipBusinessError: true,
+      }
+    )
+    if (!res.data?.success || !res.data?.data) {
+      throw new PlaygroundApiError(
+        res.data?.message || 'Failed to sync folder',
+        null,
+        res.status
+      )
+    }
+    const result = res.data.data as WireUpsertResult
+    return {
+      id: result.id,
+      updatedAt: result.updated_at,
+      applied: Boolean(result.applied),
+      deleted: Boolean(result.deleted),
+    }
+  } catch (err) {
+    throw toSyncApiError(err, 'Failed to sync folder')
+  }
+}
+
+export async function deleteRemotePlaygroundFolder(
+  folderId: string
+): Promise<{ id: string; deletedAt: number }> {
+  try {
+    const res = await api.delete(
+      `${API_ENDPOINTS.PLAYGROUND_FOLDERS}/${encodeURIComponent(folderId)}`,
+      {
+        skipErrorHandler: true,
+        skipBusinessError: true,
+      }
+    )
+    if (!res.data?.success) {
+      throw new PlaygroundApiError(
+        res.data?.message || 'Failed to delete synced folder',
+        null,
+        res.status
+      )
+    }
+    const data = (res.data.data ?? {}) as { id?: string; deleted_at?: number }
+    return {
+      id: data.id ?? folderId,
+      deletedAt: data.deleted_at ?? Date.now(),
+    }
+  } catch (err) {
+    throw toSyncApiError(err, 'Failed to delete synced folder')
   }
 }

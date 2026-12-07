@@ -23,6 +23,7 @@ type PlaygroundSession struct {
 	UserId          int            `json:"-" gorm:"not null;uniqueIndex:idx_playground_user_session,priority:1;index:idx_playground_user_updated,priority:1"`
 	SessionId       string         `json:"id" gorm:"type:varchar(64);not null;uniqueIndex:idx_playground_user_session,priority:2"`
 	Title           string         `json:"title" gorm:"type:varchar(255);not null;default:''"`
+	FolderId        string         `json:"folder_id" gorm:"type:varchar(64);not null;default:''"`
 	Pinned          bool           `json:"pinned" gorm:"not null;default:false;index:idx_playground_ttl,priority:1"`
 	Model           string         `json:"model" gorm:"type:varchar(255);not null;default:''"`
 	MessageCount    int            `json:"message_count" gorm:"not null;default:0"`
@@ -40,6 +41,7 @@ func (PlaygroundSession) TableName() string {
 type PlaygroundSessionSummary struct {
 	Id           string `json:"id" gorm:"column:session_id"`
 	Title        string `json:"title" gorm:"column:title"`
+	FolderId     string `json:"folder_id" gorm:"column:folder_id"`
 	Pinned       bool   `json:"pinned" gorm:"column:pinned"`
 	Model        string `json:"model" gorm:"column:model"`
 	MessageCount int    `json:"message_count" gorm:"column:message_count"`
@@ -55,7 +57,7 @@ type PlaygroundDeletedSession struct {
 func ListPlaygroundSessionSummaries(userId int) ([]PlaygroundSessionSummary, []PlaygroundDeletedSession, error) {
 	summaries := make([]PlaygroundSessionSummary, 0)
 	if err := DB.Model(&PlaygroundSession{}).
-		Select("session_id, title, pinned, model, message_count, client_created_at, client_updated_at").
+		Select("session_id, title, folder_id, pinned, model, message_count, client_created_at, client_updated_at").
 		Where("user_id = ?", userId).
 		Order("client_updated_at DESC").
 		Scan(&summaries).Error; err != nil {
@@ -120,6 +122,7 @@ func isPlaygroundDuplicateKeyError(err error) bool {
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "idx_playground_user_session") ||
+		strings.Contains(msg, "idx_playground_user_folder") ||
 		strings.Contains(msg, "sqlstate 23505") ||
 		strings.Contains(msg, "duplicate key") ||
 		strings.Contains(msg, "duplicate entry") ||
@@ -192,6 +195,7 @@ func UpsertPlaygroundSession(session *PlaygroundSession) (applied bool, currentU
 					Where("id = ?", existing.Id).
 					Updates(map[string]any{
 						"title":             session.Title,
+						"folder_id":         session.FolderId,
 						"pinned":            session.Pinned,
 						"model":             session.Model,
 						"message_count":     session.MessageCount,
@@ -218,6 +222,7 @@ func UpsertPlaygroundSession(session *PlaygroundSession) (applied bool, currentU
 				Where("id = ? AND client_updated_at <= ?", existing.Id, session.ClientUpdatedAt).
 				Updates(map[string]any{
 					"title":             session.Title,
+					"folder_id":         session.FolderId,
 					"pinned":            session.Pinned,
 					"model":             session.Model,
 					"message_count":     session.MessageCount,
@@ -281,6 +286,7 @@ func DeletePlaygroundSession(userId int, sessionId string) error {
 		if err := tx.Model(&PlaygroundSession{}).
 			Where("id = ?", existing.Id).
 			Updates(map[string]any{
+				"folder_id":     "",
 				"config_json":   "",
 				"messages_json": "",
 				"message_count": 0,
@@ -317,6 +323,7 @@ func CleanupExpiredPlaygroundSessions(cutoffMs int64, batch int) (int64, error) 
 		res := DB.Model(&PlaygroundSession{}).
 			Where("id IN ? AND pinned = ? AND client_updated_at < ?", ids, false, cutoffMs).
 			Updates(map[string]any{
+				"folder_id":     "",
 				"config_json":   "",
 				"messages_json": "",
 				"message_count": 0,

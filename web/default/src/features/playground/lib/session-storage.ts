@@ -25,6 +25,7 @@ import {
 } from '../constants'
 import type {
   MessageVersion,
+  PlaygroundFolder,
   PlaygroundMessage,
   PlaygroundSession,
   SessionConfig,
@@ -40,9 +41,13 @@ export interface PersistedPlaygroundState {
   version: 2
   activeSessionId: string | null
   sessions: PlaygroundSession[]
+  folders?: PlaygroundFolder[]
+  collapsedFolderIds?: string[]
   unloadedSessionIds?: string[]
   dirtySessionIds?: string[]
   pendingDeleteIds?: Record<string, number>
+  dirtyFolderIds?: string[]
+  pendingDeleteFolderIds?: Record<string, number>
 }
 
 function getScopedStorageKey(userId: number | null): string {
@@ -328,6 +333,28 @@ function migrateLegacyLocalStorage(): PlaygroundSession | null {
   }
 }
 
+export function normalizeFolderId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > 64) return null
+  return trimmed
+}
+
+export function normalizeFolder(
+  raw: Partial<PlaygroundFolder> & { id?: unknown }
+): PlaygroundFolder | null {
+  const id = normalizeFolderId(raw.id)
+  const name = typeof raw.name === 'string' ? raw.name.trim() : ''
+  if (!id || !name) return null
+  const now = Date.now()
+  return {
+    id,
+    name,
+    createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : now,
+    updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : now,
+  }
+}
+
 export function normalizeSession(
   raw: Partial<PlaygroundSession> & { id: string }
 ): PlaygroundSession {
@@ -335,6 +362,7 @@ export function normalizeSession(
   return {
     id: raw.id,
     title: typeof raw.title === 'string' ? raw.title : '',
+    folderId: normalizeFolderId(raw.folderId),
     pinned: Boolean(raw.pinned),
     createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : now,
     updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : now,
@@ -351,10 +379,19 @@ export async function loadPlaygroundState(
   const storageKey = getScopedStorageKey(userId)
   const existing = await idbGet<PersistedPlaygroundState>(storageKey)
   if (existing && Array.isArray(existing.sessions)) {
+    const folders = Array.isArray(existing.folders)
+      ? existing.folders
+          .map((f) => normalizeFolder(f))
+          .filter((f): f is PlaygroundFolder => f !== null)
+      : []
     return {
       version: 2,
       activeSessionId: existing.activeSessionId,
       sessions: existing.sessions.map((s) => normalizeSession(s)),
+      folders,
+      collapsedFolderIds: Array.isArray(existing.collapsedFolderIds)
+        ? existing.collapsedFolderIds
+        : [],
       unloadedSessionIds: Array.isArray(existing.unloadedSessionIds)
         ? existing.unloadedSessionIds
         : [],
@@ -365,6 +402,14 @@ export async function loadPlaygroundState(
         existing.pendingDeleteIds &&
         typeof existing.pendingDeleteIds === 'object'
           ? existing.pendingDeleteIds
+          : {},
+      dirtyFolderIds: Array.isArray(existing.dirtyFolderIds)
+        ? existing.dirtyFolderIds
+        : [],
+      pendingDeleteFolderIds:
+        existing.pendingDeleteFolderIds &&
+        typeof existing.pendingDeleteFolderIds === 'object'
+          ? existing.pendingDeleteFolderIds
           : {},
     }
   }
@@ -423,9 +468,17 @@ export async function savePlaygroundState(
   await idbSet(getScopedStorageKey(userId), state)
 }
 
+const exportedFolderSchema = z.object({
+  id: z.string().optional(),
+  name: z.string().optional(),
+  createdAt: z.number().optional(),
+  updatedAt: z.number().optional(),
+})
+
 const exportedSessionSchema = z.object({
   id: z.string().optional(),
   title: z.string().optional(),
+  folderId: z.string().nullable().optional(),
   pinned: z.boolean().optional(),
   createdAt: z.number().optional(),
   updatedAt: z.number().optional(),
@@ -436,14 +489,19 @@ const exportedSessionSchema = z.object({
 const exportEnvelopeSchema = z.object({
   version: z.number().optional(),
   exportedAt: z.string().optional(),
+  folders: z.array(exportedFolderSchema).optional(),
   sessions: z.array(exportedSessionSchema),
 })
 
-export function exportSessionsJson(sessions: PlaygroundSession[]): string {
+export function exportSessionsJson(
+  sessions: PlaygroundSession[],
+  folders: PlaygroundFolder[] = []
+): string {
   return JSON.stringify(
     {
       version: 2,
       exportedAt: new Date().toISOString(),
+      folders,
       sessions,
     },
     null,
@@ -451,13 +509,32 @@ export function exportSessionsJson(sessions: PlaygroundSession[]): string {
   )
 }
 
-export function importSessionsJson(rawJson: string): PlaygroundSession[] {
+export function importPlaygroundBackupJson(rawJson: string): {
+  sessions: PlaygroundSession[]
+  folders: PlaygroundFolder[]
+} {
   const parsed: unknown = JSON.parse(rawJson)
   const validated = exportEnvelopeSchema.parse(parsed)
   const now = Date.now()
-  const seenIds = new Set<string>()
 
-  return validated.sessions.map((raw) => {
+  const seenFolderIds = new Set<string>()
+  const folders: PlaygroundFolder[] = []
+  for (const rawFolder of validated.folders ?? []) {
+    const name = typeof rawFolder.name === 'string' ? rawFolder.name.trim() : ''
+    if (!name) continue
+    const rawId = normalizeFolderId(rawFolder.id)
+    const id = rawId && !seenFolderIds.has(rawId) ? rawId : nanoid()
+    seenFolderIds.add(id)
+    folders.push({
+      id,
+      name,
+      createdAt: rawFolder.createdAt ?? now,
+      updatedAt: rawFolder.updatedAt ?? now,
+    })
+  }
+
+  const seenIds = new Set<string>()
+  const sessions = validated.sessions.map((raw) => {
     const messages = Array.isArray(raw.messages)
       ? sanitizeMessagesOnLoad(raw.messages as unknown as PlaygroundMessage[])
       : []
@@ -468,6 +545,7 @@ export function importSessionsJson(rawJson: string): PlaygroundSession[] {
     return {
       id,
       title: raw.title ?? '',
+      folderId: normalizeFolderId(raw.folderId),
       pinned: Boolean(raw.pinned),
       createdAt: raw.createdAt ?? now,
       updatedAt: raw.updatedAt ?? now,
@@ -477,4 +555,6 @@ export function importSessionsJson(rawJson: string): PlaygroundSession[] {
       messages,
     }
   })
+
+  return { sessions, folders }
 }

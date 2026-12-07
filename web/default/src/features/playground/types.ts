@@ -184,9 +184,17 @@ export interface SessionConfig {
   imageConfig: ImageConfig
 }
 
+export interface PlaygroundFolder {
+  id: string
+  name: string
+  createdAt: number
+  updatedAt: number
+}
+
 export interface PlaygroundSession {
   id: string
   title: string
+  folderId?: string | null
   pinned: boolean
   createdAt: number
   updatedAt: number

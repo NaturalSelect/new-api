@@ -33,7 +33,7 @@ func setupPlaygroundSyncTestRouter(t *testing.T) (*gin.Engine, func()) {
 	origDB := model.DB
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&model.PlaygroundSession{}))
+	require.NoError(t, db.AutoMigrate(&model.PlaygroundSession{}, &model.PlaygroundFolder{}))
 	model.DB = db
 
 	r := gin.New()
@@ -50,6 +50,8 @@ func setupPlaygroundSyncTestRouter(t *testing.T) (*gin.Engine, func()) {
 	r.GET("/api/user/playground/sessions/:id", GetPlaygroundSession)
 	r.PUT("/api/user/playground/sessions/:id", UpsertPlaygroundSession)
 	r.DELETE("/api/user/playground/sessions/:id", DeletePlaygroundSession)
+	r.PUT("/api/user/playground/folders/:id", UpsertPlaygroundFolder)
+	r.DELETE("/api/user/playground/folders/:id", DeletePlaygroundFolder)
 
 	return r, func() {
 		model.DB = origDB
@@ -175,6 +177,80 @@ func TestPlaygroundSyncValidationAndAuth(t *testing.T) {
 	w = performSyncReq(t, r, http.MethodPut, "/api/user/playground/sessions/"+longId, "10", `{"config":{},"messages":[]}`)
 	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &env))
 	assert.False(t, env.Success)
+}
+
+func TestPlaygroundSyncFolderLifecycle(t *testing.T) {
+	r, cleanup := setupPlaygroundSyncTestRouter(t)
+	defer cleanup()
+
+	now := time.Now().UnixMilli()
+	var env playgroundSyncAPIEnvelope
+
+	// Empty folder name is rejected.
+	w := performSyncReq(t, r, http.MethodPut, "/api/user/playground/folders/f-1", "10", `{"name":"   ","created_at":1000,"updated_at":1000}`)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &env))
+	assert.False(t, env.Success)
+
+	// Create folder.
+	folderBody := `{"name":"Research","created_at":` + strconv.FormatInt(now-2000, 10) + `,"updated_at":` + strconv.FormatInt(now-1500, 10) + `}`
+	w = performSyncReq(t, r, http.MethodPut, "/api/user/playground/folders/f-1", "10", folderBody)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &env))
+	require.True(t, env.Success, env.Message)
+
+	// Assign session to folder.
+	sessBody := `{"title":"Paper notes","folder_id":"f-1","pinned":false,"created_at":` + strconv.FormatInt(now-2000, 10) + `,"updated_at":` + strconv.FormatInt(now-1000, 10) + `,"config":{"model":"gpt-5"},"messages":[]}`
+	w = performSyncReq(t, r, http.MethodPut, "/api/user/playground/sessions/s-1", "10", sessBody)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &env))
+	require.True(t, env.Success, env.Message)
+
+	// List returns folder and session folder_id.
+	w = performSyncReq(t, r, http.MethodGet, "/api/user/playground/sessions", "10", "")
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &env))
+	require.True(t, env.Success)
+	var listRes playgroundSessionListResponse
+	require.NoError(t, common.Unmarshal(env.Data, &listRes))
+	require.Len(t, listRes.Folders, 1)
+	assert.Equal(t, "f-1", listRes.Folders[0].Id)
+	assert.Equal(t, "Research", listRes.Folders[0].Name)
+	require.Len(t, listRes.Sessions, 1)
+	assert.Equal(t, "f-1", listRes.Sessions[0].FolderId)
+
+	// Get detail returns folder_id.
+	w = performSyncReq(t, r, http.MethodGet, "/api/user/playground/sessions/s-1", "10", "")
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &env))
+	var detailRes playgroundSessionDetailResponse
+	require.NoError(t, common.Unmarshal(env.Data, &detailRes))
+	assert.Equal(t, "f-1", detailRes.FolderId)
+
+	// Delete folder dissolves session and leaves folder tombstone.
+	w = performSyncReq(t, r, http.MethodDelete, "/api/user/playground/folders/f-1", "10", "")
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &env))
+	require.True(t, env.Success)
+
+	w = performSyncReq(t, r, http.MethodGet, "/api/user/playground/sessions", "10", "")
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &env))
+	require.NoError(t, common.Unmarshal(env.Data, &listRes))
+	assert.Empty(t, listRes.Folders)
+	require.Len(t, listRes.DeletedFolders, 1)
+	assert.Equal(t, "f-1", listRes.DeletedFolders[0].Id)
+	require.Len(t, listRes.Sessions, 1)
+	assert.Equal(t, "", listRes.Sessions[0].FolderId)
+
+	// Stale PUT against deleted folder returns deleted=true.
+	w = performSyncReq(t, r, http.MethodPut, "/api/user/playground/folders/f-1", "10", folderBody)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &env))
+	var upsertRes playgroundSessionUpsertResponse
+	require.NoError(t, common.Unmarshal(env.Data, &upsertRes))
+	assert.False(t, upsertRes.Applied)
+	assert.True(t, upsertRes.Deleted)
 }
 
 func TestPlaygroundSettingOptionValidationAndHotReload(t *testing.T) {

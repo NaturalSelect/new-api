@@ -18,13 +18,16 @@ import (
 
 const (
 	maxPlaygroundSessionBodyBytes = 32 << 20
+	maxPlaygroundFolderBodyBytes  = 1 << 20
 	maxPlaygroundSessionIDLen     = 64
 	maxPlaygroundTitleRunes       = 255
 	maxPlaygroundModelRunes       = 255
+	maxPlaygroundFolderNameRunes  = 100
 )
 
 type playgroundSessionUpsertRequest struct {
 	Title     string          `json:"title"`
+	FolderId  string          `json:"folder_id"`
 	Pinned    bool            `json:"pinned"`
 	CreatedAt int64           `json:"created_at"`
 	UpdatedAt int64           `json:"updated_at"`
@@ -32,15 +35,24 @@ type playgroundSessionUpsertRequest struct {
 	Messages  json.RawMessage `json:"messages"`
 }
 
+type playgroundFolderUpsertRequest struct {
+	Name      string `json:"name"`
+	CreatedAt int64  `json:"created_at"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
 type playgroundSessionListResponse struct {
-	Sessions   []model.PlaygroundSessionSummary `json:"sessions"`
-	Deleted    []model.PlaygroundDeletedSession `json:"deleted"`
-	ServerTime int64                            `json:"server_time"`
+	Sessions       []model.PlaygroundSessionSummary `json:"sessions"`
+	Deleted        []model.PlaygroundDeletedSession `json:"deleted"`
+	Folders        []model.PlaygroundFolderSummary  `json:"folders"`
+	DeletedFolders []model.PlaygroundDeletedFolder  `json:"deleted_folders"`
+	ServerTime     int64                            `json:"server_time"`
 }
 
 type playgroundSessionDetailResponse struct {
 	Id        string          `json:"id"`
 	Title     string          `json:"title"`
+	FolderId  string          `json:"folder_id"`
 	Pinned    bool            `json:"pinned"`
 	CreatedAt int64           `json:"created_at"`
 	UpdatedAt int64           `json:"updated_at"`
@@ -84,10 +96,18 @@ func ListPlaygroundSessions(c *gin.Context) {
 		return
 	}
 
+	folders, deletedFolders, err := model.ListPlaygroundFolders(userId)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+
 	common.ApiSuccess(c, playgroundSessionListResponse{
-		Sessions:   summaries,
-		Deleted:    deleted,
-		ServerTime: time.Now().UnixMilli(),
+		Sessions:       summaries,
+		Deleted:        deleted,
+		Folders:        folders,
+		DeletedFolders: deletedFolders,
+		ServerTime:     time.Now().UnixMilli(),
 	})
 }
 
@@ -129,6 +149,7 @@ func GetPlaygroundSession(c *gin.Context) {
 	common.ApiSuccess(c, playgroundSessionDetailResponse{
 		Id:        session.SessionId,
 		Title:     session.Title,
+		FolderId:  session.FolderId,
 		Pinned:    session.Pinned,
 		CreatedAt: session.ClientCreatedAt,
 		UpdatedAt: session.ClientUpdatedAt,
@@ -193,10 +214,17 @@ func UpsertPlaygroundSession(c *gin.Context) {
 		return
 	}
 
+	folderId := strings.TrimSpace(req.FolderId)
+	if len(folderId) > maxPlaygroundSessionIDLen {
+		common.ApiErrorMsg(c, "invalid playground folder id")
+		return
+	}
+
 	session := &model.PlaygroundSession{
 		UserId:          userId,
 		SessionId:       sessionId,
 		Title:           truncateRunes(strings.TrimSpace(req.Title), maxPlaygroundTitleRunes),
+		FolderId:        folderId,
 		Pinned:          req.Pinned,
 		Model:           truncateRunes(strings.TrimSpace(configSummary.Model), maxPlaygroundModelRunes),
 		MessageCount:    len(rawMessages),
@@ -248,6 +276,92 @@ func DeletePlaygroundSession(c *gin.Context) {
 
 	common.ApiSuccess(c, gin.H{
 		"id":         sessionId,
+		"deleted_at": time.Now().UnixMilli(),
+	})
+}
+
+func UpsertPlaygroundFolder(c *gin.Context) {
+	userId := c.GetInt("id")
+	if userId <= 0 {
+		common.ApiErrorMsg(c, "unauthorized")
+		return
+	}
+
+	folderId, ok := normalizePlaygroundSessionID(c.Param("id"))
+	if !ok {
+		common.ApiErrorMsg(c, "invalid playground folder id")
+		return
+	}
+
+	limitedReader := http.MaxBytesReader(c.Writer, c.Request.Body, maxPlaygroundFolderBodyBytes)
+	body, err := io.ReadAll(limitedReader)
+	if err != nil {
+		common.ApiErrorMsg(c, "failed to read request body")
+		return
+	}
+
+	var req playgroundFolderUpsertRequest
+	if err := common.Unmarshal(body, &req); err != nil {
+		common.ApiErrorMsg(c, "invalid JSON payload")
+		return
+	}
+
+	name := truncateRunes(strings.TrimSpace(req.Name), maxPlaygroundFolderNameRunes)
+	if name == "" {
+		common.ApiErrorMsg(c, "folder name is required")
+		return
+	}
+
+	folder := &model.PlaygroundFolder{
+		UserId:          userId,
+		FolderId:        folderId,
+		Name:            name,
+		ClientCreatedAt: req.CreatedAt,
+		ClientUpdatedAt: req.UpdatedAt,
+	}
+
+	applied, currentUpdatedAt, err := model.UpsertPlaygroundFolder(folder)
+	if err != nil {
+		if errors.Is(err, model.ErrPlaygroundFolderDeleted) {
+			common.ApiSuccess(c, playgroundSessionUpsertResponse{
+				Id:        folderId,
+				UpdatedAt: currentUpdatedAt,
+				Applied:   false,
+				Deleted:   true,
+			})
+			return
+		}
+		common.ApiError(c, err)
+		return
+	}
+
+	common.ApiSuccess(c, playgroundSessionUpsertResponse{
+		Id:        folderId,
+		UpdatedAt: currentUpdatedAt,
+		Applied:   applied,
+	})
+}
+
+func DeletePlaygroundFolder(c *gin.Context) {
+	userId := c.GetInt("id")
+	if userId <= 0 {
+		common.ApiErrorMsg(c, "unauthorized")
+		return
+	}
+
+	folderId, ok := normalizePlaygroundSessionID(c.Param("id"))
+	if !ok {
+		common.ApiErrorMsg(c, "invalid playground folder id")
+		return
+	}
+
+	if err := model.DeletePlaygroundFolder(userId, folderId); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+
+	common.ApiSuccess(c, gin.H{
+		"id":         folderId,
 		"deleted_at": time.Now().UnixMilli(),
 	})
 }

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/QuantumNous/new-api/pkg/trafficcapture"
+
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -21,6 +23,16 @@ type ResponsesSocketContinuation struct {
 	NewInput           json.RawMessage
 }
 
+// ResponsesSocketCapture carries the traffic capture of one socket turn through the relay chain.
+// NOTE: The capture middleware leaves Meta and Client here instead of storing the record, because the socket session still writes frames after the chain returns.
+type ResponsesSocketCapture struct {
+	Session *trafficcapture.Session
+	Socket  *trafficcapture.ClientSocketRecorder
+	// Meta stays nil when the request never reached the capture middleware.
+	Meta   *trafficcapture.RecordMeta
+	Client trafficcapture.ClientInput
+}
+
 // ResponsesSocketTurn is one response.create frame of a client Responses WebSocket session.
 type ResponsesSocketTurn struct {
 	// StreamID is empty for the default lane.
@@ -29,6 +41,8 @@ type ResponsesSocketTurn struct {
 	Generate     *bool
 	Upstream     *ResponsesUpstreamSocket
 	Continuation *ResponsesSocketContinuation
+	// Capture is nil while traffic capture is off.
+	Capture *ResponsesSocketCapture
 }
 
 type responsesSocketTurnKey struct{}

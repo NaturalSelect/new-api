@@ -11,6 +11,7 @@ type TrafficCapture struct {
 	Id         int    `json:"id"`
 	CreatedAt  int64  `json:"created_at" gorm:"bigint;index"`
 	RequestId  string `json:"request_id" gorm:"type:varchar(64);index;default:''"`
+	SessionId  string `json:"session_id" gorm:"type:varchar(64);index;default:''"`
 	UserId     int    `json:"user_id" gorm:"default:0"`
 	ModelName  string `json:"model_name" gorm:"type:varchar(255);default:''"`
 	StatusCode int    `json:"status_code" gorm:"default:0"`
@@ -41,6 +42,15 @@ func GetTrafficCaptureByRequestId(requestId string) (*TrafficCapture, error) {
 		return nil, err
 	}
 	return &row, nil
+}
+
+// GetTrafficCapturesBySessionId lists the rows of one client WebSocket session, oldest first, without their payload.
+func GetTrafficCapturesBySessionId(sessionId string) ([]*TrafficCapture, error) {
+	var rows []*TrafficCapture
+	if err := LOG_DB.Omit("payload").Where("session_id = ?", sessionId).Order("id asc").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
 // DeleteTrafficCapturesBefore removes rows older than createdAt, batch rows at a time.

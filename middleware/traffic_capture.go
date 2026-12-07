@@ -2,11 +2,12 @@ package middleware
 
 import (
 	"io"
-	"slices"
+	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/trafficcapture"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/traffic_capture_setting"
 
@@ -51,7 +52,13 @@ func TrafficCapture() gin.HandlerFunc {
 			return
 		}
 
-		session := trafficcapture.NewSession(traffic_capture_setting.GetMaxBodyBytes(), setting.CaptureUpstream)
+		socketCapture := responsesSocketTurnCapture(c)
+		var session *trafficcapture.Session
+		if socketCapture != nil {
+			session = socketCapture.Session
+		} else {
+			session = trafficcapture.NewSession(traffic_capture_setting.GetMaxBodyBytes(), setting.CaptureUpstream)
+		}
 		common.SetContextKey(c, constant.ContextKeyTrafficCapture, session)
 		originalWriter := c.Writer
 		c.Writer = &captureWriter{ResponseWriter: originalWriter, buf: session.ClientResponseBuffer()}
@@ -60,36 +67,68 @@ func TrafficCapture() gin.HandlerFunc {
 
 		c.Writer = originalWriter
 		failed := !relaySucceeded(c)
-		userId := c.GetInt("id")
-		if (setting.RecordMode == traffic_capture_setting.RecordModeFailed && !failed) ||
-			!userCaptureAllowed(setting.UserIds, userId) {
+		meta := service.NewTrafficCaptureRecordMeta(c, failed)
+		client := newClientInput(c, session)
+		if socketCapture != nil {
+			socketCapture.Meta, socketCapture.Client = &meta, client
+			return
+		}
+		if !setting.ShouldRecord(meta.UserId, failed) {
 			session.Discard()
 			return
 		}
-
-		record := session.BuildRecord(trafficcapture.RecordMeta{
-			RequestId: c.GetString(common.RequestIdKey),
-			NodeName:  common.NodeName,
-			UserId:    userId,
-			TokenId:   c.GetInt("token_id"),
-			ModelName: c.GetString("original_model"),
-			Group:     common.GetContextKeyString(c, constant.ContextKeyUsingGroup),
-			ClientIp:  c.ClientIP(),
-			Failed:    failed,
-		}, trafficcapture.ClientInput{
-			Method:          c.Request.Method,
-			Url:             trafficcapture.MaskURL(c.Request.URL),
-			RequestHeaders:  trafficcapture.MaskHeaders(c.Request.Header),
-			RequestBody:     captureClientRequestBody(c, session.MaxBodyBytes()),
-			Status:          c.Writer.Status(),
-			ResponseHeaders: trafficcapture.MaskHeaders(c.Writer.Header()),
-		})
-		enqueueTrafficCapture(record)
+		enqueueTrafficCapture(session.BuildRecord(meta, client))
 	}
 }
 
-func userCaptureAllowed(allowedUserIds []int, userId int) bool {
-	return len(allowedUserIds) == 0 || slices.Contains(allowedUserIds, userId)
+// TrafficCaptureSocketHandshake records a Responses WebSocket handshake the gateway refused.
+// NOTE: An accepted session records itself turn by turn, so a handshake that was upgraded is discarded.
+func TrafficCaptureSocketHandshake() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		setting := traffic_capture_setting.GetSetting()
+		if !setting.Enabled {
+			c.Next()
+			return
+		}
+
+		session := trafficcapture.NewSession(traffic_capture_setting.GetMaxBodyBytes(), false)
+		originalWriter := c.Writer
+		c.Writer = &captureWriter{ResponseWriter: originalWriter, buf: session.ClientResponseBuffer()}
+
+		c.Next()
+
+		c.Writer = originalWriter
+		// NOTE: A hijacked connection keeps gin's default 200, so only a refused handshake reaches 400 or above.
+		if c.Writer.Status() < http.StatusBadRequest {
+			session.Discard()
+			return
+		}
+		meta := service.NewTrafficCaptureRecordMeta(c, true)
+		if !setting.ShouldRecord(meta.UserId, true) {
+			session.Discard()
+			return
+		}
+		enqueueTrafficCapture(session.BuildRecord(meta, newClientInput(c, session)))
+	}
+}
+
+func responsesSocketTurnCapture(c *gin.Context) *relaycommon.ResponsesSocketCapture {
+	turn := relaycommon.GetResponsesSocketTurn(c.Request.Context())
+	if turn == nil {
+		return nil
+	}
+	return turn.Capture
+}
+
+func newClientInput(c *gin.Context, session *trafficcapture.Session) trafficcapture.ClientInput {
+	return trafficcapture.ClientInput{
+		Method:          c.Request.Method,
+		Url:             trafficcapture.MaskURL(c.Request.URL),
+		RequestHeaders:  trafficcapture.MaskHeaders(c.Request.Header),
+		RequestBody:     captureClientRequestBody(c, session.MaxBodyBytes()),
+		Status:          c.Writer.Status(),
+		ResponseHeaders: trafficcapture.MaskHeaders(c.Writer.Header()),
+	}
 }
 
 // captureClientRequestBody reads at most limit bytes from the cached request body, so a

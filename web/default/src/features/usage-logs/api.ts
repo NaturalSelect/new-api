@@ -26,6 +26,7 @@ import type {
   GetMidjourneyLogsParams,
   GetTaskLogsParams,
   GetTrafficCaptureRecordResponse,
+  GetTrafficCaptureSessionResponse,
   UserInfo,
 } from './types'
 
@@ -97,6 +98,16 @@ export async function getTrafficCaptureRecord(
 ): Promise<GetTrafficCaptureRecordResponse> {
   const res = await api.get<GetTrafficCaptureRecordResponse>(
     `/api/traffic_capture/record/${encodeURIComponent(requestId)}`,
+    { skipBusinessError: true }
+  )
+  return res.data
+}
+
+export async function getTrafficCaptureSession(
+  sessionId: string
+): Promise<GetTrafficCaptureSessionResponse> {
+  const res = await api.get<GetTrafficCaptureSessionResponse>(
+    `/api/traffic_capture/session/${encodeURIComponent(sessionId)}`,
     { skipBusinessError: true }
   )
   return res.data

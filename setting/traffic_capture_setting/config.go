@@ -1,6 +1,7 @@
 package traffic_capture_setting
 
 import (
+	"slices"
 	"time"
 
 	"github.com/QuantumNous/new-api/setting/config"
@@ -37,6 +38,14 @@ func init() {
 
 func GetSetting() TrafficCaptureSetting {
 	return trafficCaptureSetting
+}
+
+// ShouldRecord reports whether a finished request of the user is stored under the record mode and the user allow-list.
+func (s TrafficCaptureSetting) ShouldRecord(userId int, failed bool) bool {
+	if !s.Enabled || (s.RecordMode == RecordModeFailed && !failed) {
+		return false
+	}
+	return len(s.UserIds) == 0 || slices.Contains(s.UserIds, userId)
 }
 
 // GetTTL never returns less than one minute, so a bad value cannot disable expiry.

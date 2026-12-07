@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMemo, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { TFunction } from 'i18next'
 import { Check, ChevronRight, Copy, Loader2 } from 'lucide-react'
@@ -40,11 +40,12 @@ import {
 import { Label } from '@/components/ui/label'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
-import { getTrafficCaptureRecord } from '../../api'
+import { getTrafficCaptureRecord, getTrafficCaptureSession } from '../../api'
 import type {
   CapturedBody,
   CapturedExchange,
   CapturedUpstreamAttempt,
+  TrafficCaptureSessionEntry,
 } from '../../types'
 
 const NOT_FOUND_MESSAGE = 'not captured or expired'
@@ -327,6 +328,48 @@ function UpstreamAttemptItem(props: {
   )
 }
 
+function SessionRecordItem(props: {
+  entry: TrafficCaptureSessionEntry
+  active: boolean
+  onSelect: (requestId: string) => void
+}) {
+  const { t } = useTranslation()
+  const { entry } = props
+
+  return (
+    <Button
+      type='button'
+      variant='ghost'
+      aria-current={props.active ? 'true' : undefined}
+      onClick={() => props.onSelect(entry.request_id)}
+      className={cn(
+        'h-auto w-full justify-start gap-x-3 gap-y-1 p-2 text-xs font-normal whitespace-normal',
+        props.active && 'bg-accent'
+      )}
+    >
+      <span className='text-muted-foreground shrink-0'>
+        {formatTimestampToDate(entry.created_at)}
+      </span>
+      <span className='min-w-0 flex-1 truncate text-left font-mono'>
+        {entry.request_id}
+      </span>
+      <span className='text-muted-foreground max-w-32 truncate'>
+        {entry.model_name || '-'}
+      </span>
+      {entry.status_code > 0 && (
+        <StatusBadge
+          label={String(entry.status_code)}
+          variant={getStatusVariant(entry.status_code)}
+          copyable={false}
+        />
+      )}
+      {entry.failed && (
+        <StatusBadge label={t('Failed')} variant='danger' copyable={false} />
+      )}
+    </Button>
+  )
+}
+
 interface TrafficCaptureDialogProps {
   requestId: string
   open: boolean
@@ -335,10 +378,17 @@ interface TrafficCaptureDialogProps {
 
 export function TrafficCaptureDialog(props: TrafficCaptureDialogProps) {
   const { t } = useTranslation()
+  const [activeRequestId, setActiveRequestId] = useState(props.requestId)
+  const [syncedRequestId, setSyncedRequestId] = useState(props.requestId)
+
+  if (syncedRequestId !== props.requestId) {
+    setSyncedRequestId(props.requestId)
+    setActiveRequestId(props.requestId)
+  }
 
   const query = useQuery({
-    queryKey: ['traffic-capture-record', props.requestId],
-    queryFn: () => getTrafficCaptureRecord(props.requestId),
+    queryKey: ['traffic-capture-record', activeRequestId],
+    queryFn: () => getTrafficCaptureRecord(activeRequestId),
     enabled: props.open,
     retry: false,
     refetchOnWindowFocus: false,
@@ -349,13 +399,33 @@ export function TrafficCaptureDialog(props: TrafficCaptureDialogProps) {
   const capture = response?.success ? response.data : undefined
   const record = capture?.record
   const upstream = record?.upstream ?? []
+  const sessionId = record?.session_id
+  const clientSocket = record?.client_socket
+  const hasClientExchange = !!record && record.client.method !== ''
+
+  const sessionQuery = useQuery({
+    queryKey: ['traffic-capture-session', sessionId],
+    queryFn: () => getTrafficCaptureSession(sessionId ?? ''),
+    enabled: props.open && !!sessionId,
+    retry: false,
+    refetchOnWindowFocus: false,
+    staleTime: 30_000,
+  })
+  const sessionEntries = sessionQuery.data?.success
+    ? (sessionQuery.data.data ?? [])
+    : []
+
+  const handleOpenChange = (open: boolean) => {
+    if (!open) setActiveRequestId(props.requestId)
+    props.onOpenChange(open)
+  }
   const notFoundDetail =
     response && !response.success && response.message !== NOT_FOUND_MESSAGE
       ? response.message
       : null
 
   return (
-    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
+    <Dialog open={props.open} onOpenChange={handleOpenChange}>
       <DialogContent
         className={cn(
           'min-w-0 overflow-hidden',
@@ -397,6 +467,9 @@ export function TrafficCaptureDialog(props: TrafficCaptureDialogProps) {
                   value={record.request_id}
                   mono
                 />
+                {sessionId && (
+                  <InfoRow label={t('Session ID')} value={sessionId} mono />
+                )}
                 <InfoRow
                   label={t('Result')}
                   value={
@@ -441,13 +514,74 @@ export function TrafficCaptureDialog(props: TrafficCaptureDialogProps) {
                 />
               </div>
 
-              <Section title={t('Client Request')}>
-                <RequestPart exchange={record.client} />
-              </Section>
+              {sessionId && (
+                <Section
+                  title={t('Session Records')}
+                  badge={
+                    sessionEntries.length > 0 && (
+                      <StatusBadge
+                        label={String(sessionEntries.length)}
+                        variant='neutral'
+                        copyable={false}
+                      />
+                    )
+                  }
+                >
+                  {sessionQuery.isLoading ? (
+                    <div className='flex items-center justify-center py-2'>
+                      <Loader2 className='text-muted-foreground size-4 animate-spin' />
+                    </div>
+                  ) : sessionEntries.length === 0 ? (
+                    <p className='text-muted-foreground text-xs'>
+                      {sessionQuery.isError || !sessionQuery.data?.success
+                        ? t('Failed to load')
+                        : '-'}
+                    </p>
+                  ) : (
+                    <div className='max-h-48 space-y-0.5 overflow-y-auto'>
+                      {sessionEntries.map((entry) => (
+                        <SessionRecordItem
+                          key={entry.request_id}
+                          entry={entry}
+                          active={entry.request_id === record.request_id}
+                          onSelect={setActiveRequestId}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </Section>
+              )}
 
-              <Section title={t('Client Response')}>
-                <ResponsePart exchange={record.client} />
-              </Section>
+              {clientSocket && (
+                <Section title={t('Client WebSocket')}>
+                  <RequestPart exchange={clientSocket} />
+                  <ResponsePart exchange={clientSocket} />
+                </Section>
+              )}
+
+              {hasClientExchange && (
+                <>
+                  <Section
+                    title={
+                      clientSocket
+                        ? t('Gateway Replay Request')
+                        : t('Client Request')
+                    }
+                  >
+                    <RequestPart exchange={record.client} />
+                  </Section>
+
+                  <Section
+                    title={
+                      clientSocket
+                        ? t('Gateway Replay Response')
+                        : t('Client Response')
+                    }
+                  >
+                    <ResponsePart exchange={record.client} />
+                  </Section>
+                </>
+              )}
 
               <Section
                 title={t('Upstream Attempts')}

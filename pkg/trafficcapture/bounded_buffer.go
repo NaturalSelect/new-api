@@ -52,6 +52,23 @@ func NewBoundedBuffer(start time.Time, limit int64) *BoundedBuffer {
 func (b *BoundedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.write(p)
+}
+
+// WriteFrame stores one WebSocket frame, separated from the previous frame by a newline.
+func (b *BoundedBuffer) WriteFrame(frame []byte) {
+	if len(frame) == 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.size > 0 {
+		_, _ = b.write([]byte{'\n'})
+	}
+	_, _ = b.write(frame)
+}
+
+func (b *BoundedBuffer) write(p []byte) (int, error) {
 	if b.released || len(p) == 0 {
 		return len(p), nil
 	}

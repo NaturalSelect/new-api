@@ -363,6 +363,55 @@ func TestSessionBeginUpstreamExchangeRecordsFramesAndMasksSecrets(t *testing.T) 
 	require.Equal(t, "{\"type\":\"response.created\"}\n{\"type\":\"response.completed\"}", attempt.ResponseBody.Data)
 }
 
+func TestBoundedBufferWriteFrameSeparatesFramesWithNewlines(t *testing.T) {
+	buf := NewBoundedBuffer(time.Now(), 1024)
+	defer buf.Release()
+
+	buf.WriteFrame(nil)
+	buf.WriteFrame([]byte("a"))
+	buf.WriteFrame([]byte("b"))
+	buf.WriteFrame([]byte("c"))
+
+	body := buf.Snapshot()
+	require.Equal(t, "a\nb\nc", body.Data)
+	require.Equal(t, int64(5), body.Size)
+}
+
+func TestSessionBuildRecordKeepsClientSocketFramesAndSessionId(t *testing.T) {
+	startingInflight := inflightBytes.Load()
+	session := NewSession(1024, false)
+
+	socketURL, err := url.Parse("https://gw.example.com/v1/responses?key=AIzaSyABCDEFGHIJKLMNWXYZ")
+	require.NoError(t, err)
+	header := http.Header{"Authorization": {"Bearer sk-abcdefghijklmnop"}}
+	recorder := session.BeginClientSocket(socketURL, header, []byte(`{"type":"response.create","previous_response_id":"resp_1"}`))
+	recorder.WriteFrame([]byte(`{"type":"response.created","stream_id":"s1"}`))
+	recorder.WriteFrame([]byte(`{"type":"response.completed","stream_id":"s1"}`))
+	recorder.SetStatus(http.StatusOK)
+
+	rec := session.BuildRecord(RecordMeta{RequestId: "turn-rid", SessionId: "handshake-rid"}, ClientInput{Method: http.MethodPost, Status: http.StatusOK})
+	require.Equal(t, startingInflight, inflightBytes.Load())
+	require.Equal(t, "handshake-rid", rec.SessionId)
+	require.NotNil(t, rec.ClientSocket)
+	require.Equal(t, MethodWebSocket, rec.ClientSocket.Method)
+	require.Equal(t, "https://gw.example.com/v1/responses?key=***WXYZ", rec.ClientSocket.Url)
+	require.Equal(t, []string{"***mnop"}, rec.ClientSocket.RequestHeaders["Authorization"])
+	require.Equal(t, `{"type":"response.create","previous_response_id":"resp_1"}`, rec.ClientSocket.RequestBody.Data)
+	require.Equal(t, http.StatusOK, rec.ClientSocket.Status)
+	require.Equal(t, "{\"type\":\"response.created\",\"stream_id\":\"s1\"}\n{\"type\":\"response.completed\",\"stream_id\":\"s1\"}", rec.ClientSocket.ResponseBody.Data)
+
+	discarded := NewSession(1024, false)
+	discarded.BeginClientSocket(socketURL, header, []byte("frame")).WriteFrame([]byte("reply"))
+	discarded.Discard()
+	require.Equal(t, startingInflight, inflightBytes.Load())
+}
+
+func TestRecordStatusCodeFallsBackToTheClientSocket(t *testing.T) {
+	require.Equal(t, http.StatusBadGateway, Record{Client: Exchange{Status: http.StatusBadGateway}, ClientSocket: &Exchange{Status: http.StatusOK}}.StatusCode())
+	require.Equal(t, http.StatusBadRequest, Record{ClientSocket: &Exchange{Status: http.StatusBadRequest}}.StatusCode())
+	require.Equal(t, 0, Record{}.StatusCode())
+}
+
 func TestUpstreamRecorderCopyResponseBodyRespectsLimit(t *testing.T) {
 	session := NewSession(5, true)
 	short := session.BeginUpstreamExchange(MethodWebSocket, "wss://example.com/short", nil, 0, 1, 1)

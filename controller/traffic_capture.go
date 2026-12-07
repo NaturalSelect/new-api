@@ -29,6 +29,21 @@ func GetTrafficCaptureRecord(c *gin.Context) {
 	common.ApiSuccess(c, view)
 }
 
+// GetTrafficCaptureSession lists the stored records of one client WebSocket session. Root-only endpoint.
+func GetTrafficCaptureSession(c *gin.Context) {
+	sessionId := c.Param("session_id")
+	if sessionId == "" {
+		common.ApiErrorMsg(c, "invalid session id")
+		return
+	}
+	rows, err := service.ListTrafficCaptureSession(sessionId)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, rows)
+}
+
 // GetTrafficCaptureStats reports storage usage against the configured retention limits.
 func GetTrafficCaptureStats(c *gin.Context) {
 	stats, err := service.GetTrafficCaptureStats()

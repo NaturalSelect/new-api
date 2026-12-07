@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"net/http"
 	"strings"
@@ -10,8 +11,10 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/trafficcapture"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/traffic_capture_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -26,9 +29,13 @@ const (
 	defaultMaxRequestBodyMB     = 32
 )
 
+// enqueueTrafficCapture is a variable so tests can observe records without a database writer.
+var enqueueTrafficCapture = service.EnqueueTrafficCapture
+
 type responsesSocketRequest struct {
-	turn *relaycommon.ResponsesSocketTurn
-	body []byte
+	turn  *relaycommon.ResponsesSocketTurn
+	body  []byte
+	frame []byte
 }
 
 // responsesSocketSession serves one client Responses WebSocket. Every response.create frame is replayed as a
@@ -43,6 +50,8 @@ type responsesSocketSession struct {
 	turnHandler http.Handler
 	writeMu     sync.Mutex
 	userID      int
+	// captureMeta is the handshake identity every record of this session starts from.
+	captureMeta trafficcapture.RecordMeta
 
 	latestMu         sync.Mutex
 	latestResponseID string
@@ -62,6 +71,8 @@ func ServeResponsesSocket(c *gin.Context, clientConn *websocket.Conn, turnHandle
 		turnHandler: turnHandler,
 		userID:      c.GetInt("id"),
 	}
+	session.captureMeta = service.NewTrafficCaptureRecordMeta(c, true)
+	session.captureMeta.SessionId = session.captureMeta.RequestId
 	defer session.upstream.Close()
 	go session.keepConversationAlive()
 
@@ -95,18 +106,18 @@ func (s *responsesSocketSession) readFrames(queue chan<- responsesSocketRequest)
 			return
 		}
 		if messageType != websocket.TextMessage {
-			s.writeError(http.StatusBadRequest, "only text frames are supported", "")
+			s.rejectFrame(frame, http.StatusBadRequest, "only text frames are supported", "")
 			continue
 		}
 		turn, body, err := relaycommon.ParseResponsesSocketCreate(frame, s.upstream)
 		if err != nil {
-			s.writeError(http.StatusBadRequest, err.Error(), "")
+			s.rejectFrame(frame, http.StatusBadRequest, err.Error(), "")
 			continue
 		}
 		select {
-		case queue <- responsesSocketRequest{turn: turn, body: body}:
+		case queue <- responsesSocketRequest{turn: turn, body: body, frame: frame}:
 		default:
-			s.writeError(http.StatusTooManyRequests, "too many queued response.create requests", turn.StreamID)
+			s.rejectFrame(frame, http.StatusTooManyRequests, "too many queued response.create requests", turn.StreamID)
 		}
 	}
 }
@@ -127,12 +138,67 @@ func (s *responsesSocketSession) runTurn(request responsesSocketRequest) {
 	httpRequest.RemoteAddr = s.handshake.RemoteAddr
 	httpRequest.TLS = s.handshake.TLS
 
+	// NOTE: The turn is already attached to the request context, so the capture set here reaches the relay chain.
+	request.turn.Capture = s.beginTurnCapture(request.frame)
 	writer := &responsesSocketTurnWriter{session: s, turn: request.turn, conversationTurn: conversationTurn, header: http.Header{}}
 	s.turnHandler.ServeHTTP(writer, httpRequest)
 	writer.finish()
+	if request.turn.Capture != nil {
+		s.recordTurn(request.turn.Capture, writer.clientErrorStatus)
+	}
 	if responseID, ok := conversationTurn.Commit(); ok {
 		s.setLatestResponseID(responseID)
 	}
+}
+
+func (s *responsesSocketSession) beginTurnCapture(frame []byte) *relaycommon.ResponsesSocketCapture {
+	setting := traffic_capture_setting.GetSetting()
+	if !setting.Enabled {
+		return nil
+	}
+	session := trafficcapture.NewSession(traffic_capture_setting.GetMaxBodyBytes(), setting.CaptureUpstream)
+	return &relaycommon.ResponsesSocketCapture{
+		Session: session,
+		Socket:  session.BeginClientSocket(s.handshake.URL, s.handshake.Header, frame),
+	}
+}
+
+// recordTurn stores the record of a finished turn, once the client has received its last frame.
+func (s *responsesSocketSession) recordTurn(capture *relaycommon.ResponsesSocketCapture, clientErrorStatus int) {
+	if capture.Meta == nil {
+		capture.Session.Discard()
+		return
+	}
+	meta := *capture.Meta
+	meta.SessionId = s.captureMeta.SessionId
+	meta.Failed = meta.Failed || clientErrorStatus != 0
+	capture.Socket.SetStatus(cmp.Or(clientErrorStatus, http.StatusOK))
+	if !traffic_capture_setting.GetSetting().ShouldRecord(meta.UserId, meta.Failed) {
+		capture.Session.Discard()
+		return
+	}
+	enqueueTrafficCapture(capture.Session.BuildRecord(meta, capture.Client))
+}
+
+// rejectFrame answers a frame that never became a turn and records it, since no replayed request exists to carry it.
+func (s *responsesSocketSession) rejectFrame(frame []byte, status int, message string, streamID string) {
+	event := newResponsesSocketErrorFrame(status, message, streamID)
+	writeErr := s.writeFrame(event)
+	setting := traffic_capture_setting.GetSetting()
+	if !setting.ShouldRecord(s.userID, true) {
+		return
+	}
+	session := trafficcapture.NewSession(traffic_capture_setting.GetMaxBodyBytes(), false)
+	socket := session.BeginClientSocket(s.handshake.URL, s.handshake.Header, frame)
+	if writeErr == nil {
+		socket.WriteFrame(event)
+	}
+	socket.SetStatus(status)
+	meta := s.captureMeta
+	meta.RequestId = common.NewRequestId()
+	meta.ModelName = gjson.GetBytes(frame, "model").String()
+	meta.Failed = true
+	enqueueTrafficCapture(session.BuildRecord(meta, trafficcapture.ClientInput{}))
 }
 
 func (s *responsesSocketSession) setLatestResponseID(responseID string) {
@@ -193,7 +259,11 @@ func (s *responsesSocketSession) writeFrame(frame []byte) error {
 }
 
 func (s *responsesSocketSession) writeError(status int, message string, streamID string) {
-	_ = s.writeFrame(relaycommon.NewResponsesSocketErrorEvent(status, newResponsesSocketErrorObject(status, message), streamID))
+	_ = s.writeFrame(newResponsesSocketErrorFrame(status, message, streamID))
+}
+
+func newResponsesSocketErrorFrame(status int, message string, streamID string) []byte {
+	return relaycommon.NewResponsesSocketErrorEvent(status, newResponsesSocketErrorObject(status, message), streamID)
 }
 
 func newResponsesSocketErrorObject(status int, message string) []byte {
@@ -220,6 +290,8 @@ type responsesSocketTurnWriter struct {
 	lines       sseDataLines
 	errorBody   bytes.Buffer
 	terminated  bool
+	// clientErrorStatus is the status of the error frame the client received, 0 when it received none.
+	clientErrorStatus int
 }
 
 func (w *responsesSocketTurnWriter) Header() http.Header {
@@ -268,9 +340,19 @@ func (w *responsesSocketTurnWriter) send(event []byte) {
 	// NOTE: Only events the client really received count, so a failed write never re-keys the cached conversation.
 	if err := w.session.writeFrame(event); err == nil {
 		w.conversationTurn.Observe(event)
+		w.recordClientFrame(event)
 	}
 	if relaycommon.IsResponsesSocketTerminalEvent(event) {
 		w.terminated = true
+	}
+}
+
+func (w *responsesSocketTurnWriter) recordClientFrame(event []byte) {
+	if status, _, ok := relaycommon.ParseResponsesSocketErrorEvent(event); ok {
+		w.clientErrorStatus = status
+	}
+	if w.turn.Capture != nil {
+		w.turn.Capture.Socket.WriteFrame(event)
 	}
 }
 

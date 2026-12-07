@@ -5,13 +5,16 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/trafficcapture"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/traffic_capture_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 )
 
@@ -212,11 +215,92 @@ func TestTrafficCaptureDiscardedSessionIgnoresLateWrites(t *testing.T) {
 	require.Empty(t, result.sessionDuringHandler.ClientResponseBuffer().Snapshot().Data)
 }
 
-func TestUserCaptureAllowed(t *testing.T) {
-	require.True(t, userCaptureAllowed(nil, 5), "empty allow-list means every user")
-	require.True(t, userCaptureAllowed([]int{}, 5))
-	require.True(t, userCaptureAllowed([]int{1, 5}, 5))
-	require.False(t, userCaptureAllowed([]int{1, 2}, 5))
+func TestTrafficCaptureLeavesTheRecordOfASocketTurnToItsSession(t *testing.T) {
+	useTrafficCaptureSetting(t, func(*traffic_capture_setting.TrafficCaptureSetting) {})
+	session := trafficcapture.NewSession(1024, true)
+	capture := &relaycommon.ResponsesSocketCapture{Session: session}
+	req := newChatRequest(`{"stream":true}`)
+	req = req.WithContext(relaycommon.AttachResponsesSocketTurn(req.Context(), &relaycommon.ResponsesSocketTurn{Capture: capture}))
+
+	result := runCapture(t, req, writeSSE)
+
+	require.Empty(t, result.records, "the socket session stores the record after it wrote the last frame")
+	require.Same(t, session, result.sessionDuringHandler)
+	require.NotNil(t, capture.Meta)
+	require.Equal(t, 42, capture.Meta.UserId)
+	require.Equal(t, http.MethodPost, capture.Client.Method)
+	require.Equal(t, `{"stream":true}`, capture.Client.RequestBody.Data)
+	rec := session.BuildRecord(*capture.Meta, capture.Client)
+	require.Equal(t, sseBody, rec.Client.ResponseBody.Data)
+}
+
+func observeEnqueuedTrafficCapture(t *testing.T) *[]trafficcapture.Record {
+	t.Helper()
+	records := &[]trafficcapture.Record{}
+	original := enqueueTrafficCapture
+	enqueueTrafficCapture = func(rec trafficcapture.Record) bool {
+		*records = append(*records, rec)
+		return true
+	}
+	t.Cleanup(func() { enqueueTrafficCapture = original })
+	return records
+}
+
+func TestTrafficCaptureSocketHandshakeRecordsARefusedHandshake(t *testing.T) {
+	useTrafficCaptureSetting(t, func(*traffic_capture_setting.TrafficCaptureSetting) {})
+	records := observeEnqueuedTrafficCapture(t)
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.Use(BodyStorageCleanup(), RequestId())
+	engine.GET("/v1/responses", TrafficCaptureSocketHandshake(), func(c *gin.Context) {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid token"})
+	})
+	req := httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+	req.Header.Set("Authorization", "Bearer sk-abcdefghijklmnop")
+	recorder := httptest.NewRecorder()
+
+	engine.ServeHTTP(recorder, req)
+
+	require.Len(t, *records, 1)
+	rec := (*records)[0]
+	require.True(t, rec.Failed)
+	require.NotEmpty(t, rec.RequestId)
+	require.Equal(t, recorder.Header().Get(common.RequestIdKey), rec.RequestId)
+	require.Equal(t, http.StatusUnauthorized, rec.Client.Status)
+	require.Contains(t, rec.Client.ResponseBody.Data, "invalid token")
+	require.Equal(t, []string{"***mnop"}, rec.Client.RequestHeaders["Authorization"])
+	require.Empty(t, rec.SessionId)
+}
+
+func TestTrafficCaptureSocketHandshakeIgnoresAnUpgradedConnection(t *testing.T) {
+	useTrafficCaptureSetting(t, func(*traffic_capture_setting.TrafficCaptureSetting) {})
+	records := observeEnqueuedTrafficCapture(t)
+	gin.SetMode(gin.TestMode)
+	done := make(chan struct{})
+	engine := gin.New()
+	engine.Use(BodyStorageCleanup())
+	engine.GET("/v1/responses", func(c *gin.Context) {
+		c.Next()
+		close(done)
+	}, TrafficCaptureSocketHandshake(), func(c *gin.Context) {
+		ws, err := (&websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}).Upgrade(c.Writer, c.Request, nil)
+		if err == nil {
+			_ = ws.Close()
+		}
+	})
+	server := httptest.NewServer(engine)
+	t.Cleanup(server.Close)
+
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1/responses", nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "the handshake chain did not finish")
+	}
+	require.Empty(t, *records, "an accepted session records itself turn by turn")
 }
 
 func TestCaptureClientRequestBodyReadsOnlyLimitButReportsFullSize(t *testing.T) {

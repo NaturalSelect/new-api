@@ -231,6 +231,7 @@ func SetApiRouter(router *gin.Engine) {
 		trafficCaptureRoute.Use(middleware.RootAuth())
 		{
 			trafficCaptureRoute.GET("/record/:request_id", controller.GetTrafficCaptureRecord)
+			trafficCaptureRoute.GET("/session/:session_id", controller.GetTrafficCaptureSession)
 			trafficCaptureRoute.GET("/stats", controller.GetTrafficCaptureStats)
 			trafficCaptureRoute.DELETE("/", controller.PurgeTrafficCapture)
 		}

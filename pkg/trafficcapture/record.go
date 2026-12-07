@@ -10,19 +10,30 @@ const (
 // Record is the full picture of one relayed request: what the client sent and received,
 // plus every attempt made against an upstream provider.
 type Record struct {
-	Version     int               `json:"version"`
-	RequestId   string            `json:"request_id"`
-	NodeName    string            `json:"node_name"`
-	StartedAtMs int64             `json:"started_at_ms"`
-	DurationMs  int64             `json:"duration_ms"`
-	UserId      int               `json:"user_id"`
-	TokenId     int               `json:"token_id"`
-	ModelName   string            `json:"model_name"`
-	Group       string            `json:"group"`
-	ClientIp    string            `json:"client_ip"`
-	Failed      bool              `json:"failed"`
-	Client      Exchange          `json:"client"`
-	Upstream    []UpstreamAttempt `json:"upstream"`
+	Version     int      `json:"version"`
+	RequestId   string   `json:"request_id"`
+	NodeName    string   `json:"node_name"`
+	StartedAtMs int64    `json:"started_at_ms"`
+	DurationMs  int64    `json:"duration_ms"`
+	UserId      int      `json:"user_id"`
+	TokenId     int      `json:"token_id"`
+	ModelName   string   `json:"model_name"`
+	Group       string   `json:"group"`
+	ClientIp    string   `json:"client_ip"`
+	Failed      bool     `json:"failed"`
+	SessionId   string   `json:"session_id,omitempty"`
+	Client      Exchange `json:"client"`
+	// ClientSocket holds the frames of a client WebSocket: the one it sent and the ones it received.
+	ClientSocket *Exchange         `json:"client_socket,omitempty"`
+	Upstream     []UpstreamAttempt `json:"upstream"`
+}
+
+// StatusCode is the status the client saw. A frame rejected before any HTTP replay only has the socket exchange.
+func (r Record) StatusCode() int {
+	if r.Client.Status == 0 && r.ClientSocket != nil {
+		return r.ClientSocket.Status
+	}
+	return r.Client.Status
 }
 
 type Exchange struct {

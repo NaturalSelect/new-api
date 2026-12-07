@@ -8,12 +8,14 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/trafficcapture"
 	"github.com/QuantumNous/new-api/setting/traffic_capture_setting"
 
 	"github.com/bytedance/gopkg/util/gopool"
+	"github.com/gin-gonic/gin"
 )
 
 const (
@@ -52,6 +54,20 @@ type TrafficCaptureStatsView struct {
 	QueueLen           int   `json:"queue_len"`
 	LastCleanupAt      int64 `json:"last_cleanup_at"`
 	LastCleanupDeleted int64 `json:"last_cleanup_deleted"`
+}
+
+// NewTrafficCaptureRecordMeta describes the request of c as the identity of its traffic capture record.
+func NewTrafficCaptureRecordMeta(c *gin.Context, failed bool) trafficcapture.RecordMeta {
+	return trafficcapture.RecordMeta{
+		RequestId: c.GetString(common.RequestIdKey),
+		NodeName:  common.NodeName,
+		UserId:    c.GetInt("id"),
+		TokenId:   c.GetInt("token_id"),
+		ModelName: c.GetString("original_model"),
+		Group:     common.GetContextKeyString(c, constant.ContextKeyUsingGroup),
+		ClientIp:  c.ClientIP(),
+		Failed:    failed,
+	}
 }
 
 // EnqueueTrafficCapture never blocks the request path: when the writer falls behind and
@@ -116,9 +132,10 @@ func writeTrafficCaptureBatch(records []trafficcapture.Record) {
 		rows = append(rows, &model.TrafficCapture{
 			CreatedAt:  time.Now().Unix(),
 			RequestId:  rec.RequestId,
+			SessionId:  rec.SessionId,
 			UserId:     rec.UserId,
 			ModelName:  rec.ModelName,
-			StatusCode: rec.Client.Status,
+			StatusCode: rec.StatusCode(),
 			Failed:     rec.Failed,
 			NodeName:   rec.NodeName,
 			RawSize:    rawSize,
@@ -162,6 +179,11 @@ func GetTrafficCaptureRecord(requestId string) (*TrafficCaptureView, error) {
 		RawSize:    row.RawSize,
 		Record:     rec,
 	}, nil
+}
+
+// ListTrafficCaptureSession lists the stored records of one client WebSocket session, oldest first.
+func ListTrafficCaptureSession(sessionId string) ([]*model.TrafficCapture, error) {
+	return model.GetTrafficCapturesBySessionId(sessionId)
 }
 
 func GetTrafficCaptureStats() (*TrafficCaptureStatsView, error) {

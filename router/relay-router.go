@@ -89,6 +89,7 @@ func SetRelayRouter(router *gin.Engine) {
 	// rate limits; each frame is replayed through the full POST /v1/responses chain via the router.
 	responsesSocketRouter := router.Group("/v1")
 	responsesSocketRouter.Use(middleware.RouteTag("relay"))
+	responsesSocketRouter.Use(middleware.TrafficCaptureSocketHandshake())
 	responsesSocketRouter.Use(middleware.SystemPerformanceCheck())
 	responsesSocketRouter.Use(middleware.TokenAuth())
 	responsesSocketRouter.GET("/responses", func(c *gin.Context) {

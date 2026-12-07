@@ -52,6 +52,31 @@ func TestTrafficCaptureGetByRequestIdReturnsLatestWhenDuplicated(t *testing.T) {
 	require.Equal(t, []byte("new"), got.Payload)
 }
 
+func TestGetTrafficCapturesBySessionIdListsOneSessionOldestFirstWithoutPayload(t *testing.T) {
+	truncateTrafficCaptures(t)
+	require.NoError(t, InsertTrafficCaptures([]*TrafficCapture{
+		{CreatedAt: 1, RequestId: "a-1", SessionId: "sess-a", Payload: []byte("p1")},
+		{CreatedAt: 2, RequestId: "b-1", SessionId: "sess-b", Payload: []byte("p2")},
+		{CreatedAt: 3, RequestId: "a-2", SessionId: "sess-a", StatusCode: 502, Failed: true, Payload: []byte("p3")},
+		{CreatedAt: 4, RequestId: "plain", Payload: []byte("p4")},
+	}))
+
+	rows, err := GetTrafficCapturesBySessionId("sess-a")
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	require.Equal(t, "a-1", rows[0].RequestId)
+	require.Equal(t, "a-2", rows[1].RequestId)
+	require.Equal(t, 502, rows[1].StatusCode)
+	require.True(t, rows[1].Failed)
+	require.Equal(t, "sess-a", rows[1].SessionId)
+	require.Empty(t, rows[0].Payload)
+	require.Empty(t, rows[1].Payload)
+
+	rows, err = GetTrafficCapturesBySessionId("missing")
+	require.NoError(t, err)
+	require.Empty(t, rows)
+}
+
 func TestDeleteTrafficCapturesBeforeOnlyRemovesExpiredRows(t *testing.T) {
 	truncateTrafficCaptures(t)
 	require.NoError(t, InsertTrafficCaptures([]*TrafficCapture{

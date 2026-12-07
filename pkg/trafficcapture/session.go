@@ -3,6 +3,7 @@ package trafficcapture
 import (
 	"io"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 )
@@ -17,6 +18,7 @@ type RecordMeta struct {
 	Group     string
 	ClientIp  string
 	Failed    bool
+	SessionId string
 }
 
 // ClientInput is the client-facing half of a request. The response body is not part of it
@@ -38,8 +40,9 @@ type Session struct {
 	captureUpstream bool
 	clientResponse  *BoundedBuffer
 
-	mu       sync.Mutex
-	attempts []*UpstreamRecorder
+	mu           sync.Mutex
+	attempts     []*UpstreamRecorder
+	clientSocket *ClientSocketRecorder
 }
 
 func NewSession(maxBodyBytes int64, captureUpstream bool) *Session {
@@ -81,6 +84,21 @@ func (s *Session) BeginUpstreamExchange(method, rawURL string, reqHeaders http.H
 	return s.newUpstreamRecorder(method, MaskRawURL(rawURL), reqHeaders, retryIndex, channelId, channelType)
 }
 
+// BeginClientSocket starts the record of a client WebSocket exchange; frame is the one the client sent.
+func (s *Session) BeginClientSocket(u *url.URL, header http.Header, frame []byte) *ClientSocketRecorder {
+	recorder := &ClientSocketRecorder{
+		url:        MaskURL(u),
+		reqHeaders: MaskHeaders(header),
+		reqBody:    NewBoundedBuffer(s.start, s.maxBodyBytes),
+		respBody:   NewBoundedBuffer(s.start, s.maxBodyBytes),
+	}
+	recorder.reqBody.WriteFrame(frame)
+	s.mu.Lock()
+	s.clientSocket = recorder
+	s.mu.Unlock()
+	return recorder
+}
+
 func (s *Session) newUpstreamRecorder(method, maskedURL string, reqHeaders http.Header, retryIndex, channelId, channelType int) *UpstreamRecorder {
 	recorder := &UpstreamRecorder{
 		session:     s,
@@ -104,6 +122,8 @@ func (s *Session) BuildRecord(meta RecordMeta, client ClientInput) Record {
 	s.mu.Lock()
 	attempts := s.attempts
 	s.attempts = nil
+	clientSocket := s.clientSocket
+	s.clientSocket = nil
 	s.mu.Unlock()
 
 	rec := Record{
@@ -118,6 +138,7 @@ func (s *Session) BuildRecord(meta RecordMeta, client ClientInput) Record {
 		Group:       meta.Group,
 		ClientIp:    meta.ClientIp,
 		Failed:      meta.Failed,
+		SessionId:   meta.SessionId,
 		Client: Exchange{
 			Method:          client.Method,
 			Url:             client.Url,
@@ -133,6 +154,11 @@ func (s *Session) BuildRecord(meta RecordMeta, client ClientInput) Record {
 		rec.Upstream = append(rec.Upstream, attempt.snapshot())
 		attempt.release()
 	}
+	if clientSocket != nil {
+		exchange := clientSocket.snapshot()
+		rec.ClientSocket = &exchange
+		clientSocket.release()
+	}
 	s.clientResponse.Release()
 	return rec
 }
@@ -142,9 +168,14 @@ func (s *Session) Discard() {
 	s.mu.Lock()
 	attempts := s.attempts
 	s.attempts = nil
+	clientSocket := s.clientSocket
+	s.clientSocket = nil
 	s.mu.Unlock()
 	for _, attempt := range attempts {
 		attempt.release()
+	}
+	if clientSocket != nil {
+		clientSocket.release()
 	}
 	s.clientResponse.Release()
 }
@@ -161,11 +192,10 @@ type UpstreamRecorder struct {
 	reqBody     *BoundedBuffer
 	respBody    *BoundedBuffer
 
-	mu             sync.Mutex
-	status         int
-	respHeaders    map[string][]string
-	errText        string
-	wroteRespFrame bool
+	mu          sync.Mutex
+	status      int
+	respHeaders map[string][]string
+	errText     string
 }
 
 // Finish records the outcome of client.Do and wraps resp.Body so the bytes the handler
@@ -203,17 +233,10 @@ func (u *UpstreamRecorder) WriteResponse(p []byte) {
 }
 
 func (u *UpstreamRecorder) WriteResponseFrame(frame []byte) {
-	if u == nil || len(frame) == 0 {
+	if u == nil {
 		return
 	}
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.wroteRespFrame {
-		_, _ = u.respBody.Write([]byte{'\n'})
-	} else {
-		u.wroteRespFrame = true
-	}
-	_, _ = u.respBody.Write(frame)
+	u.respBody.WriteFrame(frame)
 }
 
 func (u *UpstreamRecorder) CopyResponseBody(r io.Reader) {
@@ -278,4 +301,44 @@ func (u *UpstreamRecorder) snapshot() UpstreamAttempt {
 func (u *UpstreamRecorder) release() {
 	u.reqBody.Release()
 	u.respBody.Release()
+}
+
+// ClientSocketRecorder captures the frames of one client WebSocket exchange: the frame the
+// client sent and the frames it received back.
+type ClientSocketRecorder struct {
+	url        string
+	reqHeaders map[string][]string
+	reqBody    *BoundedBuffer
+	respBody   *BoundedBuffer
+
+	mu     sync.Mutex
+	status int
+}
+
+func (r *ClientSocketRecorder) WriteFrame(frame []byte) {
+	r.respBody.WriteFrame(frame)
+}
+
+func (r *ClientSocketRecorder) SetStatus(status int) {
+	r.mu.Lock()
+	r.status = status
+	r.mu.Unlock()
+}
+
+func (r *ClientSocketRecorder) snapshot() Exchange {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return Exchange{
+		Method:         MethodWebSocket,
+		Url:            r.url,
+		RequestHeaders: r.reqHeaders,
+		RequestBody:    r.reqBody.Snapshot(),
+		Status:         r.status,
+		ResponseBody:   r.respBody.Snapshot(),
+	}
+}
+
+func (r *ClientSocketRecorder) release() {
+	r.reqBody.Release()
+	r.respBody.Release()
 }

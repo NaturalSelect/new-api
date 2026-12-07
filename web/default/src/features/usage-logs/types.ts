@@ -410,6 +410,9 @@ export interface TrafficCaptureRecord {
   group: string
   client_ip: string
   failed: boolean
+  session_id?: string
+  // NOTE: when set, `client` is the gateway's internal HTTP replay of the frame, not what the client sent.
+  client_socket?: CapturedExchange | null
   client: CapturedExchange
   upstream: CapturedUpstreamAttempt[] | null
 }
@@ -423,4 +426,24 @@ export interface GetTrafficCaptureRecordResponse {
     raw_size: number
     record: TrafficCaptureRecord
   }
+}
+
+export interface TrafficCaptureSessionEntry {
+  id: number
+  created_at: number
+  request_id: string
+  session_id: string
+  user_id: number
+  model_name: string
+  status_code: number
+  failed: boolean
+  node_name: string
+  raw_size: number
+  stored_size: number
+}
+
+export interface GetTrafficCaptureSessionResponse {
+  success: boolean
+  message: string
+  data?: TrafficCaptureSessionEntry[] | null
 }

@@ -622,8 +622,6 @@ func handleConfigUpdate(key, value string) bool {
 	} else if configName == "playground_setting" {
 		operation_setting.SyncPlaygroundImageModelKeywords()
 		InvalidatePricingCache()
-	} else if configName == "theme" {
-		system_setting.UpdateAndSyncTheme()
 	}
 
 	return true // 已处理

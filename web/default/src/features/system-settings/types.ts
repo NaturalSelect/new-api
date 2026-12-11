@@ -77,7 +77,6 @@ export type TrafficCaptureStatsResponse = {
 }
 
 export type SiteSettings = {
-  'theme.frontend': string
   Notice: string
   SystemName: string
   Logo: string

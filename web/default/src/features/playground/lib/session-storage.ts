@@ -274,7 +274,7 @@ function migrateLegacyLocalStorage(): PlaygroundSession | null {
       max_tokens:
         typeof legacyConfig.max_tokens === 'number'
           ? legacyConfig.max_tokens
-          : 8192,
+          : 32000,
       frequency_penalty:
         typeof legacyConfig.frequency_penalty === 'number'
           ? legacyConfig.frequency_penalty

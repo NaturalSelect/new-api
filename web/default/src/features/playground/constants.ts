@@ -102,7 +102,7 @@ export function createDefaultSessionConfig(
     temperature: 1.0,
     top_p: 0.95,
     top_k: 40,
-    max_tokens: 8192,
+    max_tokens: 32000,
     frequency_penalty: 0,
     presence_penalty: 0,
     seed: null,

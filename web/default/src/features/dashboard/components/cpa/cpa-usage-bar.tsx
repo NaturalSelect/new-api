@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 import dayjs from '@/lib/dayjs'
+import { formatDateTimeStr } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 function getUsageColorClass(percent: number): string {
@@ -35,8 +36,9 @@ interface CPAUsageBarProps {
 export function CPAUsageBar(props: CPAUsageBarProps) {
   const { t } = useTranslation()
   const clamped = Math.min(100, Math.max(0, Math.round(props.percent)))
-  const resetDisplay = dayjs(props.resetAt).isValid()
-    ? dayjs(props.resetAt).fromNow()
+  const resetTime = dayjs(props.resetAt)
+  const resetDisplay = resetTime.isValid()
+    ? `${formatDateTimeStr(resetTime.toDate())} · ${resetTime.fromNow()}`
     : null
 
   return (

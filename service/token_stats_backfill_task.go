@@ -52,6 +52,10 @@ func StartTokenStatsBackfillTask() {
 	})
 }
 
+func tokenStatsBackfillHistoryStart(today int64) int64 {
+	return today - tokenStatsBackfillMaxHistoryDays*86400
+}
+
 // runTokenStatsBackfillOnce backfills at most one additional historical day per call:
 // the day immediately before the current watermark. It is deliberately one-day-at-a-time
 // (rather than draining the whole backlog in one call) so a slow/large logs table
@@ -65,8 +69,7 @@ func runTokenStatsBackfillOnce() {
 	ctx := context.Background()
 	today := model.BucketTimestampToDay(common.GetTimestamp())
 	watermark := model.GetTokenStatsCacheWatermark()
-	oldestAllowed := today - tokenStatsBackfillMaxHistoryDays*86400
-	if watermark <= oldestAllowed {
+	if watermark <= tokenStatsBackfillHistoryStart(today) {
 		return
 	}
 

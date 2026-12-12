@@ -16,7 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect, useMemo, useState } from 'react'
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type BaseSyntheticEvent,
+} from 'react'
 import * as z from 'zod'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -39,9 +45,11 @@ import {
   FormControl,
   FormDescription,
   FormField,
+  FormItem,
   FormLabel,
   FormMessage,
 } from '@/components/ui/form'
+import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { DateTimePicker } from '@/components/datetime-picker'
 import { deleteOldPoeLogs } from '@/features/poe-logs/api'
@@ -56,16 +64,60 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
+import type { OperationsSettings } from '../types'
+import { safeNumberFieldProps } from '../utils/numeric-field'
 
+const retentionDaysSchema = z.number().int().min(0)
+
+// NOTE: react-hook-form reads dotted names as nested paths, so the form is nested and flattened back to dotted keys on save.
 const logSettingsSchema = z.object({
   LogConsumeEnabled: z.boolean(),
+  log_retention_setting: z.object({
+    consume_days: retentionDaysSchema,
+    warning_days: retentionDaysSchema,
+    poe_days: retentionDaysSchema,
+  }),
 })
 
 type LogSettingsFormValues = z.infer<typeof logSettingsSchema>
 
+type LogSettingsDefaults = Pick<
+  OperationsSettings,
+  | 'LogConsumeEnabled'
+  | 'log_retention_setting.consume_days'
+  | 'log_retention_setting.warning_days'
+  | 'log_retention_setting.poe_days'
+>
+
 type LogSettingsSectionProps = {
-  defaultEnabled: boolean
+  defaultValues: LogSettingsDefaults
 }
+
+type PendingSave = {
+  next: LogSettingsDefaults
+  affected: { label: string; days: number }[]
+}
+
+const toFormValues = (values: LogSettingsDefaults): LogSettingsFormValues => ({
+  LogConsumeEnabled: values.LogConsumeEnabled,
+  log_retention_setting: {
+    consume_days: values['log_retention_setting.consume_days'],
+    warning_days: values['log_retention_setting.warning_days'],
+    poe_days: values['log_retention_setting.poe_days'],
+  },
+})
+
+const toDefaults = (values: LogSettingsFormValues): LogSettingsDefaults => ({
+  LogConsumeEnabled: values.LogConsumeEnabled,
+  'log_retention_setting.consume_days':
+    values.log_retention_setting.consume_days,
+  'log_retention_setting.warning_days':
+    values.log_retention_setting.warning_days,
+  'log_retention_setting.poe_days': values.log_retention_setting.poe_days,
+})
+
+const needsRetentionConfirm = (previous: number, next: number) =>
+  next > 0 && (previous === 0 || next < previous)
 
 const HOURS_IN_DAY = 24
 
@@ -92,17 +144,41 @@ const quickSelectOptions = [
   },
 ]
 
-export function LogSettingsSection({
-  defaultEnabled,
-}: LogSettingsSectionProps) {
+export function LogSettingsSection(props: LogSettingsSectionProps) {
   const { t } = useTranslation()
   const updateOption = useUpdateOption()
   const form = useForm<LogSettingsFormValues>({
     resolver: zodResolver(logSettingsSchema),
-    defaultValues: {
-      LogConsumeEnabled: defaultEnabled,
-    },
+    defaultValues: toFormValues(props.defaultValues),
   })
+  const baselineRef = useRef(props.defaultValues)
+  const [pendingSave, setPendingSave] = useState<PendingSave | null>(null)
+
+  const retentionFields = useMemo(
+    () =>
+      [
+        {
+          key: 'log_retention_setting.consume_days',
+          label: t('Consumption logs'),
+          description: t(
+            'Suggested: 30 days. Only consumption logs are removed; statistics and details from the last 365 days that still await statistics backfill are kept.'
+          ),
+        },
+        {
+          key: 'log_retention_setting.warning_days',
+          label: t('Warning logs'),
+          description: t('Suggested: 7 days.'),
+        },
+        {
+          key: 'log_retention_setting.poe_days',
+          label: t('Poe logs'),
+          description: t(
+            'Suggested: 30 days. The newest entry of each channel is kept so syncing can continue.'
+          ),
+        },
+      ] as const,
+    [t]
+  )
 
   const [purgeDate, setPurgeDate] = useState<Date | undefined>(() =>
     getDateDaysAgo(30)
@@ -124,8 +200,17 @@ export function LogSettingsSection({
   const [showPoeConfirmDialog, setShowPoeConfirmDialog] = useState(false)
 
   useEffect(() => {
-    form.reset({ LogConsumeEnabled: defaultEnabled })
-  }, [defaultEnabled, form])
+    if (
+      JSON.stringify(props.defaultValues) ===
+      JSON.stringify(baselineRef.current)
+    ) {
+      return
+    }
+    baselineRef.current = props.defaultValues
+    setPendingSave(null)
+    // NOTE: Each successful PUT refreshes options before the other fields finish saving.
+    form.reset(toFormValues(props.defaultValues), { keepDirtyValues: true })
+  }, [props.defaultValues, form])
 
   const purgeTimestamp = useMemo(() => {
     if (!purgeDate) return null
@@ -157,13 +242,54 @@ export function LogSettingsSection({
     return formatTimestampToDate(poePurgeDate.getTime(), 'milliseconds')
   }, [poePurgeDate])
 
-  const onSubmit = async (values: LogSettingsFormValues) => {
-    if (values.LogConsumeEnabled === defaultEnabled) return
-    await updateOption.mutateAsync({
-      key: 'LogConsumeEnabled',
-      value: values.LogConsumeEnabled,
-    })
+  const saveChanges = async (next: LogSettingsDefaults) => {
+    const baseline = baselineRef.current
+    const changedKeys = (
+      Object.keys(next) as Array<keyof LogSettingsDefaults>
+    ).filter((key) => next[key] !== baseline[key])
+    if (changedKeys.length === 0) {
+      toast.info(t('No changes to save'))
+      return
+    }
+
+    for (const key of changedKeys) {
+      try {
+        const res = await updateOption.mutateAsync({ key, value: next[key] })
+        if (!res.success) return
+      } catch {
+        return
+      }
+      baselineRef.current = { ...baselineRef.current, [key]: next[key] }
+    }
+
+    form.reset(toFormValues(next))
   }
+
+  const onSubmit = async (values: LogSettingsFormValues) => {
+    const next = toDefaults(values)
+    const baseline = baselineRef.current
+    const affected = retentionFields
+      .filter((item) =>
+        needsRetentionConfirm(baseline[item.key], next[item.key])
+      )
+      .map((item) => ({ label: item.label, days: next[item.key] }))
+    if (affected.length > 0) {
+      setPendingSave({ next, affected })
+      return
+    }
+
+    await saveChanges(next)
+  }
+
+  const confirmRetentionSave = async () => {
+    if (!pendingSave) return
+    const { next } = pendingSave
+    setPendingSave(null)
+    await saveChanges(next)
+  }
+
+  const submit = (event?: BaseSyntheticEvent) =>
+    form.handleSubmit(onSubmit)(event)
 
   const handleRequestCleanLogs = () => {
     if (!purgeTimestamp) {
@@ -276,9 +402,9 @@ export function LogSettingsSection({
   return (
     <SettingsSection title={t('Log Maintenance')}>
       <Form {...form}>
-        <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
+        <SettingsForm onSubmit={submit}>
           <SettingsPageFormActions
-            onSave={form.handleSubmit(onSubmit)}
+            onSave={submit}
             isSaving={updateOption.isPending}
             saveLabel='Save log settings'
           />
@@ -305,6 +431,43 @@ export function LogSettingsSection({
               </SettingsSwitchItem>
             )}
           />
+
+          <SettingsControlGroup>
+            <div>
+              <h4 className='text-sm font-medium'>
+                {t('Automatic log retention (days)')}
+              </h4>
+              <p className='text-muted-foreground text-sm'>
+                {t(
+                  '0 disables automatic cleanup. It runs only on the master node, after startup and every 24 hours; saving does not delete logs. Manual cleanup below still removes all log types.'
+                )}
+              </p>
+            </div>
+            <div className='grid grid-cols-1 gap-4 md:grid-cols-3'>
+              {retentionFields.map((item) => (
+                <FormField
+                  key={item.key}
+                  control={form.control}
+                  name={item.key}
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{item.label}</FormLabel>
+                      <FormControl>
+                        <Input
+                          type='number'
+                          min={0}
+                          step={1}
+                          {...safeNumberFieldProps(field)}
+                        />
+                      </FormControl>
+                      <FormDescription>{item.description}</FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              ))}
+            </div>
+          </SettingsControlGroup>
 
           <SettingsControlGroup className='space-y-3'>
             <div>
@@ -406,6 +569,45 @@ export function LogSettingsSection({
           </SettingsControlGroup>
         </SettingsForm>
       </Form>
+      <AlertDialog
+        open={pendingSave !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingSave(null)
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t('Confirm automatic log cleanup?')}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t(
+                'Saving enables automatic deletion on the master node. After startup and every 24 hours, logs older than these periods are permanently deleted.'
+              )}{' '}
+              {t('This action cannot be undone.')}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <ul className='list-disc pl-5 text-sm'>
+            {pendingSave?.affected.map((item) => (
+              <li key={item.label}>
+                {t('{{category}}: older than {{days}} days', {
+                  category: item.label,
+                  days: item.days,
+                })}
+              </li>
+            ))}
+          </ul>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('Cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              variant='destructive'
+              onClick={confirmRetentionSave}
+            >
+              {t('Confirm')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <AlertDialog open={showConfirmDialog} onOpenChange={setShowConfirmDialog}>
         <AlertDialogContent>
           <AlertDialogHeader>

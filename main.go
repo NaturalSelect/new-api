@@ -152,6 +152,7 @@ func main() {
 	// until traffic_capture_setting.enabled is switched on by a root user.
 	service.StartTrafficCaptureTask()
 	service.StartPlaygroundSessionCleanupTask()
+	service.StartLogRetentionTask()
 
 	// Wire task polling adaptor factory (breaks service -> relay import cycle)
 	service.GetTaskAdaptorFunc = func(platform constant.TaskPlatform) service.TaskPollingAdaptor {

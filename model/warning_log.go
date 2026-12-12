@@ -1,7 +1,10 @@
 package model
 
 import (
+	"context"
+
 	"github.com/QuantumNous/new-api/common"
+	"gorm.io/gorm"
 )
 
 // WarningLog stores requests that upstream providers rejected for violating their
@@ -128,9 +131,17 @@ func GetWarningLogById(id int) (*WarningLog, error) {
 	return &log, nil
 }
 
+func warningLogsBefore(cutoff int64) *gorm.DB {
+	return LOG_DB.Model(&WarningLog{}).Where("created_at < ?", cutoff)
+}
+
+func DeleteExpiredWarningLogs(ctx context.Context, cutoff int64) (int64, error) {
+	return deleteLogRowsInBatches(warningLogsBefore(cutoff).WithContext(ctx))
+}
+
 // DeleteOldWarningLogs deletes WarningLog records created before targetTimestamp.
 func DeleteOldWarningLogs(targetTimestamp int64) (int64, error) {
-	result := LOG_DB.Where("created_at < ?", targetTimestamp).Delete(&WarningLog{})
+	result := warningLogsBefore(targetTimestamp).Delete(&WarningLog{})
 	if result.Error != nil {
 		return 0, result.Error
 	}

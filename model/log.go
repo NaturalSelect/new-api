@@ -1237,6 +1237,37 @@ func SumUsedToken(logType int, startTimestamp int64, endTimestamp int64, modelNa
 	return token
 }
 
+func DeleteExpiredConsumeLogs(ctx context.Context, cutoff, historyStart, watermark int64) (int64, error) {
+	// NOTE: The stats backfill still needs raw rows in [historyStart, watermark).
+	query := LOG_DB.WithContext(ctx).Model(&Log{}).
+		Where("type = ? AND created_at < ?", LogTypeConsume, cutoff).
+		Where("(created_at < ? OR created_at >= ?)", historyStart, watermark)
+	return deleteLogRowsInBatches(query)
+}
+
+func deleteLogRowsInBatches(query *gorm.DB) (int64, error) {
+	const batchSize = 500
+	// NOTE: Clone the same scope for each query; DELETE LIMIT is not portable.
+	query = query.Session(&gorm.Session{})
+	var deleted, lastID int64
+	for {
+		var ids []int64
+		err := query.Where("id > ?", lastID).Order("id ASC").Limit(batchSize).Pluck("id", &ids).Error
+		if err != nil || len(ids) == 0 {
+			return deleted, err
+		}
+		result := query.Where("id IN ?", ids).Delete(query.Statement.Model)
+		if result.Error != nil {
+			return deleted, result.Error
+		}
+		deleted += result.RowsAffected
+		if len(ids) < batchSize {
+			return deleted, nil
+		}
+		lastID = ids[len(ids)-1]
+	}
+}
+
 func DeleteOldLog(ctx context.Context, targetTimestamp int64, limit int) (int64, error) {
 	var total int64 = 0
 

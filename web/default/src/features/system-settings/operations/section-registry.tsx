@@ -143,7 +143,15 @@ const OPERATIONS_SECTIONS = [
     titleKey: 'Log Maintenance',
     build: (settings: OperationsSettings) => (
       <LogSettingsSection
-        defaultEnabled={Boolean(settings.LogConsumeEnabled)}
+        defaultValues={{
+          LogConsumeEnabled: Boolean(settings.LogConsumeEnabled),
+          'log_retention_setting.consume_days':
+            settings['log_retention_setting.consume_days'] ?? 0,
+          'log_retention_setting.warning_days':
+            settings['log_retention_setting.warning_days'] ?? 0,
+          'log_retention_setting.poe_days':
+            settings['log_retention_setting.poe_days'] ?? 0,
+        }}
       />
     ),
   },

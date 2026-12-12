@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -103,16 +104,33 @@ func ClearPoeLogs(channelId int) (int64, error) {
 	return result.RowsAffected, nil
 }
 
-// NOTE: DeleteOldPoeLogs removes PoeLog rows older than targetTimestamp (unix seconds) and leaves related Log rows alone.
-// NOTE: Each channel's newest row is kept because it is the sync cursor; without it the next sync re-imports the full Poe history.
-func DeleteOldPoeLogs(targetTimestamp int64) (int64, error) {
-	cutoff := targetTimestamp * 1_000_000
+func DeleteExpiredPoeLogs(ctx context.Context, cutoff int64) (int64, error) {
+	return deletePoeLogsBefore(DB.WithContext(ctx), cutoff, deleteLogRowsInBatches)
+}
 
+func DeleteOldPoeLogs(targetTimestamp int64) (int64, error) {
+	var deleted int64
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var err error
+		deleted, err = deletePoeLogsBefore(tx, targetTimestamp, func(query *gorm.DB) (int64, error) {
+			result := query.Delete(&PoeLog{})
+			return result.RowsAffected, result.Error
+		})
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return deleted, nil
+}
+
+func deletePoeLogsBefore(db *gorm.DB, cutoffSeconds int64, deleteRows func(*gorm.DB) (int64, error)) (int64, error) {
+	cutoff := cutoffSeconds * 1_000_000
 	var newestPerChannel []struct {
 		ChannelId int
 		Newest    int64
 	}
-	if err := DB.Model(&PoeLog{}).
+	if err := db.Model(&PoeLog{}).
 		Select("channel_id, MAX(creation_time) AS newest").
 		Group("channel_id").
 		Scan(&newestPerChannel).Error; err != nil {
@@ -120,19 +138,14 @@ func DeleteOldPoeLogs(targetTimestamp int64) (int64, error) {
 	}
 
 	var deleted int64
-	err := DB.Transaction(func(tx *gorm.DB) error {
-		for _, row := range newestPerChannel {
-			channelCutoff := min(cutoff, row.Newest)
-			result := tx.Where("channel_id = ? AND creation_time < ?", row.ChannelId, channelCutoff).Delete(&PoeLog{})
-			if result.Error != nil {
-				return result.Error
-			}
-			deleted += result.RowsAffected
+	for _, row := range newestPerChannel {
+		// NOTE: Keep every row tied for the channel's latest sync cursor.
+		query := db.Model(&PoeLog{}).Where("channel_id = ? AND creation_time < ?", row.ChannelId, min(cutoff, row.Newest))
+		count, err := deleteRows(query)
+		deleted += count
+		if err != nil {
+			return deleted, err
 		}
-		return nil
-	})
-	if err != nil {
-		return 0, err
 	}
 	return deleted, nil
 }

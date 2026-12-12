@@ -326,6 +326,9 @@ export type OperationsSettings = {
   CPASyncInterval: number
   CPATypeOrder: string
   LogConsumeEnabled: boolean
+  'log_retention_setting.consume_days': number
+  'log_retention_setting.warning_days': number
+  'log_retention_setting.poe_days': number
   'performance_setting.disk_cache_enabled': boolean
   'performance_setting.disk_cache_threshold_mb': number
   'performance_setting.disk_cache_max_size_mb': number

@@ -192,6 +192,13 @@ func UpdateOption(c *gin.Context) {
 		}
 	}
 	switch option.Key {
+	case "log_retention_setting.consume_days", "log_retention_setting.warning_days", "log_retention_setting.poe_days":
+		normalized, err := parseNonNegativeIntOption(option.Value.(string), "日志保留天数")
+		if err != nil {
+			common.ApiErrorMsg(c, err.Error())
+			return
+		}
+		option.Value = normalized
 	case "performance_setting.log_level":
 		if _, ok := common.ParseLogLevel(option.Value.(string)); !ok {
 			common.ApiErrorMsg(c, "无效的日志级别")

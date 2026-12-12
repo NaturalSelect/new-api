@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -17,84 +18,76 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const (
-	loggerINFO  = "INFO"
-	loggerWarn  = "WARN"
-	loggerError = "ERR"
-	loggerDebug = "DEBUG"
-)
-
 const maxLogCount = 1000000
+const logFileLayout = "oneapi-20060102150405.log"
 
-var logCount int
+var logCount atomic.Int64
 var setupLogLock sync.Mutex
-var setupLogWorking bool
-var currentLogPath string
-var currentLogPathMu sync.RWMutex
-var currentLogFile *os.File
+var activeLog activeLogWriter
 
-func GetCurrentLogPath() string {
-	currentLogPathMu.RLock()
-	defer currentLogPathMu.RUnlock()
-	return currentLogPath
+// NOTE: Gin captures its writer when middleware is registered, before later rotations.
+type activeLogWriter struct {
+	mu   sync.RWMutex
+	file *os.File
+}
+
+func (w *activeLogWriter) Write(p []byte) (int, error) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.file.Write(p)
 }
 
 func SetupLogger() {
-	defer func() {
-		setupLogWorking = false
-	}()
-	if *common.LogDir != "" {
-		ok := setupLogLock.TryLock()
-		if !ok {
-			log.Println("setup log is already working")
-			return
-		}
-		defer func() {
-			setupLogLock.Unlock()
-		}()
-		logPath := filepath.Join(*common.LogDir, fmt.Sprintf("oneapi-%s.log", time.Now().Format("20060102150405")))
-		fd, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-		if err != nil {
-			log.Fatal("failed to open log file")
-		}
-		currentLogPathMu.Lock()
-		oldFile := currentLogFile
-		currentLogPath = logPath
-		currentLogFile = fd
-		currentLogPathMu.Unlock()
-
-		common.LogWriterMu.Lock()
-		gin.DefaultWriter = io.MultiWriter(os.Stdout, fd)
-		gin.DefaultErrorWriter = io.MultiWriter(os.Stderr, fd)
-		if oldFile != nil {
-			_ = oldFile.Close()
-		}
-		common.LogWriterMu.Unlock()
+	if *common.LogDir == "" {
+		return
 	}
+	setupLogLock.Lock()
+	defer setupLogLock.Unlock()
+
+	logPath := filepath.Join(*common.LogDir, time.Now().Format(logFileLayout))
+	fd, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	if err != nil {
+		log.Fatal("failed to open log file: ", err)
+	}
+	activeLog.mu.Lock()
+	oldFile := activeLog.file
+	activeLog.file = fd
+	activeLog.mu.Unlock()
+	if oldFile == nil {
+		common.LogWriterMu.Lock()
+		gin.DefaultWriter = io.MultiWriter(os.Stdout, &activeLog)
+		gin.DefaultErrorWriter = io.MultiWriter(os.Stderr, &activeLog)
+		common.LogWriterMu.Unlock()
+	} else {
+		_ = oldFile.Close()
+	}
+	logCount.Store(0)
+	applyLogRetentionLocked()
 }
 
 func LogInfo(ctx context.Context, msg string) {
-	logHelper(ctx, loggerINFO, msg)
+	logHelper(ctx, common.LogInfo, msg)
 }
 
 func LogWarn(ctx context.Context, msg string) {
-	logHelper(ctx, loggerWarn, msg)
+	logHelper(ctx, common.LogWarn, msg)
 }
 
 func LogError(ctx context.Context, msg string) {
-	logHelper(ctx, loggerError, msg)
+	logHelper(ctx, common.LogError, msg)
 }
 
 func LogDebug(ctx context.Context, msg string, args ...any) {
-	if common.DebugEnabled {
-		if len(args) > 0 {
-			msg = fmt.Sprintf(msg, args...)
-		}
-		logHelper(ctx, loggerDebug, msg)
-	}
+	logHelper(ctx, common.LogDebug, msg, args...)
 }
 
-func logHelper(ctx context.Context, level string, msg string) {
+func logHelper(ctx context.Context, level common.LogLevel, msg string, args ...any) {
+	if !common.ShouldLog(level) {
+		return
+	}
+	if len(args) > 0 {
+		msg = fmt.Sprintf(msg, args...)
+	}
 	var id any = "SYSTEM"
 	if ctx != nil {
 		if requestID := ctx.Value(common.RequestIdKey); requestID != nil {
@@ -104,18 +97,13 @@ func logHelper(ctx context.Context, level string, msg string) {
 	now := time.Now()
 	common.LogWriterMu.RLock()
 	writer := gin.DefaultErrorWriter
-	if level == loggerINFO {
+	if level == common.LogInfo {
 		writer = gin.DefaultWriter
 	}
 	_, _ = fmt.Fprintf(writer, "[%s] %v | %s | %s \n", level, now.Format("2006/01/02 - 15:04:05"), id, msg)
 	common.LogWriterMu.RUnlock()
-	logCount++ // we don't need accurate count, so no lock here
-	if logCount > maxLogCount && !setupLogWorking {
-		logCount = 0
-		setupLogWorking = true
-		gopool.Go(func() {
-			SetupLogger()
-		})
+	if *common.LogDir != "" && logCount.Add(1) == maxLogCount+1 {
+		gopool.Go(SetupLogger)
 	}
 }
 
@@ -174,7 +162,7 @@ func FormatQuota(quota int) string {
 
 // LogJson 仅供测试使用 only for test
 func LogJson(ctx context.Context, msg string, obj any) {
-	if !common.DebugEnabled {
+	if !common.ShouldLog(common.LogDebug) {
 		return
 	}
 	jsonStr, err := common.Marshal(obj)

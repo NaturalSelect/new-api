@@ -192,6 +192,18 @@ func UpdateOption(c *gin.Context) {
 		}
 	}
 	switch option.Key {
+	case "performance_setting.log_level":
+		if _, ok := common.ParseLogLevel(option.Value.(string)); !ok {
+			common.ApiErrorMsg(c, "无效的日志级别")
+			return
+		}
+	case "performance_setting.log_max_files":
+		normalized, err := parseNonNegativeIntOption(option.Value.(string), "日志文件保留数量")
+		if err != nil {
+			common.ApiErrorMsg(c, err.Error())
+			return
+		}
+		option.Value = normalized
 	case "GitHubOAuthEnabled":
 		if option.Value == "true" && common.GitHubClientId == "" {
 			c.JSON(http.StatusOK, gin.H{

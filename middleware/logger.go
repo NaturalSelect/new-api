@@ -18,6 +18,16 @@ func RouteTag(tag string) gin.HandlerFunc {
 
 func SetUpLogger(server *gin.Engine) {
 	server.Use(gin.LoggerWithFormatter(func(param gin.LogFormatterParams) string {
+		level := common.LogInfo
+		switch {
+		case param.StatusCode >= 500:
+			level = common.LogError
+		case param.StatusCode >= 400:
+			level = common.LogWarn
+		}
+		if !common.ShouldLog(level) {
+			return ""
+		}
 		var requestID string
 		if param.Keys != nil {
 			requestID, _ = param.Keys[common.RequestIdKey].(string)

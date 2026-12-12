@@ -70,6 +70,9 @@ import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 
+const LOG_LEVELS = ['auto', 'debug', 'info', 'warn', 'error'] as const
+type LogLevel = (typeof LOG_LEVELS)[number]
+
 /**
  * IMPORTANT: react-hook-form 7 interprets dotted `name` strings as nested
  * paths. If we declare the schema with literal flat keys like
@@ -88,6 +91,8 @@ const perfSchema = z.object({
     monitor_cpu_threshold: z.coerce.number().min(0),
     monitor_memory_threshold: z.coerce.number().min(0).max(100),
     monitor_disk_threshold: z.coerce.number().min(0).max(100),
+    log_level: z.enum(LOG_LEVELS),
+    log_max_files: z.coerce.number().int().min(0),
   }),
   perf_metrics_setting: z.object({
     enabled: z.boolean(),
@@ -109,10 +114,18 @@ type FlatPerfDefaults = {
   'performance_setting.monitor_cpu_threshold': number
   'performance_setting.monitor_memory_threshold': number
   'performance_setting.monitor_disk_threshold': number
+  'performance_setting.log_level': LogLevel
+  'performance_setting.log_max_files': number
   'perf_metrics_setting.enabled': boolean
   'perf_metrics_setting.flush_interval': number
   'perf_metrics_setting.bucket_time': 'minute' | '5min' | 'hour'
   'perf_metrics_setting.retention_days': number
+}
+
+const LOG_MAX_FILES_KEY = 'performance_setting.log_max_files' as const
+
+function needsLogCleanupConfirm(previous: number, next: number): boolean {
+  return next > 0 && (previous === 0 || next < previous)
 }
 
 const buildFormDefaults = (defaults: FlatPerfDefaults): PerfFormInput => ({
@@ -130,6 +143,8 @@ const buildFormDefaults = (defaults: FlatPerfDefaults): PerfFormInput => ({
       defaults['performance_setting.monitor_memory_threshold'],
     monitor_disk_threshold:
       defaults['performance_setting.monitor_disk_threshold'],
+    log_level: defaults['performance_setting.log_level'],
+    log_max_files: defaults['performance_setting.log_max_files'],
   },
   perf_metrics_setting: {
     enabled: defaults['perf_metrics_setting.enabled'],
@@ -156,12 +171,15 @@ const normalizeFormValues = (values: PerfFormValues): FlatPerfDefaults => ({
     values.performance_setting.monitor_memory_threshold,
   'performance_setting.monitor_disk_threshold':
     values.performance_setting.monitor_disk_threshold,
+  'performance_setting.log_level': values.performance_setting.log_level,
   'perf_metrics_setting.enabled': values.perf_metrics_setting.enabled,
   'perf_metrics_setting.flush_interval':
     values.perf_metrics_setting.flush_interval,
   'perf_metrics_setting.bucket_time': values.perf_metrics_setting.bucket_time,
   'perf_metrics_setting.retention_days':
     values.perf_metrics_setting.retention_days,
+  // NOTE: Save the limit last so an earlier failure cannot trigger file deletion.
+  [LOG_MAX_FILES_KEY]: values.performance_setting.log_max_files,
 })
 
 function formatBytes(bytes: number, decimals = 2): string {
@@ -229,10 +247,22 @@ export function PerformanceSection(props: Props) {
   const [logCleanupMode, setLogCleanupMode] = useState('by_count')
   const [logCleanupValue, setLogCleanupValue] = useState(10)
   const [logCleanupLoading, setLogCleanupLoading] = useState(false)
+  const [pendingSave, setPendingSave] = useState<FlatPerfDefaults | null>(null)
 
   const formDefaults = useMemo(
     () => buildFormDefaults(props.defaultValues),
     [props.defaultValues]
+  )
+
+  const logLevelItems = useMemo(
+    () => [
+      { value: 'auto', label: t('Auto') },
+      { value: 'debug', label: t('Debug') },
+      { value: 'info', label: t('Info') },
+      { value: 'warn', label: t('Warn') },
+      { value: 'error', label: t('Error') },
+    ],
+    [t]
   )
 
   const form = useForm<PerfFormInput, unknown, PerfFormValues>({
@@ -276,28 +306,52 @@ export function PerformanceSection(props: Props) {
     fetchLogInfo()
   }, [fetchStats, fetchLogInfo])
 
-  const onSubmit = async (values: PerfFormValues) => {
-    const normalized = normalizeFormValues(values)
+  const saveChanges = async (normalized: FlatPerfDefaults) => {
     const changedKeys = (
       Object.keys(normalized) as Array<keyof FlatPerfDefaults>
     ).filter((key) => normalized[key] !== baselineRef.current[key])
-
     if (changedKeys.length === 0) {
       toast.info(t('No changes to save'))
       return
     }
 
     for (const key of changedKeys) {
-      await updateOption.mutateAsync({
-        key,
-        value: normalized[key],
-      })
+      try {
+        const res = await updateOption.mutateAsync({
+          key,
+          value: normalized[key],
+        })
+        if (!res.success) return
+      } catch {
+        return
+      }
+      baselineRef.current = { ...baselineRef.current, [key]: normalized[key] }
+      baselineSerializedRef.current = JSON.stringify(baselineRef.current)
     }
 
-    baselineRef.current = normalized
-    baselineSerializedRef.current = JSON.stringify(normalized)
     form.reset(buildFormDefaults(normalized))
     fetchStats()
+    fetchLogInfo()
+  }
+
+  const onSubmit = async (values: PerfFormValues) => {
+    const normalized = normalizeFormValues(values)
+    if (
+      needsLogCleanupConfirm(
+        baselineRef.current[LOG_MAX_FILES_KEY],
+        normalized[LOG_MAX_FILES_KEY]
+      )
+    ) {
+      setPendingSave(normalized)
+      return
+    }
+
+    await saveChanges(normalized)
+  }
+
+  const confirmLogLimitSave = async () => {
+    setPendingSave(null)
+    if (pendingSave) await saveChanges(pendingSave)
   }
 
   const clearDiskCache = async () => {
@@ -368,6 +422,7 @@ export function PerformanceSection(props: Props) {
   const diskEnabled = form.watch('performance_setting.disk_cache_enabled')
   const monitorEnabled = form.watch('performance_setting.monitor_enabled')
   const perfMetricsEnabled = form.watch('perf_metrics_setting.enabled')
+  const logDirMissing = logInfo?.enabled === false
   const maxCacheSizeRaw = form.watch(
     'performance_setting.disk_cache_max_size_mb'
   )
@@ -714,22 +769,113 @@ export function PerformanceSection(props: Props) {
               )}
             />
           </div>
+
+          <Separator />
+
+          <div>
+            <h4 className='font-medium'>{t('Server Log Management')}</h4>
+            <p className='text-muted-foreground mt-1 text-xs'>
+              {t(
+                'Manage server log files. Log files accumulate over time; regular cleanup is recommended to free disk space.'
+              )}
+            </p>
+          </div>
+
+          <div className='grid grid-cols-1 gap-4 md:grid-cols-2'>
+            <FormField
+              control={form.control}
+              name='performance_setting.log_level'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Server log level')}</FormLabel>
+                  <Select
+                    items={logLevelItems}
+                    value={field.value}
+                    onValueChange={field.onChange}
+                  >
+                    <FormControl>
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                    </FormControl>
+                    <SelectContent alignItemWithTrigger={false}>
+                      <SelectGroup>
+                        {logLevelItems.map((item) => (
+                          <SelectItem key={item.value} value={item.value}>
+                            {item.label}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                  <FormDescription>
+                    {t(
+                      'Minimum level for the server console and log files. Auto follows the DEBUG environment variable. Database usage logs are not affected.'
+                    )}
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <FormField
+              control={form.control}
+              name='performance_setting.log_max_files'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Max log files')}</FormLabel>
+                  <FormControl>
+                    <Input
+                      type='number'
+                      min={0}
+                      step={1}
+                      {...safeNumberFieldProps(field)}
+                      disabled={logDirMissing}
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t(
+                      '0 means unlimited. Includes the current file; the oldest files are deleted automatically on save, at startup, and on rotation.'
+                    )}
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+          </div>
         </SettingsForm>
       </Form>
 
-      <Separator />
+      <AlertDialog
+        open={pendingSave !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingSave(null)
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t('Confirm automatic log cleanup?')}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t(
+                'After saving, only the newest {{value}} log files (including the current file) are kept. Older files beyond this limit are permanently deleted immediately.',
+                { value: pendingSave?.[LOG_MAX_FILES_KEY] }
+              )}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('Cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              variant='destructive'
+              onClick={confirmLogLimitSave}
+            >
+              {t('Confirm')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
-      {/* Server Log Management */}
       <div className='space-y-4'>
-        <div>
-          <h4 className='font-medium'>{t('Server Log Management')}</h4>
-          <p className='text-muted-foreground mt-1 text-xs'>
-            {t(
-              'Manage server log files. Log files accumulate over time; regular cleanup is recommended to free disk space.'
-            )}
-          </p>
-        </div>
-
         {logInfo === null ? null : logInfo.enabled ? (
           <div className='space-y-4'>
             <div className='rounded-lg border p-4'>

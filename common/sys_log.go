@@ -4,17 +4,71 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
 )
 
-// LogWriterMu protects concurrent access to gin.DefaultWriter/gin.DefaultErrorWriter
-// during log file rotation. Acquire RLock when reading/writing through the writers,
-// acquire Lock when swapping writers and closing old files.
+type LogLevel int32
+
+const (
+	logAuto LogLevel = iota
+	LogDebug
+	LogInfo
+	LogWarn
+	LogError
+)
+
+func (level LogLevel) String() string {
+	return [...]string{"AUTO", "DEBUG", "INFO", "WARN", "ERR"}[level]
+}
+
+func ParseLogLevel(value string) (LogLevel, bool) {
+	switch value {
+	case "auto":
+		return logAuto, true
+	case "debug":
+		return LogDebug, true
+	case "info":
+		return LogInfo, true
+	case "warn":
+		return LogWarn, true
+	case "error":
+		return LogError, true
+	default:
+		return logAuto, false
+	}
+}
+
+var minLogLevel atomic.Int32
+var logMaxFiles atomic.Int64
+
+func SetLogConfig(level string, maxFiles int) {
+	minimum, _ := ParseLogLevel(level)
+	minLogLevel.Store(int32(minimum))
+	logMaxFiles.Store(int64(maxFiles))
+}
+
+func LogMaxFiles() int {
+	return int(logMaxFiles.Load())
+}
+
+func ShouldLog(level LogLevel) bool {
+	minimum := LogLevel(minLogLevel.Load())
+	if minimum == logAuto {
+		return level >= LogInfo || DebugEnabled
+	}
+	return level >= minimum
+}
+
+// NOTE: Gin writers can be replaced during startup and in tests.
 var LogWriterMu sync.RWMutex
 
 func SysLog(s string) {
+	if !ShouldLog(LogInfo) {
+		return
+	}
 	t := time.Now()
 	LogWriterMu.RLock()
 	_, _ = fmt.Fprintf(gin.DefaultWriter, "[SYS] %v | %s \n", t.Format("2006/01/02 - 15:04:05"), s)
@@ -37,6 +91,9 @@ func FatalLog(v ...any) {
 }
 
 func LogStartupSuccess(startTime time.Time, port string) {
+	if !ShouldLog(LogInfo) {
+		return
+	}
 	duration := time.Since(startTime)
 	durationMs := duration.Milliseconds()
 

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 
@@ -159,7 +160,8 @@ func DeleteHistoryLogs(c *gin.Context) {
 		})
 		return
 	}
-	count, err := model.DeleteOldLog(c.Request.Context(), targetTimestamp, 100)
+	// NOTE: History cleanup can outlast the HTTP request timeout.
+	count, err := model.DeleteOldLog(context.Background(), targetTimestamp, 100)
 	if err != nil {
 		common.ApiError(c, err)
 		return

@@ -278,26 +278,38 @@ func updateChannelDeepSeekBalance(channel *model.Channel) (float64, error) {
 	if err != nil {
 		return 0, err
 	}
-	index := -1
-	for i, balanceInfo := range response.BalanceInfos {
-		if balanceInfo.Currency == "CNY" || balanceInfo.Currency == "USD" {
-			index = i
-			break
-		}
-	}
-	if index == -1 {
-		return 0, errors.New("currency CNY or USD not found")
-	}
-	balanceInfo := response.BalanceInfos[index]
-	balance, err := strconv.ParseFloat(balanceInfo.TotalBalance, 64)
+	balance, err := response.balanceUSD(operation_setting.Price)
 	if err != nil {
 		return 0, err
 	}
-	if balanceInfo.Currency == "CNY" {
-		balance = decimal.NewFromFloat(balance).Div(decimal.NewFromFloat(operation_setting.Price)).InexactFloat64()
-	}
 	channel.UpdateBalance(balance)
 	return balance, nil
+}
+
+func (response DeepSeekUsageResponse) balanceUSD(cnyPerUSD float64) (float64, error) {
+	total := decimal.Zero
+	found := false
+	for _, info := range response.BalanceInfos {
+		if info.Currency != "CNY" && info.Currency != "USD" {
+			continue
+		}
+		amount, err := decimal.NewFromString(info.TotalBalance)
+		if err != nil {
+			return 0, fmt.Errorf("invalid %s total_balance: %w", info.Currency, err)
+		}
+		if info.Currency == "CNY" && !amount.IsZero() {
+			if cnyPerUSD <= 0 {
+				return 0, errors.New("CNY per USD must be positive")
+			}
+			amount = amount.Div(decimal.NewFromFloat(cnyPerUSD))
+		}
+		total = total.Add(amount)
+		found = true
+	}
+	if !found {
+		return 0, errors.New("currency CNY or USD not found")
+	}
+	return total.InexactFloat64(), nil
 }
 
 func updateChannelAIGC2DBalance(channel *model.Channel) (float64, error) {

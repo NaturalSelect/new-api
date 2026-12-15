@@ -13,11 +13,12 @@ import (
 
 func SetRelayRouter(router *gin.Engine) {
 	router.Use(middleware.CORS())
-	router.Use(middleware.DecompressRequestMiddleware())
-	router.Use(middleware.BodyStorageCleanup()) // 清理请求体存储
-	router.Use(middleware.StatsMiddleware())
+	relay := router.Group("", middleware.BlockClaudeCode())
+	relay.Use(middleware.DecompressRequestMiddleware())
+	relay.Use(middleware.BodyStorageCleanup()) // 清理请求体存储
+	relay.Use(middleware.StatsMiddleware())
 	// https://platform.openai.com/docs/api-reference/introduction
-	modelsRouter := router.Group("/v1/models")
+	modelsRouter := relay.Group("/v1/models")
 	modelsRouter.Use(middleware.RouteTag("relay"))
 	modelsRouter.Use(middleware.TokenAuth())
 	{
@@ -42,7 +43,7 @@ func SetRelayRouter(router *gin.Engine) {
 		})
 	}
 
-	geminiRouter := router.Group("/v1beta/models")
+	geminiRouter := relay.Group("/v1beta/models")
 	geminiRouter.Use(middleware.RouteTag("relay"))
 	geminiRouter.Use(middleware.TokenAuth())
 	{
@@ -51,7 +52,7 @@ func SetRelayRouter(router *gin.Engine) {
 		})
 	}
 
-	geminiCompatibleRouter := router.Group("/v1beta/openai/models")
+	geminiCompatibleRouter := relay.Group("/v1beta/openai/models")
 	geminiCompatibleRouter.Use(middleware.RouteTag("relay"))
 	geminiCompatibleRouter.Use(middleware.TokenAuth())
 	{
@@ -60,7 +61,7 @@ func SetRelayRouter(router *gin.Engine) {
 		})
 	}
 
-	playgroundRouter := router.Group("/pg")
+	playgroundRouter := relay.Group("/pg")
 	playgroundRouter.Use(middleware.RouteTag("relay"))
 	playgroundRouter.Use(middleware.TrafficCapture())
 	playgroundRouter.Use(middleware.SystemPerformanceCheck())
@@ -70,7 +71,7 @@ func SetRelayRouter(router *gin.Engine) {
 		playgroundRouter.POST("/images/generations", controller.PlaygroundImage)
 		playgroundRouter.POST("/images/edits", controller.PlaygroundImage)
 	}
-	relayV1Router := router.Group("/v1")
+	relayV1Router := relay.Group("/v1")
 	relayV1Router.Use(middleware.RouteTag("relay"))
 	relayV1Router.Use(middleware.TrafficCapture())
 	relayV1Router.Use(middleware.SystemPerformanceCheck())
@@ -87,7 +88,7 @@ func SetRelayRouter(router *gin.Engine) {
 	}
 	// NOTE: The model is only known from the first frame, so the handshake skips channel selection and
 	// rate limits; each frame is replayed through the full POST /v1/responses chain via the router.
-	responsesSocketRouter := router.Group("/v1")
+	responsesSocketRouter := relay.Group("/v1")
 	responsesSocketRouter.Use(middleware.RouteTag("relay"))
 	responsesSocketRouter.Use(middleware.TrafficCaptureSocketHandshake())
 	responsesSocketRouter.Use(middleware.SystemPerformanceCheck())
@@ -193,7 +194,7 @@ func SetRelayRouter(router *gin.Engine) {
 	// NOTE: async task relays (Midjourney, Suno, video) are intentionally not exposed.
 
 	// The vendor-prefixed route lets another gateway use this one as a TypeSafe upstream.
-	typeSafeRouter := router.Group("/typesafe/v1")
+	typeSafeRouter := relay.Group("/typesafe/v1")
 	typeSafeRouter.Use(middleware.RouteTag("relay"))
 	typeSafeRouter.Use(middleware.TrafficCapture())
 	typeSafeRouter.Use(middleware.SystemPerformanceCheck())
@@ -207,7 +208,7 @@ func SetRelayRouter(router *gin.Engine) {
 		})
 	}
 
-	relayGeminiRouter := router.Group("/v1beta")
+	relayGeminiRouter := relay.Group("/v1beta")
 	// :countTokens is not implemented. Answer it like an unregistered route
 	// before auth/channel selection instead of silently relaying it as
 	// generateContent (#7283).

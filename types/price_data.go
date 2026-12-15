@@ -1,11 +1,26 @@
 package types
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/QuantumNous/new-api/common"
+)
 
 type GroupRatioInfo struct {
 	GroupRatio        float64
 	GroupSpecialRatio float64
 	HasSpecialRatio   bool
+}
+
+func (g GroupRatioInfo) PerCallQuota(modelPrice float64) int {
+	return int(modelPrice * common.QuotaPerUnit * g.GroupRatio)
+}
+
+func (g GroupRatioInfo) ValidatePerCallQuota(quota int) error {
+	if g.GroupRatio != 0 && quota < 1 {
+		return fmt.Errorf("per-call price must cover at least one quota unit in this group")
+	}
+	return nil
 }
 
 type PriceData struct {

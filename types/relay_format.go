@@ -15,6 +15,7 @@ const (
 	RelayFormatEmbedding                             = "embedding"
 	RelayFormatTypeSafe                              = "typesafe"
 	RelayFormatGeminiDecision                        = "gemini_decision"
+	RelayFormatDeepSeekSearch                        = "deepseek_search"
 
 	RelayFormatTask    = "task"
 	RelayFormatMjProxy = "mj_proxy"

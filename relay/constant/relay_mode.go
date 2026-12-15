@@ -3,6 +3,8 @@ package constant
 import (
 	"net/http"
 	"strings"
+
+	"github.com/QuantumNous/new-api/constant"
 )
 
 const (
@@ -56,9 +58,13 @@ const (
 	RelayModeTypeSafeSystemOne
 
 	RelayModeGeminiDecision
+	RelayModeDeepSeekSearch
 )
 
 func Path2RelayMode(path string) int {
+	if path == constant.DeepSeekSearchPath {
+		return RelayModeDeepSeekSearch
+	}
 	relayMode := RelayModeUnknown
 	if strings.HasPrefix(path, "/v1/chat/completions") || strings.HasPrefix(path, "/pg/chat/completions") {
 		relayMode = RelayModeChatCompletions

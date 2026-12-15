@@ -154,6 +154,39 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 	return nil
 }
 
+func PostDeepSeekSearchConsumeQuota(ctx *gin.Context, info *relaycommon.RelayInfo, resultCount int) error {
+	price := info.PriceData
+	quota := price.Quota
+	content := fmt.Sprintf("DeepSeek 搜索，返回 %d 条结果", resultCount)
+	if resultCount == 0 {
+		quota = 0
+		content = "DeepSeek 搜索无结果，不计费"
+	}
+	if err := SettleBilling(ctx, info, quota); err != nil {
+		return err
+	}
+	model.UpdateUserUsedQuotaAndRequestCount(info.UserId, quota)
+	model.UpdateChannelUsedQuota(info.ChannelId, quota)
+
+	group := price.GroupRatioInfo
+	other := GenerateTextOtherInfo(ctx, info, 0, group.GroupRatio, 0, 0, 0, price.ModelPrice, group.GroupSpecialRatio)
+	other["result_count"] = resultCount
+	other["pre_consumed_quota"] = info.FinalPreConsumedQuota
+	other["refunded_quota"] = max(info.FinalPreConsumedQuota-quota, 0)
+	model.RecordConsumeLog(ctx, info.UserId, model.RecordConsumeLogParams{
+		ChannelId:      info.ChannelId,
+		ModelName:      info.OriginModelName,
+		TokenName:      ctx.GetString("token_name"),
+		Quota:          quota,
+		Content:        content,
+		TokenId:        info.TokenId,
+		UseTimeSeconds: int(time.Since(info.StartTime).Seconds()),
+		Group:          info.UsingGroup,
+		Other:          other,
+	})
+	return nil
+}
+
 func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, modelName string,
 	usage *dto.RealtimeUsage, extraContent string) {
 

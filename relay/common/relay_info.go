@@ -633,6 +633,9 @@ func GenRelayInfo(c *gin.Context, relayFormat types.RelayFormat, request dto.Req
 			break
 		}
 		err = errors.New("request is not a TypeSafeRequest")
+	case types.RelayFormatDeepSeekSearch:
+		info = genBaseRelayInfo(c, request)
+		info.RelayFormat = relayFormat
 	case types.RelayFormatGeminiDecision:
 		if request, ok := request.(*dto.GeminiDecisionRequest); ok {
 			info = GenRelayInfoGeminiDecision(c, request)

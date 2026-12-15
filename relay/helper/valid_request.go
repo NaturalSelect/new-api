@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
@@ -43,6 +44,18 @@ func GetAndValidateRequest(c *gin.Context, format types.RelayFormat) (request dt
 		request, err = GetAndValidateEmbeddingRequest(c, relayMode)
 	case types.RelayFormatRerank:
 		request, err = GetAndValidateRerankRequest(c)
+	case types.RelayFormatDeepSeekSearch:
+		if c.ContentType() != gin.MIMEJSON {
+			return nil, errors.New("DeepSeek search requires application/json")
+		}
+		search := &dto.DeepSeekSearchRequest{}
+		if err := common.UnmarshalBodyReusable(c, search); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(search.Query) == "" || utf8.RuneCountInString(search.Query) > 128 {
+			return nil, errors.New("query must contain 1 to 128 characters and cannot be blank")
+		}
+		request = search
 	case types.RelayFormatTypeSafe:
 		request, err = dto.ParseTypeSafeRequest(c)
 	case types.RelayFormatGeminiDecision:

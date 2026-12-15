@@ -78,6 +78,25 @@ func newTypeSafeModelContext(t *testing.T, path, contentType string, body []byte
 	return c
 }
 
+func TestDeepSeekSearchModelRouting(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	for _, body := range []string{`{"query":"test"}`, `{"query":"test","model":"deepseek-chat","group":"other"}`} {
+		c := newTypeSafeModelContext(t, "/v1/tools/search", "application/json", []byte(body))
+		request, selectChannel, err := getModelRequest(c)
+		require.NoError(t, err)
+		require.True(t, selectChannel)
+		require.Equal(t, ModelRequest{Model: "deepseek-search"}, *request)
+		c.Set("token_model_limit_enabled", true)
+		c.Set("token_model_limit", map[string]bool{"deepseek-chat": true})
+		Distribute()(c)
+		require.Equal(t, http.StatusForbidden, c.Writer.Status())
+	}
+	c := newTypeSafeModelContext(t, "/v1/chat/completions", "application/json", []byte(`{"model":"deepseek-search"}`))
+	defer common.CleanupBodyStorage(c)
+	_, _, err := getModelRequest(c)
+	require.ErrorContains(t, err, "/v1/tools/search")
+}
+
 func TestGetModelRequestTypeSafe(t *testing.T) {
 	const jsonBody = `{"state":{"z":1,"a":2},"model":"jev-latest","questions":{"q":{"type":"noul"}}}`
 

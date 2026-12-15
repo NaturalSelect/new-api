@@ -3,6 +3,12 @@ package constant
 type EndpointType string
 
 const (
+	DeepSeekSearchModel                     = "deepseek-search"
+	DeepSeekSearchPath                      = "/v1/tools/search"
+	EndpointTypeDeepSeekSearch EndpointType = DeepSeekSearchModel
+)
+
+const (
 	EndpointTypeOpenAI                EndpointType = "openai"
 	EndpointTypeOpenAIResponse        EndpointType = "openai-response"
 	EndpointTypeOpenAIResponseCompact EndpointType = "openai-response-compact"

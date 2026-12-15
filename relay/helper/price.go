@@ -74,8 +74,11 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 
 	groupRatioInfo := HandleGroupRatio(c, info)
 
-	// Check if this model uses tiered_expr billing
-	if billing_setting.GetBillingMode(info.OriginModelName) == billing_setting.BillingModeTieredExpr {
+	tiered := billing_setting.GetBillingMode(info.OriginModelName) == billing_setting.BillingModeTieredExpr
+	if info.RelayFormat == types.RelayFormatDeepSeekSearch && (tiered || !usePrice || modelPrice <= 0) {
+		return types.PriceData{}, fmt.Errorf("请为 %s 配置正数的按次单价 / %s requires a positive per-call price", info.OriginModelName, info.OriginModelName)
+	}
+	if tiered {
 		return modelPriceHelperTiered(c, info, promptTokens, meta, groupRatioInfo)
 	}
 
@@ -122,7 +125,12 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 		if meta.ImagePriceRatio != 0 {
 			modelPrice = modelPrice * meta.ImagePriceRatio
 		}
-		preConsumedQuota = int(modelPrice * common.QuotaPerUnit * groupRatioInfo.GroupRatio)
+		preConsumedQuota = groupRatioInfo.PerCallQuota(modelPrice)
+		if info.RelayFormat == types.RelayFormatDeepSeekSearch {
+			if err := groupRatioInfo.ValidatePerCallQuota(preConsumedQuota); err != nil {
+				return types.PriceData{}, err
+			}
+		}
 	}
 
 	// check if free model pre-consume is disabled
@@ -199,7 +207,7 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (types
 	freeModel := false
 
 	if usePrice {
-		quota = int(modelPrice * common.QuotaPerUnit * groupRatioInfo.GroupRatio)
+		quota = groupRatioInfo.PerCallQuota(modelPrice)
 		if !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume {
 			if groupRatioInfo.GroupRatio == 0 || modelPrice == 0 {
 				quota = 0

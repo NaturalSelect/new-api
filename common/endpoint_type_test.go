@@ -8,6 +8,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestDeepSeekSearchEndpoint(t *testing.T) {
+	require.Equal(t, []constant.EndpointType{constant.EndpointTypeDeepSeekSearch}, GetEndpointTypesByChannelType(constant.ChannelTypeDeepSeek, "deepseek-search"))
+	require.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAI}, GetEndpointTypesByChannelType(constant.ChannelTypeDeepSeek, "deepseek-chat"))
+	require.Empty(t, GetEndpointTypesByChannelType(constant.ChannelTypeOpenAI, "deepseek-search"))
+	endpoint, ok := GetDefaultEndpointInfo(constant.EndpointTypeDeepSeekSearch)
+	require.True(t, ok)
+	require.Equal(t, EndpointInfo{Path: "/v1/tools/search", Method: "POST"}, endpoint)
+}
+
 func TestGetEndpointTypesByChannelTypeGeminiSpecialModels(t *testing.T) {
 	tests := []struct {
 		name        string

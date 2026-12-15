@@ -309,6 +309,9 @@ func isTypeSafeSystemOnePath(path string) bool {
 }
 
 func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
+	if c.Request.URL.Path == constant.DeepSeekSearchPath {
+		return &ModelRequest{Model: constant.DeepSeekSearchModel}, true, nil
+	}
 	var modelRequest ModelRequest
 	shouldSelectChannel := true
 	var err error
@@ -482,6 +485,9 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 		}
 	}
 
+	if modelRequest.Model == constant.DeepSeekSearchModel {
+		return nil, false, fmt.Errorf("%s is only available at %s", modelRequest.Model, constant.DeepSeekSearchPath)
+	}
 	if strings.HasPrefix(c.Request.URL.Path, "/v1/responses/compact") && modelRequest.Model != "" {
 		modelRequest.Model = ratio_setting.WithCompactModelSuffix(modelRequest.Model)
 	}

@@ -59,11 +59,15 @@ const (
 
 	RelayModeGeminiDecision
 	RelayModeDeepSeekSearch
+	RelayModeDeepSeekFetch
 )
 
 func Path2RelayMode(path string) int {
-	if path == constant.DeepSeekSearchPath {
+	switch path {
+	case constant.DeepSeekSearchPath:
 		return RelayModeDeepSeekSearch
+	case constant.DeepSeekFetchPath:
+		return RelayModeDeepSeekFetch
 	}
 	relayMode := RelayModeUnknown
 	if strings.HasPrefix(path, "/v1/chat/completions") || strings.HasPrefix(path, "/pg/chat/completions") {

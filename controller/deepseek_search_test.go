@@ -32,16 +32,16 @@ func TestDeepSeekSearchCrossGroupReservation(t *testing.T) {
 		UserSetting: dto.UserSetting{BillingPreference: "wallet_only"},
 		PriceData:   types.PriceData{ModelPrice: 0.001, UsePrice: true},
 	}
-	require.Nil(t, service.ReserveDeepSeekSearchQuota(ctx, info))
+	require.Nil(t, service.ReserveDeepSeekToolQuota(ctx, info))
 	require.Nil(t, info.Billing)
 	for _, ratio := range []float64{1, 2, 1} {
 		info.PriceData.GroupRatioInfo.GroupRatio = ratio
-		require.Nil(t, service.ReserveDeepSeekSearchQuota(ctx, info))
+		require.Nil(t, service.ReserveDeepSeekToolQuota(ctx, info))
 		require.Equal(t, int(500*ratio), info.PriceData.Quota)
 	}
 	require.Equal(t, 1000, info.Billing.GetPreConsumedQuota())
 	info.PriceData.GroupRatioInfo.GroupRatio = 20
-	apiErr := service.ReserveDeepSeekSearchQuota(ctx, info)
+	apiErr := service.ReserveDeepSeekToolQuota(ctx, info)
 	require.NotNil(t, apiErr)
 	require.Equal(t, http.StatusForbidden, apiErr.StatusCode)
 	require.NoError(t, service.SettleBilling(ctx, info, 0))
@@ -68,11 +68,14 @@ func TestDeepSeekSearchRelay(t *testing.T) {
 	if service.GetHttpClient() == nil {
 		service.InitHttpClient()
 	}
-	const request = `{ "query":"private-query", "count":50, "need_content":false, "ori_question":null, "future":0 }`
+	const fetchRequest = `{ "url":"https://private-host.test/page?key=private-token", "future":false }`
+	const page = `{ "title":"private-title", "content":"# private-body", "extra":true }`
+	const searchRequest = `{ "query":"private-query", "count":50, "need_content":false, "ori_question":null, "future":0 }`
 	const hit = `{ "results":[{"title":"private-result"}], "extra":true }`
 	const empty = `{"results":[]}`
 	for _, tc := range []struct {
 		name           string
+		fetch          bool
 		response       string
 		upstreamStatus int
 		wantStatus     int
@@ -87,6 +90,20 @@ func TestDeepSeekSearchRelay(t *testing.T) {
 		wrongChannel   bool
 		insufficient   bool
 	}{
+		{name: "fetch page", fetch: true, response: page, wantStatus: 200, calls: 1, count: 1, quota: 750},
+		{name: "fetch double", fetch: true, group: "double", response: page, wantStatus: 200, calls: 1, count: 1, quota: 1500},
+		{name: "fetch free", fetch: true, group: "free", response: page, wantStatus: 200, calls: 1, count: 1},
+		{name: "fetch blank", fetch: true, response: `{"title":"private-title","content":" \n"}`, wantStatus: 200, calls: 1},
+		{name: "fetch subscription", fetch: true, subscription: true, response: `{"title":"","content":"private-body"}`, wantStatus: 200, calls: 1, count: 1, quota: 750},
+		{name: "fetch subscription empty", fetch: true, subscription: true, response: `{"title":"","content":""}`, wantStatus: 200, calls: 1},
+		{name: "fetch search price only", fetch: true, noPrice: true, wantStatus: 400},
+		{name: "fetch tiered", fetch: true, tiered: true, wantStatus: 400},
+		{name: "fetch wrong channel", fetch: true, wrongChannel: true, wantStatus: 500},
+		{name: "fetch malformed", fetch: true, response: `{"title":"private-title","content":null}`, wantStatus: 502, calls: 1},
+		{name: "fetch denied", fetch: true, upstreamStatus: 403, wantStatus: 403, calls: 1},
+		{name: "fetch unavailable", fetch: true, upstreamStatus: 404, wantStatus: 404, calls: 1},
+		{name: "fetch timeout", fetch: true, upstreamStatus: 504, wantStatus: 504, calls: 1},
+		{name: "fetch rate limit retry", fetch: true, upstreamStatus: 429, response: page, wantStatus: 200, calls: 2, count: 1, quota: 750},
 		{name: "hit", response: hit, wantStatus: 200, calls: 1, count: 1, quota: 500},
 		{name: "many hits", response: `{"results":[` + strings.Repeat(`{},`, 49) + `{}]}`, wantStatus: 200, calls: 1, count: 50, quota: 500},
 		{name: "empty", response: empty, wantStatus: 200, calls: 1},
@@ -111,12 +128,21 @@ func TestDeepSeekSearchRelay(t *testing.T) {
 			sqlDB, err := db.DB()
 			require.NoError(t, err)
 			sqlDB.SetMaxOpenConns(1)
-			price := `{"deepseek-search":0.001}`
+			modelName, path, request := constant.DeepSeekSearchModel, constant.DeepSeekSearchPath, searchRequest
+			format, unitQuota := types.RelayFormat(types.RelayFormatDeepSeekSearch), 500
+			if tc.fetch {
+				modelName, path, request = constant.DeepSeekFetchModel, constant.DeepSeekFetchPath, fetchRequest
+				format, unitQuota = types.RelayFormatDeepSeekFetch, 750
+			}
+			price := `{"deepseek-search":0.001,"deepseek-fetch":0.0015}`
 			if tc.noPrice {
 				price = `{}`
+				if tc.fetch {
+					price = `{"deepseek-search":0.001}`
+				}
 			}
 			if tc.tiered {
-				withTieredBillingConfig(t, map[string]string{constant.DeepSeekSearchModel: "tiered_expr"}, map[string]string{constant.DeepSeekSearchModel: `tier("base", p * 3)`})
+				withTieredBillingConfig(t, map[string]string{modelName: "tiered_expr"}, map[string]string{modelName: `tier("base", p * 3)`})
 			}
 			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(price))
 			balance := billingTestUserQuota
@@ -144,7 +170,7 @@ func TestDeepSeekSearchRelay(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				attempt := calls.Add(1)
 				assert.Equal(t, "POST", r.Method)
-				assert.Equal(t, "/v1/tools/search", r.URL.Path)
+				assert.Equal(t, path, r.URL.Path)
 				assert.Equal(t, "Bearer upstream-key", r.Header.Get("Authorization"))
 				body, err := io.ReadAll(r.Body)
 				assert.NoError(t, err)
@@ -152,7 +178,7 @@ func TestDeepSeekSearchRelay(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				if attempt == 1 && tc.upstreamStatus != 0 {
 					w.WriteHeader(tc.upstreamStatus)
-					_, _ = io.WriteString(w, `{"error":{"message":"invalid private-query"}}`)
+					_, _ = io.WriteString(w, `{"error":{"message":"invalid private-query https://private-host.test"}}`)
 					return
 				}
 				w.Header().Set("X-Request-Id", "search-id")
@@ -161,7 +187,7 @@ func TestDeepSeekSearchRelay(t *testing.T) {
 			defer server.Close()
 			recorder := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(recorder)
-			c.Request = httptest.NewRequest(http.MethodPost, constant.DeepSeekSearchPath, strings.NewReader(request))
+			c.Request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(request))
 			c.Request.Header.Set("Content-Type", "application/json")
 			c.Request.Header.Set("Authorization", "Bearer client-token")
 			defer common.CleanupBodyStorage(c)
@@ -177,8 +203,8 @@ func TestDeepSeekSearchRelay(t *testing.T) {
 			c.Set("channel_key", channel.Key)
 			c.Set("channel_setting", dto.ChannelSettings{RetryOn429: 1})
 			c.Set("base_url", server.URL+"/")
-			c.Set("original_model", constant.DeepSeekSearchModel)
-			Relay(c, types.RelayFormatDeepSeekSearch)
+			c.Set("original_model", modelName)
+			Relay(c, format)
 			require.Equal(t, tc.wantStatus, recorder.Code, recorder.Body.String())
 			require.Equal(t, tc.calls, calls.Load())
 			walletCharge := tc.quota
@@ -205,6 +231,9 @@ func TestDeepSeekSearchRelay(t *testing.T) {
 				require.NotContains(t, entry.Content+entry.Other, channel.Key)
 			}
 			if tc.wantStatus != 200 {
+				if tc.fetch {
+					require.NotContains(t, recorder.Body.String(), "private-")
+				}
 				require.Zero(t, user.RequestCount)
 				if tc.calls > 0 || tc.wrongChannel {
 					require.Len(t, logs, 1)
@@ -222,16 +251,19 @@ func TestDeepSeekSearchRelay(t *testing.T) {
 			}
 			entry := logs[len(logs)-1]
 			require.Equal(t, model.LogTypeConsume, entry.Type)
-			require.Equal(t, constant.DeepSeekSearchModel, entry.ModelName)
+			require.Equal(t, modelName, entry.ModelName)
+			if tc.fetch {
+				require.Contains(t, entry.Content, "网页抓取")
+			}
 			require.Equal(t, tc.quota, entry.Quota)
 			require.Equal(t, "search-id", entry.UpstreamRequestId)
 			require.Zero(t, entry.PromptTokens+entry.CompletionTokens)
 			var other map[string]any
 			require.NoError(t, common.UnmarshalJsonStr(entry.Other, &other))
-			require.Equal(t, constant.DeepSeekSearchPath, other["request_path"])
+			require.Equal(t, path, other["request_path"])
 			require.EqualValues(t, tc.count, other["result_count"])
 			if tc.count == 0 {
-				require.EqualValues(t, 500, other["refunded_quota"])
+				require.EqualValues(t, unitQuota, other["refunded_quota"])
 			}
 			if tc.trusted {
 				require.Zero(t, other["pre_consumed_quota"])

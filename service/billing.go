@@ -26,7 +26,7 @@ func PreConsumeBilling(c *gin.Context, preConsumedQuota int, relayInfo *relaycom
 	return nil
 }
 
-func ReserveDeepSeekSearchQuota(ctx *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
+func ReserveDeepSeekToolQuota(ctx *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
 	// NOTE: A retry can select a different group, including a paid group after a free one.
 	price := &info.PriceData
 	price.Quota = price.GroupRatioInfo.PerCallQuota(price.ModelPrice)
@@ -40,7 +40,7 @@ func ReserveDeepSeekSearchQuota(ctx *gin.Context, info *relaycommon.RelayInfo) *
 		return PreConsumeBilling(ctx, price.Quota, info)
 	}
 	if info.BillingSource == BillingSourceWallet && price.Quota > info.UserQuota {
-		return types.NewErrorWithStatusCode(fmt.Errorf("insufficient balance for this search group"), types.ErrorCodeInsufficientUserQuota, http.StatusForbidden, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+		return types.NewErrorWithStatusCode(fmt.Errorf("insufficient balance for this DeepSeek tool group"), types.ErrorCodeInsufficientUserQuota, http.StatusForbidden, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
 	}
 	if err := info.Billing.Reserve(price.Quota); err != nil {
 		return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())

@@ -154,13 +154,24 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 	return nil
 }
 
-func PostDeepSeekSearchConsumeQuota(ctx *gin.Context, info *relaycommon.RelayInfo, resultCount int) error {
+func deepSeekToolLogContent(format types.RelayFormat, resultCount int) string {
+	if format == types.RelayFormatDeepSeekFetch {
+		if resultCount == 0 {
+			return "DeepSeek 网页抓取无正文，不计费"
+		}
+		return "DeepSeek 网页抓取成功"
+	}
+	if resultCount == 0 {
+		return "DeepSeek 搜索无结果，不计费"
+	}
+	return fmt.Sprintf("DeepSeek 搜索，返回 %d 条结果", resultCount)
+}
+
+func PostDeepSeekToolConsumeQuota(ctx *gin.Context, info *relaycommon.RelayInfo, resultCount int) error {
 	price := info.PriceData
 	quota := price.Quota
-	content := fmt.Sprintf("DeepSeek 搜索，返回 %d 条结果", resultCount)
 	if resultCount == 0 {
 		quota = 0
-		content = "DeepSeek 搜索无结果，不计费"
 	}
 	if err := SettleBilling(ctx, info, quota); err != nil {
 		return err
@@ -178,7 +189,7 @@ func PostDeepSeekSearchConsumeQuota(ctx *gin.Context, info *relaycommon.RelayInf
 		ModelName:      info.OriginModelName,
 		TokenName:      ctx.GetString("token_name"),
 		Quota:          quota,
-		Content:        content,
+		Content:        deepSeekToolLogContent(info.RelayFormat, resultCount),
 		TokenId:        info.TokenId,
 		UseTimeSeconds: int(time.Since(info.StartTime).Seconds()),
 		Group:          info.UsingGroup,

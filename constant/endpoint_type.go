@@ -6,7 +6,20 @@ const (
 	DeepSeekSearchModel                     = "deepseek-search"
 	DeepSeekSearchPath                      = "/v1/tools/search"
 	EndpointTypeDeepSeekSearch EndpointType = DeepSeekSearchModel
+	DeepSeekFetchModel                      = "deepseek-fetch"
+	DeepSeekFetchPath                       = "/v1/tools/fetch"
+	EndpointTypeDeepSeekFetch  EndpointType = DeepSeekFetchModel
 )
+
+func DeepSeekToolPath(model string) string {
+	switch model {
+	case DeepSeekSearchModel:
+		return DeepSeekSearchPath
+	case DeepSeekFetchModel:
+		return DeepSeekFetchPath
+	}
+	return ""
+}
 
 const (
 	EndpointTypeOpenAI                EndpointType = "openai"

@@ -62,6 +62,8 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 	switch info.RelayFormat {
 	case types.RelayFormatDeepSeekSearch:
 		return strings.TrimRight(info.ChannelBaseUrl, "/") + constant.DeepSeekSearchPath, nil
+	case types.RelayFormatDeepSeekFetch:
+		return strings.TrimRight(info.ChannelBaseUrl, "/") + constant.DeepSeekFetchPath, nil
 	case types.RelayFormatClaude:
 		return fmt.Sprintf("%s/anthropic/v1/messages", info.ChannelBaseUrl), nil
 	default:

@@ -78,6 +78,31 @@ func newTypeSafeModelContext(t *testing.T, path, contentType string, body []byte
 	return c
 }
 
+func TestDeepSeekFetchModelRouting(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	for _, tc := range []struct {
+		path, body, model, allowed string
+	}{
+		{"/v1/tools/fetch", `{"url":"https://example.test"}`, "deepseek-fetch", "deepseek-search"},
+		{"/v1/tools/fetch", `{"url":"https://example.test","model":"deepseek-search","group":"other"}`, "deepseek-fetch", "deepseek-search"},
+		{"/v1/tools/search", `{"query":"test","model":"deepseek-fetch"}`, "deepseek-search", "deepseek-fetch"},
+	} {
+		c := newTypeSafeModelContext(t, tc.path, "application/json", []byte(tc.body))
+		request, selectChannel, err := getModelRequest(c)
+		require.NoError(t, err)
+		require.True(t, selectChannel)
+		require.Equal(t, ModelRequest{Model: tc.model}, *request)
+		c.Set("token_model_limit_enabled", true)
+		c.Set("token_model_limit", map[string]bool{tc.allowed: true})
+		Distribute()(c)
+		require.Equal(t, http.StatusForbidden, c.Writer.Status())
+	}
+	c := newTypeSafeModelContext(t, "/v1/chat/completions", "application/json", []byte(`{"model":"deepseek-fetch"}`))
+	defer common.CleanupBodyStorage(c)
+	_, _, err := getModelRequest(c)
+	require.ErrorContains(t, err, "/v1/tools/fetch")
+}
+
 func TestDeepSeekSearchModelRouting(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	for _, body := range []string{`{"query":"test"}`, `{"query":"test","model":"deepseek-chat","group":"other"}`} {

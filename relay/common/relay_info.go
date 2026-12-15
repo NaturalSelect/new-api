@@ -633,7 +633,7 @@ func GenRelayInfo(c *gin.Context, relayFormat types.RelayFormat, request dto.Req
 			break
 		}
 		err = errors.New("request is not a TypeSafeRequest")
-	case types.RelayFormatDeepSeekSearch:
+	case types.RelayFormatDeepSeekSearch, types.RelayFormatDeepSeekFetch:
 		info = genBaseRelayInfo(c, request)
 		info.RelayFormat = relayFormat
 	case types.RelayFormatGeminiDecision:

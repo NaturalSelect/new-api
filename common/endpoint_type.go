@@ -17,9 +17,9 @@ func OpenCodeChannelServesSystemOne(channelType int, modelName string) bool {
 
 // GetEndpointTypesByChannelType 获取渠道最优先端点类型（所有的渠道都支持 OpenAI 端点）
 func GetEndpointTypesByChannelType(channelType int, modelName string) []constant.EndpointType {
-	if modelName == constant.DeepSeekSearchModel {
+	if constant.DeepSeekToolPath(modelName) != "" {
 		if channelType == constant.ChannelTypeDeepSeek {
-			return []constant.EndpointType{constant.EndpointTypeDeepSeekSearch}
+			return []constant.EndpointType{constant.EndpointType(modelName)}
 		}
 		return nil
 	}

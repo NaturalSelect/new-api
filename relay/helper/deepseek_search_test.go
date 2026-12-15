@@ -15,6 +15,41 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestDeepSeekFetchValidation(t *testing.T) {
+	const prefix = "https://example.test/"
+	limit := prefix + strings.Repeat("页", 8192-len(prefix))
+	for _, tc := range []struct {
+		body  string
+		valid bool
+	}{
+		{`{}`, false}, {`{"url":null}`, false}, {`{"url":42}`, false}, {`{"url":`, false},
+		{`{"url":""}`, false}, {`{"url":"ftp://example.test/"}`, false},
+		{`{"url":"https:///path"}`, false}, {`{"url":"https://:80"}`, false},
+		{`{"url":"https://private-user:private-pass@example.test"}`, false},
+		{`{"url":"http://private-user@example.test"}`, false},
+		{`{"url":"http://example.test/%zz?private-token"}`, false},
+		{`{"url":"` + limit + `页"}`, false}, {`{"url":"` + limit + `"}`, true},
+		{`{"url":"http://example.test:8080/page?a=b"}`, true},
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, constant.DeepSeekFetchPath, strings.NewReader(tc.body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		req, err := GetAndValidateRequest(c, types.RelayFormatDeepSeekFetch)
+		common.CleanupBodyStorage(c)
+		if !tc.valid {
+			require.Error(t, err)
+			require.NotContains(t, err.Error(), "private-")
+			continue
+		}
+		require.NoError(t, err)
+		require.False(t, req.IsStream(c))
+	}
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, constant.DeepSeekFetchPath, strings.NewReader(`{"url":"https://example.test"}`))
+	_, err := GetAndValidateRequest(c, types.RelayFormatDeepSeekFetch)
+	require.ErrorContains(t, err, "application/json")
+}
+
 func TestDeepSeekSearchValidation(t *testing.T) {
 	for _, tc := range []struct {
 		body  string

@@ -9,6 +9,8 @@ func TestPath2RelayModeSpecialEndpoints(t *testing.T) {
 	}{
 		{path: "/v1/tools/search", want: RelayModeDeepSeekSearch},
 		{path: "/v1/tools/search/other", want: RelayModeUnknown},
+		{path: "/v1/tools/fetch", want: RelayModeDeepSeekFetch},
+		{path: "/v1/tools/fetch/other", want: RelayModeUnknown},
 		{path: "/v1beta/decisions", want: RelayModeGeminiDecision},
 		{path: "/v1beta/models/gemini-2.0-flash:generateContent", want: RelayModeGemini},
 	}

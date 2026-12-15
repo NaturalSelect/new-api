@@ -13,12 +13,12 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func DeepSeekSearchHelper(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
+func DeepSeekToolHelper(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
 	info.InitChannelMeta(c)
 	if info.ApiType != constant.APITypeDeepSeek {
-		return types.NewError(errors.New("DeepSeek search requires a DeepSeek channel"), types.ErrorCodeInvalidApiType)
+		return types.NewError(errors.New("DeepSeek tools require a DeepSeek channel"), types.ErrorCodeInvalidApiType)
 	}
-	if apiErr := service.ReserveDeepSeekSearchQuota(c, info); apiErr != nil {
+	if apiErr := service.ReserveDeepSeekToolQuota(c, info); apiErr != nil {
 		return apiErr
 	}
 	storage, err := common.GetBodyStorage(c)
@@ -39,17 +39,26 @@ func DeepSeekSearchHelper(c *gin.Context, info *relaycommon.RelayInfo) *types.Ne
 		c.Set(common.UpstreamRequestIdKey, id)
 	}
 	if resp.StatusCode != http.StatusOK {
-		apiErr := service.RelayErrorHandler(c.Request.Context(), resp, false)
-		// NOTE: Error and retry logs must not include queries echoed by the upstream.
-		apiErr.SetMessage("DeepSeek search failed: " + resp.Status)
+		var apiErr *types.NewAPIError
+		if info.RelayFormat == types.RelayFormatDeepSeekFetch {
+			apiErr = deepseek.FetchError(resp)
+		} else {
+			apiErr = service.RelayErrorHandler(c.Request.Context(), resp, false)
+			// NOTE: Error and retry logs must not include queries echoed by the upstream.
+			apiErr.SetMessage("DeepSeek search failed: " + resp.Status)
+		}
 		service.ResetStatusCode(apiErr, c.GetString("status_code_mapping"))
 		return apiErr
 	}
-	body, resultCount, err := deepseek.ReadSearchResponse(resp)
+	readResponse := deepseek.ReadSearchResponse
+	if info.RelayFormat == types.RelayFormatDeepSeekFetch {
+		readResponse = deepseek.ReadFetchResponse
+	}
+	body, resultCount, err := readResponse(resp)
 	if err != nil {
 		return types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusBadGateway)
 	}
-	if err := service.PostDeepSeekSearchConsumeQuota(c, info, resultCount); err != nil {
+	if err := service.PostDeepSeekToolConsumeQuota(c, info, resultCount); err != nil {
 		return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
 	}
 	service.IOCopyBytesGracefully(c, resp, body)

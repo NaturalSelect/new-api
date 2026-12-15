@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"strings"
 	"unicode/utf8"
 
@@ -56,6 +57,22 @@ func GetAndValidateRequest(c *gin.Context, format types.RelayFormat) (request dt
 			return nil, errors.New("query must contain 1 to 128 characters and cannot be blank")
 		}
 		request = search
+	case types.RelayFormatDeepSeekFetch:
+		if c.ContentType() != gin.MIMEJSON {
+			return nil, errors.New("DeepSeek fetch requires application/json")
+		}
+		fetch := &dto.DeepSeekFetchRequest{}
+		if err := common.UnmarshalBodyReusable(c, fetch); err != nil {
+			return nil, err
+		}
+		if utf8.RuneCountInString(fetch.URL) > 8192 {
+			return nil, errors.New("url must not exceed 8192 characters")
+		}
+		u, err := url.Parse(fetch.URL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+			return nil, errors.New("url must be an HTTP or HTTPS URL with a host and no credentials")
+		}
+		request = fetch
 	case types.RelayFormatTypeSafe:
 		request, err = dto.ParseTypeSafeRequest(c)
 	case types.RelayFormatGeminiDecision:

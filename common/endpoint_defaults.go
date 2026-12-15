@@ -18,6 +18,7 @@ type EndpointInfo struct {
 // defaultEndpointInfoMap 保存内置端点的默认 Path 与 Method
 var defaultEndpointInfoMap = map[constant.EndpointType]EndpointInfo{
 	constant.EndpointTypeDeepSeekSearch:        {Path: constant.DeepSeekSearchPath, Method: "POST"},
+	constant.EndpointTypeDeepSeekFetch:         {Path: constant.DeepSeekFetchPath, Method: "POST"},
 	constant.EndpointTypeOpenAI:                {Path: "/v1/chat/completions", Method: "POST"},
 	constant.EndpointTypeOpenAIResponse:        {Path: "/v1/responses", Method: "POST"},
 	constant.EndpointTypeOpenAIResponseCompact: {Path: "/v1/responses/compact", Method: "POST"},

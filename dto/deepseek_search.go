@@ -2,6 +2,11 @@ package dto
 
 import "github.com/QuantumNous/new-api/types"
 
+type DeepSeekFetchRequest struct {
+	BaseRequest
+	URL string `json:"url"`
+}
+
 type DeepSeekSearchRequest struct {
 	BaseRequest
 	Query            string `json:"query"`

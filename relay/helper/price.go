@@ -75,7 +75,7 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 	groupRatioInfo := HandleGroupRatio(c, info)
 
 	tiered := billing_setting.GetBillingMode(info.OriginModelName) == billing_setting.BillingModeTieredExpr
-	if info.RelayFormat == types.RelayFormatDeepSeekSearch && (tiered || !usePrice || modelPrice <= 0) {
+	if info.RelayFormat.IsDeepSeekTool() && (tiered || !usePrice || modelPrice <= 0) {
 		return types.PriceData{}, fmt.Errorf("请为 %s 配置正数的按次单价 / %s requires a positive per-call price", info.OriginModelName, info.OriginModelName)
 	}
 	if tiered {
@@ -126,7 +126,7 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 			modelPrice = modelPrice * meta.ImagePriceRatio
 		}
 		preConsumedQuota = groupRatioInfo.PerCallQuota(modelPrice)
-		if info.RelayFormat == types.RelayFormatDeepSeekSearch {
+		if info.RelayFormat.IsDeepSeekTool() {
 			if err := groupRatioInfo.ValidatePerCallQuota(preConsumedQuota); err != nil {
 				return types.PriceData{}, err
 			}

@@ -20,6 +20,8 @@ func TestDeepSeekRequestURL(t *testing.T) {
 		mode   int
 		path   string
 	}{
+		{base, types.RelayFormatDeepSeekFetch, relayconstant.RelayModeDeepSeekFetch, "/v1/tools/fetch"},
+		{base + "/", types.RelayFormatDeepSeekFetch, relayconstant.RelayModeDeepSeekFetch, "/v1/tools/fetch"},
 		{base, types.RelayFormatDeepSeekSearch, relayconstant.RelayModeDeepSeekSearch, "/v1/tools/search"},
 		{base + "/", types.RelayFormatDeepSeekSearch, relayconstant.RelayModeDeepSeekSearch, "/v1/tools/search"},
 		{base, types.RelayFormatOpenAI, relayconstant.RelayModeChatCompletions, "/v1/chat/completions"},
@@ -30,6 +32,39 @@ func TestDeepSeekRequestURL(t *testing.T) {
 		url, err := (&Adaptor{}).GetRequestURL(info)
 		require.NoError(t, err)
 		require.Equal(t, base+tc.path, url)
+	}
+}
+
+func TestReadFetchResponse(t *testing.T) {
+	for _, body := range []string{
+		`{}`, `{"content":"body"}`, `{"title":""}`, `{"title":null,"content":"body"}`,
+		`{"title":"","content":null}`, `{"title":1,"content":"body"}`, `{"title":"","content":[]}`,
+		`{"title":"","content":"body"`, `{"title":"","content":"body"} extra`,
+	} {
+		_, _, err := ReadFetchResponse(&http.Response{Body: io.NopCloser(strings.NewReader(body))})
+		require.Error(t, err, body)
+	}
+	for _, tc := range []struct {
+		body  string
+		count int
+	}{
+		{`{ "title":"", "content":"# Heading\nBody", "extra":false }`, 1},
+		{`{"title":"Title","content":""}`, 0},
+		{`{"title":"Title","content":" \n\t"}`, 0},
+	} {
+		data, count, err := ReadFetchResponse(&http.Response{Body: io.NopCloser(strings.NewReader(tc.body))})
+		require.NoError(t, err)
+		require.Equal(t, tc.count, count)
+		require.Equal(t, tc.body, string(data))
+	}
+}
+
+func TestDeepSeekFetchError(t *testing.T) {
+	for _, status := range []int{403, 404, 429, 500} {
+		err := FetchError(&http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("private-url"))})
+		require.Equal(t, status, err.StatusCode)
+		require.Equal(t, status == 403 || status == 404, types.IsSkipRetryError(err))
+		require.NotContains(t, err.Error(), "private-url")
 	}
 }
 

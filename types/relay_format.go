@@ -16,7 +16,12 @@ const (
 	RelayFormatTypeSafe                              = "typesafe"
 	RelayFormatGeminiDecision                        = "gemini_decision"
 	RelayFormatDeepSeekSearch                        = "deepseek_search"
+	RelayFormatDeepSeekFetch                         = "deepseek_fetch"
 
 	RelayFormatTask    = "task"
 	RelayFormatMjProxy = "mj_proxy"
 )
+
+func (f RelayFormat) IsDeepSeekTool() bool {
+	return f == RelayFormatDeepSeekSearch || f == RelayFormatDeepSeekFetch
+}

@@ -28,6 +28,7 @@ import {
   DollarSign,
   Download,
   Copy,
+  ArrowLeftRight,
   Power,
   PowerOff,
   Key,
@@ -120,6 +121,11 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const handleCopy = () => {
     setCurrentRow(channel)
     setOpen('copy-channel')
+  }
+
+  const handleMigrate = () => {
+    setCurrentRow(channel)
+    setOpen('migrate-channel')
   }
 
   const handleManageKeys = () => {
@@ -281,6 +287,14 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
             {t('Copy Channel')}
             <DropdownMenuShortcut>
               <Copy size={16} />
+            </DropdownMenuShortcut>
+          </DropdownMenuItem>
+
+          {/* Migrate Config */}
+          <DropdownMenuItem onClick={handleMigrate}>
+            {t('Migrate Config')}
+            <DropdownMenuShortcut>
+              <ArrowLeftRight size={16} />
             </DropdownMenuShortcut>
           </DropdownMenuItem>
 

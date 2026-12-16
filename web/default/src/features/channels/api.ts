@@ -34,6 +34,8 @@ import type {
   GetChannelResponse,
   GetChannelsParams,
   GetChannelsResponse,
+  MigrateChannelConfigParams,
+  MigrateChannelConfigResponse,
   MultiKeyManageParams,
   MultiKeyStatusResponse,
   SearchChannelsParams,
@@ -276,6 +278,20 @@ export async function copyChannel(
     `/api/channel/copy/${id}`,
     null,
     channelActionConfig({ params })
+  )
+  return res.data
+}
+
+/**
+ * Migrate channel configuration from source channel to target channel
+ */
+export async function migrateChannelConfig(
+  params: MigrateChannelConfigParams
+): Promise<MigrateChannelConfigResponse> {
+  const res = await api.post(
+    '/api/channel/migrate',
+    params,
+    channelActionConfig()
   )
   return res.data
 }

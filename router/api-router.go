@@ -282,6 +282,7 @@ func SetApiRouter(router *gin.Engine) {
 			channelRoute.POST("/batch/check_key", controller.CheckChannelKeyExists)
 			channelRoute.GET("/tag/models", controller.GetTagModels)
 			channelRoute.POST("/copy/:id", controller.CopyChannel)
+			channelRoute.POST("/migrate", controller.MigrateChannelConfig)
 			channelRoute.POST("/multi_key/manage", controller.ManageMultiKeys)
 			channelRoute.POST("/upstream_updates/apply", controller.ApplyChannelUpstreamModelUpdates)
 			channelRoute.POST("/upstream_updates/apply_all", controller.ApplyAllChannelUpstreamModelUpdates)

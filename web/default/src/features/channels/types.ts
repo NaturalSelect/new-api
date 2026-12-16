@@ -281,6 +281,19 @@ export interface CopyChannelParams {
   reset_balance?: boolean
 }
 
+export interface MigrateChannelConfigParams {
+  source_channel_id: number
+  target_channel_id: number
+  overwrite_name?: boolean
+  overwrite_status?: boolean
+}
+
+export interface MigrateChannelConfigResponse {
+  success: boolean
+  message?: string
+  data?: Channel
+}
+
 export interface MultiKeyManageParams {
   channel_id: number
   action:

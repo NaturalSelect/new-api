@@ -22,6 +22,7 @@ import { toast } from 'sonner'
 import { formatCurrencyFromUSD } from '@/lib/currency'
 import {
   copyChannel,
+  migrateChannelConfig,
   deleteChannel,
   testChannel,
   updateChannel,
@@ -38,7 +39,11 @@ import {
   updateChannelBalance,
 } from '../api'
 import { CHANNEL_STATUS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
-import type { BatchEditChannelsParams, CopyChannelParams } from '../types'
+import type {
+  BatchEditChannelsParams,
+  CopyChannelParams,
+  MigrateChannelConfigParams,
+} from '../types'
 
 // ============================================================================
 // Query Keys
@@ -280,6 +285,30 @@ export async function handleCopyChannel(
     }
   } catch (_error) {
     toast.error(i18next.t('Failed to copy channel'))
+  }
+}
+
+/**
+ * Migrate channel configuration
+ */
+export async function handleMigrateChannelConfig(
+  params: MigrateChannelConfigParams,
+  queryClient?: QueryClient,
+  onSuccess?: () => void
+): Promise<void> {
+  try {
+    const response = await migrateChannelConfig(params)
+    if (response.success) {
+      toast.success(i18next.t('Channel configuration migrated successfully'))
+      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      onSuccess?.()
+    } else {
+      toast.error(
+        response.message || i18next.t('Failed to migrate channel configuration')
+      )
+    }
+  } catch (_error) {
+    toast.error(i18next.t('Failed to migrate channel configuration'))
   }
 }
 

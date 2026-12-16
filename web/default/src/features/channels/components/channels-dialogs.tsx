@@ -20,6 +20,7 @@ import { useChannels } from './channels-provider'
 import { BalanceQueryDialog } from './dialogs/balance-query-dialog'
 import { ChannelTestDialog } from './dialogs/channel-test-dialog'
 import { CopyChannelDialog } from './dialogs/copy-channel-dialog'
+import { MigrateChannelDialog } from './dialogs/migrate-channel-dialog'
 import { EditTagDialog } from './dialogs/edit-tag-dialog'
 import { FetchModelsDialog } from './dialogs/fetch-models-dialog'
 import { MultiKeyManageDialog } from './dialogs/multi-key-manage-dialog'
@@ -67,6 +68,12 @@ export function ChannelsDialogs() {
       {/* Copy Channel Dialog */}
       <CopyChannelDialog
         open={open === 'copy-channel'}
+        onOpenChange={(v) => !v && setOpen(null)}
+      />
+
+      {/* Migrate Channel Configuration Dialog */}
+      <MigrateChannelDialog
+        open={open === 'migrate-channel'}
         onOpenChange={(v) => !v && setOpen(null)}
       />
 

@@ -2659,6 +2659,8 @@
     "model(s)? This action cannot be undone.": "model(s)? This action cannot be undone.",
     "models": "models",
     "Models": "Models",
+    "Models Configured": "Models Configured",
+    "No Models Set": "No Models Set",
     "Models *": "Models *",
     "Models & Groups": "Models & Groups",
     "Models & Routing": "Models & Routing",

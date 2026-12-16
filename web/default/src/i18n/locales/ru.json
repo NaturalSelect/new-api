@@ -2659,6 +2659,8 @@
     "model(s)? This action cannot be undone.": "модель(и)? Это действие нельзя отменить.",
     "models": "моделей",
     "Models": "Модели",
+    "Models Configured": "Модели настроены",
+    "No Models Set": "Модели не заданы",
     "Models *": "Модели *",
     "Models & Groups": "Модели и группы",
     "Models & Routing": "Модели и маршрутизация",

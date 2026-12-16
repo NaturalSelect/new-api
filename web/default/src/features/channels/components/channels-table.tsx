@@ -44,6 +44,7 @@ import {
   DEFAULT_PAGE_SIZE,
   CHANNEL_STATUS,
   CHANNEL_STATUS_OPTIONS,
+  CHANNEL_MODEL_STATUS_OPTIONS,
 } from '../constants'
 import {
   channelsQueryKeys,
@@ -109,6 +110,7 @@ export function ChannelsTable() {
       { columnId: 'status', searchKey: 'status', type: 'array' },
       { columnId: 'type', searchKey: 'type', type: 'array' },
       { columnId: 'group', searchKey: 'group', type: 'array' },
+      { columnId: 'models', searchKey: 'model_status', type: 'array' },
       { columnId: 'model', searchKey: 'model', type: 'string' },
     ],
   })
@@ -120,6 +122,12 @@ export function ChannelsTable() {
     (columnFilters.find((f) => f.id === 'type')?.value as string[]) || []
   const groupFilter =
     (columnFilters.find((f) => f.id === 'group')?.value as string[]) || []
+  const modelStatusFilter =
+    (columnFilters.find((f) => f.id === 'models')?.value as string[]) || []
+  const modelStatus =
+    modelStatusFilter.length > 0 && !modelStatusFilter.includes('all')
+      ? modelStatusFilter[0]
+      : undefined
   const modelFilterFromUrl =
     (columnFilters.find((f) => f.id === 'model')?.value as string) || ''
 
@@ -195,6 +203,7 @@ export function ChannelsTable() {
     queryKey: channelsQueryKeys.list({
       keyword: globalFilter,
       model: modelFilter,
+      model_status: modelStatus,
       group:
         groupFilter.length > 0 && !groupFilter.includes('all')
           ? groupFilter[0]
@@ -218,6 +227,7 @@ export function ChannelsTable() {
         return searchChannels({
           keyword: globalFilter,
           model: modelFilter,
+          model_status: modelStatus,
           group:
             groupFilter.length > 0 && !groupFilter.includes('all')
               ? groupFilter[0]
@@ -238,6 +248,7 @@ export function ChannelsTable() {
         })
       } else {
         return getChannels({
+          model_status: modelStatus,
           group:
             groupFilter.length > 0 && !groupFilter.includes('all')
               ? groupFilter[0]
@@ -410,6 +421,12 @@ export function ChannelsTable() {
             columnId: 'group',
             title: t('Group'),
             options: groupFilterOptions,
+            singleSelect: true,
+          },
+          {
+            columnId: 'models',
+            title: t('Models'),
+            options: [...CHANNEL_MODEL_STATUS_OPTIONS],
             singleSelect: true,
           },
         ],

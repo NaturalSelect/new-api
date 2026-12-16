@@ -2659,6 +2659,8 @@
     "model(s)? This action cannot be undone.": "モデルを削除しますか？この操作は元に戻せません。",
     "models": "モデル",
     "Models": "モデル",
+    "Models Configured": "モデル設定済み",
+    "No Models Set": "モデル未設定",
     "Models *": "モデル *",
     "Models & Groups": "モデルとグループ",
     "Models & Routing": "モデルとルーティング",

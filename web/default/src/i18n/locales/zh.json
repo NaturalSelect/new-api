@@ -2659,6 +2659,8 @@
     "model(s)? This action cannot be undone.": "模型？此操作无法撤销。",
     "models": "个模型",
     "Models": "模型",
+    "Models Configured": "已设置模型",
+    "No Models Set": "未设置模型",
     "Models *": "模型 *",
     "Models & Groups": "模型与分组",
     "Models & Routing": "模型与路由",

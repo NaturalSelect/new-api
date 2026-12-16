@@ -135,6 +135,12 @@ export const CHANNEL_STATUS_OPTIONS = [
   { value: 'disabled', label: 'Disabled' },
 ] as const
 
+export const CHANNEL_MODEL_STATUS_OPTIONS = [
+  { value: 'all', label: 'All Models' },
+  { value: 'empty', label: 'No Models Set' },
+  { value: 'configured', label: 'Models Configured' },
+] as const
+
 export const CHANNEL_STATUS_CONFIG = {
   [CHANNEL_STATUS.UNKNOWN]: {
     variant: 'neutral' as const,

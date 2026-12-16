@@ -166,6 +166,33 @@ func ApplyChannelGroupFilter(query *gorm.DB, group string) *gorm.DB {
 	return query.Where(channelGroupFilterCondition(), channelGroupFilterPattern(group))
 }
 
+func NormalizeChannelModelStatusFilter(modelStatus string) string {
+	switch strings.ToLower(strings.TrimSpace(modelStatus)) {
+	case "empty":
+		return "empty"
+	case "configured":
+		return "configured"
+	default:
+		return ""
+	}
+}
+
+func ApplyChannelModelStatusFilter(query *gorm.DB, modelStatus string) *gorm.DB {
+	normalized := NormalizeChannelModelStatusFilter(modelStatus)
+	if normalized == "" {
+		return query
+	}
+	modelsCol := "`models`"
+	if common.UsingPostgreSQL {
+		modelsCol = `"models"`
+	}
+	normalizedExpr := "TRIM(REPLACE(COALESCE(" + modelsCol + ", ''), ',', ''))"
+	if normalized == "empty" {
+		return query.Where(normalizedExpr + " = ''")
+	}
+	return query.Where(normalizedExpr + " != ''")
+}
+
 // Value implements driver.Valuer interface
 func (c ChannelInfo) Value() (driver.Value, error) {
 	return common.Marshal(&c)
@@ -431,7 +458,7 @@ func GetChannelsByTag(tag string, idSort bool, selectAll bool, sortOptions ...Ch
 	return channels, err
 }
 
-func SearchChannels(keyword string, group string, model string, idSort bool, sortOptions ...ChannelSortOptions) ([]*Channel, error) {
+func SearchChannels(keyword string, group string, model string, modelStatus string, idSort bool, sortOptions ...ChannelSortOptions) ([]*Channel, error) {
 	var channels []*Channel
 	modelsCol := "`models`"
 
@@ -452,9 +479,14 @@ func SearchChannels(keyword string, group string, model string, idSort bool, sor
 	baseQuery := DB.Model(&Channel{}).Omit("key")
 
 	// 构造WHERE子句
-	whereClause := "(id = ? OR name LIKE ? OR " + commonKeyCol + " = ? OR " + baseURLCol + " LIKE ?) AND " + modelsCol + " LIKE ?"
-	args := []any{common.String2Int(keyword), "%" + keyword + "%", keyword, "%" + keyword + "%", "%" + model + "%"}
+	whereClause := "(id = ? OR name LIKE ? OR " + commonKeyCol + " = ? OR " + baseURLCol + " LIKE ?)"
+	args := []any{common.String2Int(keyword), "%" + keyword + "%", keyword, "%" + keyword + "%"}
+	if model != "" {
+		whereClause += " AND " + modelsCol + " LIKE ?"
+		args = append(args, "%"+model+"%")
+	}
 	baseQuery = ApplyChannelGroupFilter(baseQuery.Where(whereClause, args...), group)
+	baseQuery = ApplyChannelModelStatusFilter(baseQuery, modelStatus)
 
 	// 执行查询
 	err := order.Apply(baseQuery).Find(&channels).Error
@@ -988,7 +1020,7 @@ func GetPaginatedChannelTags(query *gorm.DB, offset int, limit int) ([]*string, 
 	return tags, err
 }
 
-func SearchTags(keyword string, group string, model string, idSort bool) ([]*string, error) {
+func SearchTags(keyword string, group string, model string, modelStatus string, idSort bool) ([]*string, error) {
 	var tags []*string
 	modelsCol := "`models`"
 
@@ -1012,9 +1044,14 @@ func SearchTags(keyword string, group string, model string, idSort bool) ([]*str
 	baseQuery := DB.Model(&Channel{}).Omit("key")
 
 	// 构造WHERE子句
-	whereClause := "(id = ? OR name LIKE ? OR " + commonKeyCol + " = ? OR " + baseURLCol + " LIKE ?) AND " + modelsCol + " LIKE ?"
-	args := []any{common.String2Int(keyword), "%" + keyword + "%", keyword, "%" + keyword + "%", "%" + model + "%"}
+	whereClause := "(id = ? OR name LIKE ? OR " + commonKeyCol + " = ? OR " + baseURLCol + " LIKE ?)"
+	args := []any{common.String2Int(keyword), "%" + keyword + "%", keyword, "%" + keyword + "%"}
+	if model != "" {
+		whereClause += " AND " + modelsCol + " LIKE ?"
+		args = append(args, "%"+model+"%")
+	}
 	baseQuery = ApplyChannelGroupFilter(baseQuery.Where(whereClause, args...), group)
+	baseQuery = ApplyChannelModelStatusFilter(baseQuery, modelStatus)
 
 	subQuery := baseQuery.
 		Select("tag").

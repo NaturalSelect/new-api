@@ -2659,6 +2659,8 @@
     "model(s)? This action cannot be undone.": "mô hình(s)? Hành động này không thể hoàn tác.",
     "models": "mô hình",
     "Models": "Mô hình",
+    "Models Configured": "Đã cấu hình mô hình",
+    "No Models Set": "Chưa đặt mô hình",
     "Models *": "Các mô hình *",
     "Models & Groups": "Mô hình & Nhóm",
     "Models & Routing": "Mô hình & định tuyến",

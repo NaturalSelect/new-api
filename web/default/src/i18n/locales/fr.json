@@ -2659,6 +2659,8 @@
     "model(s)? This action cannot be undone.": "modèle(s) ? Cette action ne peut pas être annulée.",
     "models": "modèles",
     "Models": "Modèles",
+    "Models Configured": "Modèles configurés",
+    "No Models Set": "Aucun modèle défini",
     "Models *": "Modèles *",
     "Models & Groups": "Modèles & Groupes",
     "Models & Routing": "Modèles et routage",

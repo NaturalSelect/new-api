@@ -36,6 +36,7 @@ import {
   getAudioFormatFromMime,
   stripDataUrlPrefix,
 } from './media-utils'
+import { supportsImageResponseFormat } from './model-capabilities'
 
 function attachmentToContentPart(att: PlaygroundAttachment): ChatContentPart {
   switch (att.kind) {
@@ -468,6 +469,8 @@ export function normalizeImageSizeParam(
   return trimmed
 }
 
+const IMAGE_RESPONSE_FORMAT = 'b64_json'
+
 export function buildImageGenerationPayload(
   prompt: string,
   config: SessionConfig
@@ -476,6 +479,9 @@ export function buildImageGenerationPayload(
     model: config.model,
     prompt,
     n: Math.min(Math.max(1, config.imageConfig.n), 4),
+  }
+  if (supportsImageResponseFormat(config.model)) {
+    payload.response_format = IMAGE_RESPONSE_FORMAT
   }
   const size = normalizeImageSizeParam(config.imageConfig.size)
   if (size) {
@@ -502,6 +508,9 @@ export async function buildImageEditFormData(
     'n',
     String(Math.min(Math.max(1, config.imageConfig.n), 4))
   )
+  if (supportsImageResponseFormat(config.model)) {
+    formData.append('response_format', IMAGE_RESPONSE_FORMAT)
+  }
   const size = normalizeImageSizeParam(config.imageConfig.size)
   if (size) {
     formData.append('size', size)

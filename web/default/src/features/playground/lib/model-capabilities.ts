@@ -95,6 +95,19 @@ export function matchesImageModelKeyword(
   return false
 }
 
+// NOTE: GPT image models always return base64 and do not support the response_format parameter.
+const IMAGE_MODEL_KEYWORDS_WITHOUT_RESPONSE_FORMAT = [
+  'gpt-image',
+  'chatgpt-image',
+]
+
+export function supportsImageResponseFormat(modelId: string): boolean {
+  return !matchesImageModelKeyword(
+    modelId,
+    IMAGE_MODEL_KEYWORDS_WITHOUT_RESPONSE_FORMAT
+  )
+}
+
 const THINKING_PATTERNS = [
   'gemini-2.5',
   'gemini-3',

@@ -7,16 +7,23 @@ import (
 	"github.com/QuantumNous/new-api/setting/config"
 )
 
-const DefaultPlaygroundMaxSessionsPerUser = 500
+const (
+	DefaultPlaygroundMaxSessionsPerUser = 500
+	DefaultPlaygroundMaxSessionSizeMB   = 32
+	MinPlaygroundMaxSessionSizeMB       = 1
+	MaxPlaygroundMaxSessionSizeMB       = 256
+)
 
 type PlaygroundSetting struct {
 	MaxSessionsPerUser int      `json:"max_sessions_per_user"`
+	MaxSessionSizeMB   int      `json:"max_session_size_mb"`
 	SessionTTLDays     int      `json:"session_ttl_days"`
 	ImageModelKeywords []string `json:"image_model_keywords"`
 }
 
 var playgroundSetting = PlaygroundSetting{
 	MaxSessionsPerUser: DefaultPlaygroundMaxSessionsPerUser,
+	MaxSessionSizeMB:   DefaultPlaygroundMaxSessionSizeMB,
 	SessionTTLDays:     0,
 	ImageModelKeywords: append([]string(nil), common.DefaultImageGenerationModels...),
 }
@@ -46,6 +53,13 @@ func GetPlaygroundMaxSessionsPerUser() int {
 		return 0
 	}
 	return playgroundSetting.MaxSessionsPerUser
+}
+
+func GetPlaygroundMaxSessionSizeMB() int {
+	if playgroundSetting.MaxSessionSizeMB <= 0 {
+		return DefaultPlaygroundMaxSessionSizeMB
+	}
+	return playgroundSetting.MaxSessionSizeMB
 }
 
 func GetPlaygroundSessionTTLDays() int {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -12,17 +13,17 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
 
 const (
-	maxPlaygroundSessionBodyBytes = 32 << 20
-	maxPlaygroundFolderBodyBytes  = 1 << 20
-	maxPlaygroundSessionIDLen     = 64
-	maxPlaygroundTitleRunes       = 255
-	maxPlaygroundModelRunes       = 255
-	maxPlaygroundFolderNameRunes  = 100
+	maxPlaygroundFolderBodyBytes = 1 << 20
+	maxPlaygroundSessionIDLen    = 64
+	maxPlaygroundTitleRunes      = 255
+	maxPlaygroundModelRunes      = 255
+	maxPlaygroundFolderNameRunes = 100
 )
 
 type playgroundSessionUpsertRequest struct {
@@ -171,14 +172,15 @@ func UpsertPlaygroundSession(c *gin.Context) {
 		return
 	}
 
-	limitedReader := http.MaxBytesReader(c.Writer, c.Request.Body, maxPlaygroundSessionBodyBytes)
+	maxSessionSizeMB := operation_setting.GetPlaygroundMaxSessionSizeMB()
+	limitedReader := http.MaxBytesReader(c.Writer, c.Request.Body, int64(maxSessionSizeMB)<<20)
 	body, err := io.ReadAll(limitedReader)
 	if err != nil {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
 			c.JSON(http.StatusRequestEntityTooLarge, gin.H{
 				"success": false,
-				"message": "playground conversation exceeds maximum sync size (32MB)",
+				"message": fmt.Sprintf("playground conversation exceeds maximum sync size (%dMB)", maxSessionSizeMB),
 			})
 			return
 		}

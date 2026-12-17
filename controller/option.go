@@ -49,6 +49,14 @@ func parseNonNegativeIntOption(raw string, label string) (string, error) {
 	return strconv.Itoa(value), nil
 }
 
+func parseIntRangeOption(raw string, label string, minValue, maxValue int) (string, error) {
+	value, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || value < minValue || value > maxValue {
+		return "", fmt.Errorf("%s必须为 %d 到 %d 之间的整数", label, minValue, maxValue)
+	}
+	return strconv.Itoa(value), nil
+}
+
 func parseStringListOption(raw string, label string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	var list []string
@@ -368,6 +376,21 @@ func UpdateOption(c *gin.Context) {
 			return
 		}
 		option.Value = normalizedMax
+	case "playground_setting.max_session_size_mb":
+		normalizedSize, parseErr := parseIntRangeOption(
+			option.Value.(string),
+			"单个 Playground 会话大小上限（MB）",
+			operation_setting.MinPlaygroundMaxSessionSizeMB,
+			operation_setting.MaxPlaygroundMaxSessionSizeMB,
+		)
+		if parseErr != nil {
+			c.JSON(http.StatusOK, gin.H{
+				"success": false,
+				"message": parseErr.Error(),
+			})
+			return
+		}
+		option.Value = normalizedSize
 	case "playground_setting.session_ttl_days":
 		normalizedTTL, parseErr := parseNonNegativeIntOption(option.Value.(string), "Playground 会话自动回收天数")
 		if parseErr != nil {

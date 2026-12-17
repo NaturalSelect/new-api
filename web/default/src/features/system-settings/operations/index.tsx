@@ -100,6 +100,7 @@ const defaultOperationsSettings: OperationsSettings = {
     'https://openrouter.ai/api/v1/models',
   'openrouter_catalog_setting.proxy': '',
   'playground_setting.max_sessions_per_user': 500,
+  'playground_setting.max_session_size_mb': 32,
   'playground_setting.session_ttl_days': 0,
   'playground_setting.image_model_keywords': [],
 }

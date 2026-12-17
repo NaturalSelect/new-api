@@ -179,6 +179,34 @@ func TestPlaygroundSyncValidationAndAuth(t *testing.T) {
 	assert.False(t, env.Success)
 }
 
+func TestPlaygroundSyncEnforcesConfiguredSessionSizeLimit(t *testing.T) {
+	r, cleanup := setupPlaygroundSyncTestRouter(t)
+	defer cleanup()
+
+	setting := operation_setting.GetPlaygroundSetting()
+	origSizeMB := setting.MaxSessionSizeMB
+	t.Cleanup(func() { setting.MaxSessionSizeMB = origSizeMB })
+
+	now := strconv.FormatInt(time.Now().UnixMilli(), 10)
+	body := `{"title":"big","created_at":` + now + `,"updated_at":` + now +
+		`,"config":{"model":"dall-e-3"},"messages":[{"id":"m1","role":"assistant","versions":[{"id":"v1","content":"` +
+		strings.Repeat("A", 3<<19) + `"}]}]}`
+	var env playgroundSyncAPIEnvelope
+
+	setting.MaxSessionSizeMB = 1
+	w := performSyncReq(t, r, http.MethodPut, "/api/user/playground/sessions/s-big", "10", body)
+	require.Equal(t, http.StatusRequestEntityTooLarge, w.Code)
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &env))
+	assert.False(t, env.Success)
+	assert.Contains(t, env.Message, "(1MB)")
+
+	setting.MaxSessionSizeMB = 2
+	w = performSyncReq(t, r, http.MethodPut, "/api/user/playground/sessions/s-big", "10", body)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &env))
+	assert.True(t, env.Success, env.Message)
+}
+
 func TestPlaygroundSyncFolderLifecycle(t *testing.T) {
 	r, cleanup := setupPlaygroundSyncTestRouter(t)
 	defer cleanup()
@@ -258,6 +286,7 @@ func TestPlaygroundSettingOptionValidationAndHotReload(t *testing.T) {
 	origDB := model.DB
 	origMax := operation_setting.GetPlaygroundSetting().MaxSessionsPerUser
 	origTTL := operation_setting.GetPlaygroundSetting().SessionTTLDays
+	origSizeMB := operation_setting.GetPlaygroundSetting().MaxSessionSizeMB
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
@@ -273,6 +302,7 @@ func TestPlaygroundSettingOptionValidationAndHotReload(t *testing.T) {
 		model.DB = origDB
 		operation_setting.GetPlaygroundSetting().MaxSessionsPerUser = origMax
 		operation_setting.GetPlaygroundSetting().SessionTTLDays = origTTL
+		operation_setting.GetPlaygroundSetting().MaxSessionSizeMB = origSizeMB
 		common.OptionMapRWMutex.Lock()
 		common.OptionMap = origOptionMap
 		common.OptionMapRWMutex.Unlock()
@@ -292,6 +322,11 @@ func TestPlaygroundSettingOptionValidationAndHotReload(t *testing.T) {
 		{"playground_setting.session_ttl_days", -5},
 		{"playground_setting.session_ttl_days", "3.14"},
 		{"playground_setting.session_ttl_days", "never"},
+		{"playground_setting.max_session_size_mb", 0},
+		{"playground_setting.max_session_size_mb", -8},
+		{"playground_setting.max_session_size_mb", operation_setting.MaxPlaygroundMaxSessionSizeMB + 1},
+		{"playground_setting.max_session_size_mb", "6.5"},
+		{"playground_setting.max_session_size_mb", "big"},
 	} {
 		payload, err := common.Marshal(map[string]any{"key": tc.key, "value": tc.value})
 		require.NoError(t, err)
@@ -309,6 +344,7 @@ func TestPlaygroundSettingOptionValidationAndHotReload(t *testing.T) {
 	}{
 		{"playground_setting.max_sessions_per_user", 120},
 		{"playground_setting.session_ttl_days", 30},
+		{"playground_setting.max_session_size_mb", 64},
 	} {
 		payload, err := common.Marshal(map[string]any{"key": tc.key, "value": tc.value})
 		require.NoError(t, err)
@@ -321,6 +357,7 @@ func TestPlaygroundSettingOptionValidationAndHotReload(t *testing.T) {
 	assert.Equal(t, 120, operation_setting.GetPlaygroundMaxSessionsPerUser())
 	assert.Equal(t, 30, operation_setting.GetPlaygroundSessionTTLDays())
 	assert.Equal(t, 30*24*time.Hour, operation_setting.GetPlaygroundSessionTTL())
+	assert.Equal(t, 64, operation_setting.GetPlaygroundMaxSessionSizeMB())
 
 	// Zero values disable limit and TTL cleanly.
 	for _, tc := range []struct {

@@ -41,12 +41,20 @@ import { useResetForm } from '../hooks/use-reset-form'
 import { useUpdateOption } from '../hooks/use-update-option'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 
+const MIN_SESSION_SIZE_MB = 1
+const MAX_SESSION_SIZE_MB = 256
+
 const playgroundSchema = z.object({
   playground_setting: z.object({
     max_sessions_per_user: z.coerce
       .number()
       .int()
       .min(0, 'Must be 0 or greater'),
+    max_session_size_mb: z.coerce
+      .number()
+      .int()
+      .min(MIN_SESSION_SIZE_MB, `Must be ${MIN_SESSION_SIZE_MB} or greater`)
+      .max(MAX_SESSION_SIZE_MB, `Must be ${MAX_SESSION_SIZE_MB} or less`),
     session_ttl_days: z.coerce.number().int().min(0, 'Must be 0 or greater'),
     image_model_keywords: z.string(),
   }),
@@ -57,12 +65,14 @@ type PlaygroundFormValues = z.output<typeof playgroundSchema>
 
 type FlatPlaygroundDefaults = {
   'playground_setting.max_sessions_per_user': number
+  'playground_setting.max_session_size_mb': number
   'playground_setting.session_ttl_days': number
   'playground_setting.image_model_keywords': string[] | string
 }
 
 type NormalizedPlaygroundValues = {
   'playground_setting.max_sessions_per_user': number
+  'playground_setting.max_session_size_mb': number
   'playground_setting.session_ttl_days': number
   'playground_setting.image_model_keywords': string[]
 }
@@ -90,6 +100,7 @@ const buildFormDefaults = (
   playground_setting: {
     max_sessions_per_user:
       defaults['playground_setting.max_sessions_per_user'],
+    max_session_size_mb: defaults['playground_setting.max_session_size_mb'],
     session_ttl_days: defaults['playground_setting.session_ttl_days'],
     image_model_keywords: parseKeywordList(
       defaults['playground_setting.image_model_keywords']
@@ -102,6 +113,8 @@ const normalizeDefaults = (
 ): NormalizedPlaygroundValues => ({
   'playground_setting.max_sessions_per_user':
     defaults['playground_setting.max_sessions_per_user'],
+  'playground_setting.max_session_size_mb':
+    defaults['playground_setting.max_session_size_mb'],
   'playground_setting.session_ttl_days':
     defaults['playground_setting.session_ttl_days'],
   'playground_setting.image_model_keywords': parseKeywordList(
@@ -114,6 +127,8 @@ const normalizeFormValues = (
 ): NormalizedPlaygroundValues => ({
   'playground_setting.max_sessions_per_user':
     values.playground_setting.max_sessions_per_user,
+  'playground_setting.max_session_size_mb':
+    values.playground_setting.max_session_size_mb,
   'playground_setting.session_ttl_days':
     values.playground_setting.session_ttl_days,
   'playground_setting.image_model_keywords': parseKeywordList(
@@ -181,7 +196,7 @@ export function PlaygroundSettingsSection(
             </AlertDescription>
           </Alert>
 
-          <div className='grid gap-6 md:grid-cols-2'>
+          <div className='grid gap-6 md:grid-cols-3'>
             <FormField
               control={form.control}
               name='playground_setting.max_sessions_per_user'
@@ -199,6 +214,32 @@ export function PlaygroundSettingsSection(
                   <FormDescription>
                     {t(
                       'Maximum number of active Playground conversations synced per user. Set to 0 for unlimited.'
+                    )}
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+
+            <FormField
+              control={form.control}
+              name='playground_setting.max_session_size_mb'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Max session size (MB)')}</FormLabel>
+                  <FormControl>
+                    <Input
+                      type='number'
+                      min={MIN_SESSION_SIZE_MB}
+                      max={MAX_SESSION_SIZE_MB}
+                      step={1}
+                      {...safeNumberFieldProps(field)}
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t(
+                      'Maximum size of a single synced Playground conversation, including generated images. Larger conversations stay in the browser only and are not synced. Allowed range: {{min}} to {{max}} MB.',
+                      { min: MIN_SESSION_SIZE_MB, max: MAX_SESSION_SIZE_MB }
                     )}
                   </FormDescription>
                   <FormMessage />

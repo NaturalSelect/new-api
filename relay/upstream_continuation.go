@@ -36,6 +36,10 @@ func resendRejectedContinuationInFull(c *gin.Context, info *relaycommon.RelayInf
 	if err != nil {
 		return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
+	return resendUpstreamJSON(c, info, adaptor, jsonData)
+}
+
+func resendUpstreamJSON(c *gin.Context, info *relaycommon.RelayInfo, adaptor channel.Adaptor, jsonData []byte) (*http.Response, io.Closer, *types.NewAPIError) {
 	body, size, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
 	if err != nil {
 		return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())

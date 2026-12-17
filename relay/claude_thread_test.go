@@ -31,10 +31,10 @@ type threadUpstreamRequest struct {
 	body string
 }
 
-// threadUpstream answers every request with the next scripted status and an error body.
 type threadUpstream struct {
 	mu       sync.Mutex
 	statuses []int
+	replies  []string
 	requests []threadUpstreamRequest
 }
 
@@ -42,16 +42,30 @@ func (u *threadUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	status := u.statuses[min(len(u.requests), len(u.statuses)-1)]
+	i := len(u.requests)
+	status := u.statuses[min(i, len(u.statuses)-1)]
 	u.requests = append(u.requests, threadUpstreamRequest{beta: r.Header.Get("anthropic-beta"), body: string(body)})
-	w.Header().Set("Content-Type", "application/json")
+	reply := `{"type":"error","error":{"type":"invalid_request_error","message":"refused"}}`
+	if i < len(u.replies) {
+		reply = u.replies[i]
+	}
+	if strings.HasPrefix(reply, "event:") {
+		w.Header().Set("Content-Type", "text/event-stream")
+	} else {
+		w.Header().Set("Content-Type", "application/json")
+	}
 	w.WriteHeader(status)
-	_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"refused"}}`))
+	_, _ = io.WriteString(w, reply)
 }
 
 func startThreadUpstream(t *testing.T, statuses ...int) (*threadUpstream, string) {
 	t.Helper()
-	upstream := &threadUpstream{statuses: statuses}
+	return startThreadUpstreamWithReplies(t, nil, statuses...)
+}
+
+func startThreadUpstreamWithReplies(t *testing.T, replies []string, statuses ...int) (*threadUpstream, string) {
+	t.Helper()
+	upstream := &threadUpstream{statuses: statuses, replies: replies}
 	server := httptest.NewServer(upstream)
 	t.Cleanup(server.Close)
 	return upstream, server.URL
@@ -96,7 +110,7 @@ func runClaudeHelperForInfo(t *testing.T, c *gin.Context, upstreamURL string, se
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	service.InitHttpClient()
-	_, apiErr := service.BeginMessageThreadTurn(c)
+	turn, apiErr := service.BeginMessageThreadTurn(c)
 	require.Nil(t, apiErr)
 	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeAnthropic)
 	common.SetContextKey(c, constant.ContextKeyChannelId, 12)
@@ -109,7 +123,13 @@ func runClaudeHelperForInfo(t *testing.T, c *gin.Context, upstreamURL string, se
 	request, err := helper.GetAndValidateRequest(c, types.RelayFormatClaude)
 	require.NoError(t, err)
 	info := relaycommon.GenRelayInfoClaude(c, request)
-	return info, ClaudeHelper(c, info)
+	finish := ObserveClientReply(c, turn)
+	apiErr = ClaudeHelper(c, info)
+	finish()
+	if apiErr == nil {
+		turn.Commit()
+	}
+	return info, apiErr
 }
 
 func requireThreadHelperError(t *testing.T, apiErr *types.NewAPIError, status int, errorCode string) {
@@ -142,6 +162,124 @@ func TestClaudeHelperSendsOnlyNewMessagesToTheChannelHoldingTheThread(t *testing
 	require.Equal(t, "create", gjson.Get(full.body, "thread.type").String())
 	require.Len(t, gjson.Get(full.body, "messages").Array(), 3)
 	require.Equal(t, "be brief", gjson.Get(full.body, "system").String())
+}
+
+const threadFieldRejected = `{"type":"error","error":{"type":"invalid_request_error","message":"thread: Extra inputs are not permitted"}}`
+
+func TestClaudeHelperFallsBackWhenUpstreamRejectsThread(t *testing.T) {
+	const otherBeta = "files-api-2025-04-14"
+	for _, tc := range []struct {
+		name     string
+		userID   int
+		body     string
+		holder   int
+		wantType string
+	}{
+		{"create", 7490, threadHelperCreateBody, 0, "create"},
+		{"continue", 7491, threadHelperContinueBody, 12, "continue"},
+		{"recreate on another channel", 7492, threadHelperContinueBody, 99, "create"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.holder != 0 {
+				completeThreadOnChannel(t, tc.userID, threadChannelInfo(tc.holder, "sk-a", true))
+			}
+			upstream, url := startThreadUpstreamWithReplies(t, []string{threadFieldRejected}, http.StatusBadRequest, http.StatusTooManyRequests)
+			c := newThreadRequestContext(tc.userID, tc.body)
+			c.Request.Header.Set("anthropic-beta", otherBeta+","+messageThreadBeta)
+			override := map[string]any{"max_tokens": 42}
+			if tc.holder == 99 {
+				override["thread"] = map[string]any{"type": "create"}
+				common.SetContextKey(c, constant.ContextKeyChannelHeaderOverride, map[string]any{"anthropic-beta": otherBeta + "," + messageThreadBeta})
+			}
+			common.SetContextKey(c, constant.ContextKeyChannelParamOverride, override)
+			info, apiErr := runClaudeHelperForInfo(t, c, url, dto.ChannelSettings{MessageThreadsEnabled: true}, dto.ChannelOtherSettings{})
+
+			require.NotNil(t, apiErr)
+			require.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+			require.Len(t, upstream.requests, 2)
+			require.Equal(t, tc.wantType, gjson.Get(upstream.requests[0].body, "thread.type").String())
+			require.Contains(t, upstream.requests[0].beta, messageThreadBeta)
+			plain := upstream.requests[1]
+			require.Equal(t, otherBeta, plain.beta)
+			require.False(t, gjson.Get(plain.body, "thread").Exists())
+			require.Equal(t, "be brief", gjson.Get(plain.body, "system").String())
+			require.Equal(t, int64(42), gjson.Get(plain.body, "max_tokens").Int())
+			require.Equal(t, int64(len(plain.body)), info.UpstreamRequestBodySize)
+			require.False(t, service.MessageThreadTurnFrom(c).SendsThread())
+			if tc.holder == 0 {
+				require.Empty(t, info.UpstreamContinuation)
+				require.Len(t, gjson.Get(plain.body, "messages").Array(), 1)
+			} else {
+				require.Equal(t, relaycommon.UpstreamContinuationFull, info.UpstreamContinuation)
+				require.Len(t, gjson.Get(plain.body, "messages").Array(), 3)
+				require.Equal(t, "again", gjson.Get(plain.body, "messages.2.content").String())
+			}
+		})
+	}
+}
+
+func TestClaudeHelperPlainFallbackKeepsConversationLocal(t *testing.T) {
+	oldTimeout, oldLogging, oldBatch := constant.StreamingTimeout, common.LogConsumeEnabled, common.BatchUpdateEnabled
+	constant.StreamingTimeout, common.LogConsumeEnabled, common.BatchUpdateEnabled = 30, false, true
+	t.Cleanup(func() {
+		constant.StreamingTimeout, common.LogConsumeEnabled, common.BatchUpdateEnabled = oldTimeout, oldLogging, oldBatch
+	})
+	for _, tc := range []struct {
+		name   string
+		userID int
+		body   string
+		reply  string
+	}{
+		{"json", 7494, threadHelperCreateBody, `{"type":"message","id":"msg_w1","role":"assistant","content":[{"type":"text","text":"hello"}],"usage":{"input_tokens":5,"output_tokens":1}}`},
+		{"stream", 7495, strings.Replace(threadHelperCreateBody, `"max_tokens"`, `"stream":true,"max_tokens"`, 1), messageThreadStream},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream, url := startThreadUpstreamWithReplies(t, []string{threadFieldRejected, tc.reply}, http.StatusBadRequest, http.StatusOK, http.StatusTooManyRequests)
+			require.Nil(t, runClaudeHelper(t, tc.userID, url, true, tc.body))
+			require.Len(t, upstream.requests, 2)
+			require.False(t, gjson.Get(upstream.requests[1].body, "thread").Exists())
+			require.Equal(t, gjson.Get(tc.body, "stream").Bool(), gjson.Get(upstream.requests[1].body, "stream").Bool())
+
+			next := strings.Replace(threadHelperContinueBody, "msg_h1", "msg_w1", 1)
+			require.NotNil(t, runClaudeHelper(t, tc.userID, url, true, next))
+			require.Len(t, upstream.requests, 3)
+			body := upstream.requests[2].body
+			require.Equal(t, "create", gjson.Get(body, "thread.type").String())
+			require.Len(t, gjson.Get(body, "messages").Array(), 3)
+			require.Equal(t, "hello", gjson.Get(body, "messages.1.content.0.text").String())
+		})
+	}
+}
+
+func TestClaudeHelperFallsBackOnceAfterRejectedRecreation(t *testing.T) {
+	const userID = 7496
+	completeThreadOnChannel(t, userID, threadChannelInfo(12, "sk-a", true))
+	replies := []string{"missing", "thread: Extra inputs are not permitted", threadFieldRejected}
+	upstream, url := startThreadUpstreamWithReplies(t, replies, http.StatusNotFound, http.StatusBadRequest, http.StatusBadRequest)
+	apiErr := runClaudeHelper(t, userID, url, true, threadHelperContinueBody)
+	require.NotNil(t, apiErr)
+	require.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+	require.Len(t, upstream.requests, 3)
+	require.Equal(t, "continue", gjson.Get(upstream.requests[0].body, "thread.type").String())
+	require.Equal(t, "create", gjson.Get(upstream.requests[1].body, "thread.type").String())
+	require.Empty(t, upstream.requests[2].beta)
+	require.False(t, gjson.Get(upstream.requests[2].body, "thread").Exists())
+	require.Len(t, gjson.Get(upstream.requests[2].body, "messages").Array(), 3)
+}
+
+func TestClaudeHelperLeavesUnrelatedFieldRejectionsIntact(t *testing.T) {
+	upstream, url := startThreadUpstreamWithReplies(t, []string{strings.Replace(threadFieldRejected, "thread:", "speed:", 1)}, http.StatusBadRequest)
+	apiErr := runClaudeHelper(t, 7497, url, true, threadHelperCreateBody)
+	require.NotNil(t, apiErr)
+	require.Equal(t, "speed: Extra inputs are not permitted", apiErr.Error())
+	require.Len(t, upstream.requests, 1)
+}
+
+func TestClaudeHelperRejectsUnsupportedThreadWithoutHistory(t *testing.T) {
+	upstream, url := startThreadUpstreamWithReplies(t, []string{threadFieldRejected}, http.StatusBadRequest)
+	apiErr := runClaudeHelper(t, 7493, url, true, threadHelperContinueBody)
+	requireThreadHelperError(t, apiErr, http.StatusNotFound, "thread_not_found")
+	require.Len(t, upstream.requests, 1)
 }
 
 func TestClaudeHelperSendsFullConversationToAChannelWithoutTheSwitch(t *testing.T) {

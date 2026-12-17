@@ -154,7 +154,6 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	}
 
 	var requestBody io.Reader
-	// fullThreadJSON is set only when the body sent upstream was cut down to the new messages of a thread.
 	var fullThreadJSON []byte
 	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
 		storage, err := common.GetBodyStorage(c)
@@ -198,7 +197,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
-		if incremental {
+		if threadTurn.SendsThread() {
 			fullThreadJSON = jsonData
 		}
 		info.UpstreamContinuation = relaycommon.UpstreamContinuationOf(threadTurn.Continues(), incremental)
@@ -226,15 +225,29 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 
 	if resp != nil {
 		httpResp = resp.(*http.Response)
-		if fullThreadJSON != nil && httpResp.StatusCode != http.StatusOK {
+		for threadTurn.SendsThread() && relaycommon.IsRejectedContinuationStatus(httpResp.StatusCode) {
+			plainBody, threadErr := threadTurn.RecoverUnsupportedThread(httpResp, fullThreadJSON)
+			if threadErr != nil {
+				service.CloseResponseBodyGracefully(httpResp)
+				return threadErr
+			}
 			var resendCloser io.Closer
-			httpResp, resendCloser, newAPIError = resendRejectedContinuationInFull(c, info, adaptor, threadTurn, httpResp, fullThreadJSON)
-			if resendCloser != nil {
-				defer resendCloser.Close()
+			if plainBody != nil {
+				service.CloseResponseBodyGracefully(httpResp)
+				info.UpstreamContinuation = relaycommon.UpstreamContinuationOf(threadTurn.Continues(), false)
+				httpResp, resendCloser, newAPIError = resendUpstreamJSON(c, info, adaptor, plainBody)
+			} else if info.UpstreamContinuation == relaycommon.UpstreamContinuationIncremental {
+				httpResp, resendCloser, newAPIError = resendRejectedContinuationInFull(c, info, adaptor, threadTurn, httpResp, fullThreadJSON)
+			} else {
+				break
 			}
 			if newAPIError != nil {
 				return newAPIError
 			}
+			if resendCloser == nil {
+				break
+			}
+			defer resendCloser.Close()
 		}
 		info.IsStream = info.IsStream || strings.HasPrefix(httpResp.Header.Get("Content-Type"), "text/event-stream")
 		if httpResp.StatusCode != http.StatusOK {

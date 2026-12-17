@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/types"
@@ -227,9 +229,49 @@ func (t *MessageThreadTurn) RecoverRejectedContinue(statusCode int) (resendInFul
 	return false, nil
 }
 
+func (t *MessageThreadTurn) RecoverUnsupportedThread(resp *http.Response, fullBody []byte) ([]byte, *types.NewAPIError) {
+	if !t.SendsThread() || resp.StatusCode != http.StatusBadRequest || !rejectsThreadField(resp) {
+		return nil, nil
+	}
+	if !t.known {
+		return nil, messageThreadNotFoundError()
+	}
+	// NOTE: Channel parameter overrides can add thread back to the expanded body.
+	plain, err := sjson.DeleteBytes(fullBody, "thread")
+	if err != nil {
+		return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	}
+	// NOTE: A plain Messages reply is continuable locally, but the upstream won't hold its thread.
+	t.acceptsThread = false
+	t.attemptUpstream = conversationUpstream{}
+	return plain, nil
+}
+
+func rejectsThreadField(resp *http.Response) bool {
+	// NOTE: Leave the original error readable for normal handling if the rejection is unrelated.
+	preview, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(preview), resp.Body), resp.Body}
+	if err != nil {
+		return false
+	}
+	var rejection dto.GeneralErrorResponse
+	message := string(preview)
+	if common.Unmarshal(preview, &rejection) == nil {
+		message = rejection.ToMessage()
+	}
+	return strings.EqualFold(strings.TrimSpace(message), "thread: Extra inputs are not permitted")
+}
+
 // SetUpstreamBeta adds the message-threads beta to the headers of an upstream request that carries a thread.
 func (t *MessageThreadTurn) SetUpstreamBeta(header http.Header) {
-	if t == nil || !t.acceptsThread {
+	if t == nil {
+		return
+	}
+	if !t.acceptsThread {
+		removeMessageThreadsBeta(header)
 		return
 	}
 	tokens := messageThreadBetaTokens(header)

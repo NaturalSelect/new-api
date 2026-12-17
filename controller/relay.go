@@ -158,7 +158,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 	if dataMaskingEnabled {
 		var err error
-		relayMasking, err = service.NewRelayMasking(c.GetInt("token_id"), relayFormat)
+		relayMasking, err = service.NewRelayMaskingForRequest(c, relayFormat)
 		if err != nil {
 			newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeQueryDataError, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 			return

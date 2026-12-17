@@ -369,6 +369,7 @@ export type OperationsSettings = {
   'playground_setting.max_session_size_mb': number
   'playground_setting.session_ttl_days': number
   'playground_setting.image_model_keywords': string[]
+  'playground_setting.data_masking_enabled': boolean
 }
 
 export type SecuritySettings = {

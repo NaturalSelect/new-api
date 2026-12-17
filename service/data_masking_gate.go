@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/datamasking"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 )
@@ -32,8 +33,10 @@ func SupportsDataMasking(relayFormat types.RelayFormat, relayMode int, path stri
 	}
 }
 
-// ResolveTokenDataMasking verifies whether data masking is enabled for the current token on supported paths.
-// When Redis is enabled, it verifies against the primary DB by token ID and user ID and fails closed on error.
+func isPlaygroundToken(c *gin.Context) bool {
+	return c.GetInt("token_id") == 0 && common.GetContextKeyBool(c, constant.ContextKeyPlaygroundToken)
+}
+
 func ResolveTokenDataMasking(c *gin.Context, relayFormat types.RelayFormat, relayMode int) (bool, *types.NewAPIError) {
 	path := ""
 	if c.Request != nil && c.Request.URL != nil {
@@ -43,25 +46,44 @@ func ResolveTokenDataMasking(c *gin.Context, relayFormat types.RelayFormat, rela
 		return false, nil
 	}
 
-	enabled := common.GetContextKeyBool(c, constant.ContextKeyTokenDataMaskingEnabled)
-	if common.RedisEnabled {
-		tokenID := c.GetInt("token_id")
-		userID := c.GetInt("id")
-		// NOTE: Playground uses a session-authenticated temporary token with no database row.
-		if tokenID == 0 && userID > 0 && !enabled && common.GetContextKeyBool(c, constant.ContextKeyPlaygroundToken) {
-			return false, nil
-		}
-		if tokenID <= 0 || userID <= 0 {
-			return false, types.NewErrorWithStatusCode(errors.New("missing token identity for data masking check"), types.ErrorCodeInvalidRequest, http.StatusUnauthorized, types.ErrOptionWithSkipRetry())
-		}
+	playground := isPlaygroundToken(c)
+	if !playground && !common.RedisEnabled {
+		return common.GetContextKeyBool(c, constant.ContextKeyTokenDataMaskingEnabled), nil
+	}
+	tokenID := c.GetInt("token_id")
+	userID := c.GetInt("id")
+	if userID <= 0 || (!playground && tokenID <= 0) {
+		return false, types.NewErrorWithStatusCode(errors.New("missing token identity for data masking check"), types.ErrorCodeInvalidRequest, http.StatusUnauthorized, types.ErrOptionWithSkipRetry())
+	}
+
+	var enabled bool
+	if playground {
+		enabled = operation_setting.IsPlaygroundDataMaskingEnabled()
+	} else {
+		// NOTE: Redis may have a stale token, so verify masking against the primary database.
 		dbToken, err := model.GetTokenByIds(tokenID, userID)
 		if err != nil {
 			return false, types.NewErrorWithStatusCode(err, types.ErrorCodeQueryDataError, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 		}
 		enabled = dbToken.DataMaskingEnabled
-		common.SetContextKey(c, constant.ContextKeyTokenDataMaskingEnabled, enabled)
 	}
+	common.SetContextKey(c, constant.ContextKeyTokenDataMaskingEnabled, enabled)
 	return enabled, nil
+}
+
+func NewRelayMaskingForRequest(c *gin.Context, format types.RelayFormat) (*RelayMasking, error) {
+	if !isPlaygroundToken(c) {
+		return NewRelayMasking(c.GetInt("token_id"), format)
+	}
+	root, err := getDataMaskingRootKey()
+	if err != nil {
+		return nil, err
+	}
+	masker, err := datamasking.NewPlaygroundMasker(root, c.GetInt("id"))
+	if err != nil {
+		return nil, err
+	}
+	return &RelayMasking{Masker: masker, RelayFormat: format}, nil
 }
 
 func NewTokenMasker(tokenID int) (*datamasking.Masker, error) {

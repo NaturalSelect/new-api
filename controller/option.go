@@ -366,6 +366,13 @@ func UpdateOption(c *gin.Context) {
 			return
 		}
 		option.Value = normalizedThreshold
+	case "playground_setting.data_masking_enabled":
+		enabled, parseErr := strconv.ParseBool(option.Value.(string))
+		if parseErr != nil {
+			c.JSON(http.StatusOK, gin.H{"success": false, "message": "Playground 数据脱敏开关必须为布尔值"})
+			return
+		}
+		option.Value = strconv.FormatBool(enabled)
 	case "playground_setting.max_sessions_per_user":
 		normalizedMax, parseErr := parseNonNegativeIntOption(option.Value.(string), "每用户最大 Playground 会话数")
 		if parseErr != nil {

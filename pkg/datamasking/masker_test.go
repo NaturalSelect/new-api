@@ -86,8 +86,11 @@ func TestMasker_PhoneLengthAndDeterminism(t *testing.T) {
 	require.False(t, rChanged)
 	require.Equal(t, tok1, restoredOther)
 
-	// Tampered/truncated token must stay verbatim
-	tampered := tok1[:len(tok1)-2] + "A]"
+	replacement := "A]"
+	if tok1[len(tok1)-2] == 'A' {
+		replacement = "B]"
+	}
+	tampered := tok1[:len(tok1)-2] + replacement
 	restoredTampered, rChanged := m1.RestoreText(tampered)
 	require.False(t, rChanged)
 	require.Equal(t, tampered, restoredTampered)

@@ -287,6 +287,7 @@ func TestPlaygroundSettingOptionValidationAndHotReload(t *testing.T) {
 	origMax := operation_setting.GetPlaygroundSetting().MaxSessionsPerUser
 	origTTL := operation_setting.GetPlaygroundSetting().SessionTTLDays
 	origSizeMB := operation_setting.GetPlaygroundSetting().MaxSessionSizeMB
+	origMasking := operation_setting.IsPlaygroundDataMaskingEnabled()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
@@ -303,6 +304,7 @@ func TestPlaygroundSettingOptionValidationAndHotReload(t *testing.T) {
 		operation_setting.GetPlaygroundSetting().MaxSessionsPerUser = origMax
 		operation_setting.GetPlaygroundSetting().SessionTTLDays = origTTL
 		operation_setting.GetPlaygroundSetting().MaxSessionSizeMB = origSizeMB
+		operation_setting.GetPlaygroundSetting().DataMaskingEnabled = origMasking
 		common.OptionMapRWMutex.Lock()
 		common.OptionMap = origOptionMap
 		common.OptionMapRWMutex.Unlock()
@@ -310,6 +312,8 @@ func TestPlaygroundSettingOptionValidationAndHotReload(t *testing.T) {
 
 	r := gin.New()
 	r.PUT("/api/option/", UpdateOption)
+	r.GET("/api/option/", GetOptions)
+	const maskingKey = "playground_setting.data_masking_enabled"
 
 	// Invalid values are rejected and do not mutate live config.
 	for _, tc := range []struct {
@@ -327,6 +331,7 @@ func TestPlaygroundSettingOptionValidationAndHotReload(t *testing.T) {
 		{"playground_setting.max_session_size_mb", operation_setting.MaxPlaygroundMaxSessionSizeMB + 1},
 		{"playground_setting.max_session_size_mb", "6.5"},
 		{"playground_setting.max_session_size_mb", "big"},
+		{maskingKey, "invalid"},
 	} {
 		payload, err := common.Marshal(map[string]any{"key": tc.key, "value": tc.value})
 		require.NoError(t, err)
@@ -345,6 +350,7 @@ func TestPlaygroundSettingOptionValidationAndHotReload(t *testing.T) {
 		{"playground_setting.max_sessions_per_user", 120},
 		{"playground_setting.session_ttl_days", 30},
 		{"playground_setting.max_session_size_mb", 64},
+		{maskingKey, true},
 	} {
 		payload, err := common.Marshal(map[string]any{"key": tc.key, "value": tc.value})
 		require.NoError(t, err)
@@ -358,6 +364,13 @@ func TestPlaygroundSettingOptionValidationAndHotReload(t *testing.T) {
 	assert.Equal(t, 30, operation_setting.GetPlaygroundSessionTTLDays())
 	assert.Equal(t, 30*24*time.Hour, operation_setting.GetPlaygroundSessionTTL())
 	assert.Equal(t, 64, operation_setting.GetPlaygroundMaxSessionSizeMB())
+	assert.True(t, operation_setting.IsPlaygroundDataMaskingEnabled())
+	w := performSyncReq(t, r, http.MethodGet, "/api/option/", "", "")
+	var options struct {
+		Data []model.Option `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &options))
+	require.Contains(t, options.Data, model.Option{Key: maskingKey, Value: "true"})
 
 	// Zero values disable limit and TTL cleanly.
 	for _, tc := range []struct {
@@ -366,6 +379,7 @@ func TestPlaygroundSettingOptionValidationAndHotReload(t *testing.T) {
 	}{
 		{"playground_setting.max_sessions_per_user", 0},
 		{"playground_setting.session_ttl_days", 0},
+		{maskingKey, false},
 	} {
 		payload, err := common.Marshal(map[string]any{"key": tc.key, "value": tc.value})
 		require.NoError(t, err)
@@ -378,4 +392,8 @@ func TestPlaygroundSettingOptionValidationAndHotReload(t *testing.T) {
 	assert.Equal(t, 0, operation_setting.GetPlaygroundMaxSessionsPerUser())
 	assert.Equal(t, 0, operation_setting.GetPlaygroundSessionTTLDays())
 	assert.Equal(t, time.Duration(0), operation_setting.GetPlaygroundSessionTTL())
+	assert.False(t, operation_setting.IsPlaygroundDataMaskingEnabled())
+	var saved model.Option
+	require.NoError(t, db.First(&saved, model.Option{Key: maskingKey}).Error)
+	assert.Equal(t, "false", saved.Value)
 }

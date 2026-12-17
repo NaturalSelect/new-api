@@ -32,9 +32,14 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { DEFAULT_IMAGE_MODEL_KEYWORDS } from '@/features/playground/lib/model-capabilities'
-import { SettingsForm } from '../components/settings-form-layout'
+import {
+  SettingsForm,
+  SettingsSwitchContent,
+  SettingsSwitchItem,
+} from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useResetForm } from '../hooks/use-reset-form'
@@ -57,6 +62,7 @@ const playgroundSchema = z.object({
       .max(MAX_SESSION_SIZE_MB, `Must be ${MAX_SESSION_SIZE_MB} or less`),
     session_ttl_days: z.coerce.number().int().min(0, 'Must be 0 or greater'),
     image_model_keywords: z.string(),
+    data_masking_enabled: z.boolean(),
   }),
 })
 
@@ -68,6 +74,7 @@ type FlatPlaygroundDefaults = {
   'playground_setting.max_session_size_mb': number
   'playground_setting.session_ttl_days': number
   'playground_setting.image_model_keywords': string[] | string
+  'playground_setting.data_masking_enabled': boolean
 }
 
 type NormalizedPlaygroundValues = {
@@ -75,6 +82,7 @@ type NormalizedPlaygroundValues = {
   'playground_setting.max_session_size_mb': number
   'playground_setting.session_ttl_days': number
   'playground_setting.image_model_keywords': string[]
+  'playground_setting.data_masking_enabled': boolean
 }
 
 type PlaygroundSettingsSectionProps = {
@@ -105,6 +113,7 @@ const buildFormDefaults = (
     image_model_keywords: parseKeywordList(
       defaults['playground_setting.image_model_keywords']
     ).join(', '),
+    data_masking_enabled: defaults['playground_setting.data_masking_enabled'],
   },
 })
 
@@ -120,6 +129,8 @@ const normalizeDefaults = (
   'playground_setting.image_model_keywords': parseKeywordList(
     defaults['playground_setting.image_model_keywords']
   ),
+  'playground_setting.data_masking_enabled':
+    defaults['playground_setting.data_masking_enabled'],
 })
 
 const normalizeFormValues = (
@@ -134,11 +145,13 @@ const normalizeFormValues = (
   'playground_setting.image_model_keywords': parseKeywordList(
     values.playground_setting.image_model_keywords
   ),
+  'playground_setting.data_masking_enabled':
+    values.playground_setting.data_masking_enabled,
 })
 
 const areValuesEqual = (
-  a: number | string[],
-  b: number | string[]
+  a: number | boolean | string[],
+  b: number | boolean | string[]
 ): boolean => {
   if (Array.isArray(a) && Array.isArray(b)) {
     return a.length === b.length && a.every((v, i) => v === b[i])
@@ -306,6 +319,29 @@ export function PlaygroundSettingsSection(
                 </FormDescription>
                 <FormMessage />
               </FormItem>
+            )}
+          />
+
+          <FormField
+            control={form.control}
+            name='playground_setting.data_masking_enabled'
+            render={({ field }) => (
+              <SettingsSwitchItem>
+                <SettingsSwitchContent>
+                  <FormLabel>{t('Enable data masking')}</FormLabel>
+                  <FormDescription>
+                    {t(
+                      'When enabled, Playground chat text is masked before being sent upstream, and replies are restored per user. Image generation, image editing, and stored sessions are not covered.'
+                    )}
+                  </FormDescription>
+                </SettingsSwitchContent>
+                <FormControl>
+                  <Switch
+                    checked={field.value}
+                    onCheckedChange={field.onChange}
+                  />
+                </FormControl>
+              </SettingsSwitchItem>
             )}
           />
         </SettingsForm>

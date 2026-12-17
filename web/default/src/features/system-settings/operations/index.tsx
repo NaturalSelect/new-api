@@ -103,6 +103,7 @@ const defaultOperationsSettings: OperationsSettings = {
   'playground_setting.max_session_size_mb': 32,
   'playground_setting.session_ttl_days': 0,
   'playground_setting.image_model_keywords': [],
+  'playground_setting.data_masking_enabled': false,
 }
 
 export function OperationsSettings() {

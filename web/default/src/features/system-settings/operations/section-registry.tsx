@@ -268,6 +268,8 @@ const OPERATIONS_SECTIONS = [
             settings['playground_setting.session_ttl_days'] ?? 0,
           'playground_setting.image_model_keywords':
             settings['playground_setting.image_model_keywords'] ?? [],
+          'playground_setting.data_masking_enabled':
+            settings['playground_setting.data_masking_enabled'] ?? false,
         }}
       />
     ),

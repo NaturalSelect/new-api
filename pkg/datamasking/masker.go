@@ -102,21 +102,30 @@ type hit struct {
 	isLit    bool
 }
 
-// Masker performs deterministic, reversible, per-token text masking using AES-SIV.
-// It is immutable after construction and safe for concurrent use.
+// NOTE: Maskers are immutable and can be shared across concurrent requests in the same scope.
 type Masker struct {
 	aessiv *subtle.AESSIV
 }
 
 func NewMasker(root []byte, tokenID int) (*Masker, error) {
-	if len(root) != 32 {
-		return nil, ErrInvalidRootKey
-	}
 	if tokenID <= 0 {
 		return nil, ErrInvalidTokenID
 	}
+	return newMasker(root, "token:"+strconv.Itoa(tokenID))
+}
 
-	info := []byte("new-api:datamasking:v1:token:" + strconv.Itoa(tokenID))
+func NewPlaygroundMasker(root []byte, userID int) (*Masker, error) {
+	if userID <= 0 {
+		return nil, errors.New("datamasking: invalid playground user id")
+	}
+	return newMasker(root, "playground:user:"+strconv.Itoa(userID))
+}
+
+func newMasker(root []byte, scope string) (*Masker, error) {
+	if len(root) != 32 {
+		return nil, ErrInvalidRootKey
+	}
+	info := []byte("new-api:datamasking:v1:" + scope)
 	salt := []byte("new-api-data-masking-salt-v1")
 	r := hkdf.New(sha256.New, root, salt, info)
 	derived := make([]byte, aesSIVKeySize)

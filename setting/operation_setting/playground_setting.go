@@ -15,6 +15,7 @@ const (
 )
 
 type PlaygroundSetting struct {
+	DataMaskingEnabled bool     `json:"data_masking_enabled"`
 	MaxSessionsPerUser int      `json:"max_sessions_per_user"`
 	MaxSessionSizeMB   int      `json:"max_session_size_mb"`
 	SessionTTLDays     int      `json:"session_ttl_days"`
@@ -35,6 +36,12 @@ func init() {
 
 func GetPlaygroundSetting() *PlaygroundSetting {
 	return &playgroundSetting
+}
+
+func IsPlaygroundDataMaskingEnabled() bool {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	return playgroundSetting.DataMaskingEnabled
 }
 
 func GetPlaygroundImageModelKeywords() []string {

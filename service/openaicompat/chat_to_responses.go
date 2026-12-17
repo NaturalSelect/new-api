@@ -444,6 +444,7 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 		User:                 req.User,
 		ParallelToolCalls:    parallelToolCallsRaw,
 		Store:                req.Store,
+		ServiceTier:          common.JsonRawMessageToString(req.ServiceTier),
 		PromptCacheKey:       promptCacheKeyRaw,
 		PromptCacheRetention: promptCacheRetentionFromChatRequest(req),
 		Metadata:             req.Metadata,

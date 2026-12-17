@@ -203,6 +203,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		}
 		info.UpstreamContinuation = relaycommon.UpstreamContinuationOf(threadTurn.Continues(), incremental)
 		jsonData = shapedJSON
+		info.CaptureOpenAIServiceTier(jsonData)
 		relaycommon.ExtractUpstreamIdentity(jsonData, info)
 
 		logger.LogDebug(c, "requestBody: %s", jsonData)

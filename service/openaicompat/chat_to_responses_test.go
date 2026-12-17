@@ -7,6 +7,20 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 )
 
+func TestChatCompletionsRequestToResponsesRequestPreservesServiceTier(t *testing.T) {
+	out, err := ChatCompletionsRequestToResponsesRequest(&dto.GeneralOpenAIRequest{
+		Model:       "gpt-6-astra",
+		Messages:    []dto.Message{{Role: "user", Content: "hi"}},
+		ServiceTier: json.RawMessage(`"ultrafast"`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.ServiceTier != "ultrafast" {
+		t.Fatalf("ServiceTier = %q, want ultrafast", out.ServiceTier)
+	}
+}
+
 func TestChatCompletionsRequestToResponsesRequestPromptCacheKeyFromMetadata(t *testing.T) {
 	tests := []struct {
 		name           string

@@ -6,14 +6,61 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+func TestModelPriceHelperOpenAIServiceTier(t *testing.T) {
+	saved := ratio_setting.ModelRatio2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(saved)) })
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"gpt-6-astra":0.5}`))
+
+	chat := &dto.GeneralOpenAIRequest{ServiceTier: []byte(`"fast"`)}
+	responses := &dto.OpenAIResponsesRequest{ServiceTier: "ultrafast"}
+	for _, tc := range []struct {
+		name        string
+		request     dto.Request
+		channel     int
+		allowed     bool
+		passThrough bool
+		ratio       int
+	}{
+		{"chat", chat, constant.ChannelTypeOpenAI, true, false, 2},
+		{"responses", responses, constant.ChannelTypeOpenAI, true, false, 6},
+		{"filtered", responses, constant.ChannelTypeOpenAI, false, false, 1},
+		{"passthrough", responses, constant.ChannelTypeCodex, false, true, 6},
+		{"other provider", chat, constant.ChannelTypeAnthropic, true, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			common.SetContextKey(ctx, constant.ContextKeyChannelType, tc.channel)
+			common.SetContextKey(ctx, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{AllowServiceTier: tc.allowed})
+			common.SetContextKey(ctx, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: tc.passThrough})
+			info := &relaycommon.RelayInfo{OriginModelName: "gpt-6-astra", UsingGroup: "default", Request: tc.request}
+			prompt := max(common.PreConsumedQuota, 1000)
+			price, err := ModelPriceHelper(ctx, info, prompt, &types.TokenCountMeta{MaxTokens: 100})
+			require.NoError(t, err)
+			require.Nil(t, info.ChannelMeta)
+			require.Equal(t, (prompt+100)*tc.ratio/2, price.QuotaToPreConsume)
+			require.Equal(t, 0.5, price.ModelRatio)
+			if tc.passThrough {
+				info.InitChannelMeta(ctx)
+				require.Equal(t, 6.0, info.OpenAIServiceTierRatio())
+				common.SetContextKey(ctx, constant.ContextKeyChannelSetting, dto.ChannelSettings{})
+				info.InitChannelMeta(ctx)
+				require.Equal(t, 1.0, info.OpenAIServiceTierRatio())
+			}
+		})
+	}
+}
 
 func TestModelPriceHelperTieredUsesPreloadedRequestInput(t *testing.T) {
 	gin.SetMode(gin.TestMode)

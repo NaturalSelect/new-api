@@ -167,6 +167,10 @@ func (s *Snapshot) lookupOnce(name string) (*Entry, bool) {
 	return nil, false
 }
 
+func TrimSnapshotSuffix(modelName string) string {
+	return dateSuffixPattern.ReplaceAllString(modelName, "")
+}
+
 func (s *Snapshot) Lookup(modelName string) (*Entry, bool) {
 	if s == nil {
 		return nil, false
@@ -178,7 +182,7 @@ func (s *Snapshot) Lookup(modelName string) (*Entry, bool) {
 	if e, ok := s.lookupOnce(name); ok {
 		return e, true
 	}
-	if stripped := dateSuffixPattern.ReplaceAllString(name, ""); stripped != name && stripped != "" {
+	if stripped := TrimSnapshotSuffix(name); stripped != name && stripped != "" {
 		return s.lookupOnce(stripped)
 	}
 	return nil, false

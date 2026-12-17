@@ -15,6 +15,60 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestOpenAIServiceTierRoundsAfterScaling(t *testing.T) {
+	info := &relaycommon.RelayInfo{
+		OriginModelName: "gpt-6.2-sol",
+		StartTime:       time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+		ChannelMeta:     &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, UpstreamServiceTier: "ultrafast"},
+		PriceData:       types.PriceData{ModelRatio: 0.7, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}},
+	}
+	summary := calculateTextQuotaSummary(newLogInfoContext(nil), info, &dto.Usage{PromptTokens: 5})
+	require.Equal(t, 11, summary.Quota)
+}
+
+func TestOpenAIServiceTierChargesTokensButNotToolCalls(t *testing.T) {
+	ctx := newLogInfoContext(nil)
+	info := &relaycommon.RelayInfo{
+		OriginModelName: "alias",
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelType:       constant.ChannelTypeOpenAI,
+			UpstreamModelName: "gpt-6-astra",
+			ParamOverride:     map[string]any{"service_tier": "ultrafast"},
+		},
+		PriceData: types.PriceData{
+			ModelRatio:      1,
+			CompletionRatio: 5,
+			CacheRatio:      0.1,
+			GroupRatioInfo:  types.GroupRatioInfo{GroupRatio: 0.5},
+		},
+		ResponsesUsageInfo: &relaycommon.ResponsesUsageInfo{
+			BuiltInTools: map[string]*relaycommon.BuildInToolInfo{dto.BuildInToolFileSearch: {CallCount: 1}},
+		},
+	}
+	usage := &dto.Usage{PromptTokens: 1000, CompletionTokens: 100, PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 200}}
+	info.CaptureOpenAIServiceTier([]byte(`{"service_tier":"ultrafast"}`))
+	info.RecordOpenAIServiceTier("")
+	summary := calculateTextQuotaSummary(ctx, info, usage)
+	require.Equal(t, 660*6+625, summary.Quota)
+	require.Equal(t, 1.0, info.PriceData.ModelRatio)
+	other := GenerateTextOtherInfo(ctx, info, summary.ModelRatio, summary.GroupRatio, summary.CompletionRatio, summary.CacheTokens, summary.CacheRatio, summary.ModelPrice, -1)
+	require.Equal(t, "ultrafast", other["service_tier"])
+	require.Equal(t, 6.0, other["service_tier_ratio"])
+	require.Equal(t, 6.0, other["model_ratio"])
+
+	info.RecordOpenAIServiceTier("fast")
+	require.Equal(t, 660*2+625, calculateTextQuotaSummary(ctx, info, usage).Quota)
+	info.RecordOpenAIServiceTier("default")
+	require.Equal(t, 660+625, calculateTextQuotaSummary(ctx, info, usage).Quota)
+	info.RecordOpenAIServiceTier("fast")
+	info.PriceData.UsePrice = true
+	info.PriceData.ModelPrice = 0.01
+	require.Equal(t, 2500+625, calculateTextQuotaSummary(ctx, info, usage).Quota)
+	info.PriceData.UsePrice = false
+	info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{}
+	require.Equal(t, 1.0, info.OpenAIServiceTierRatio())
+}
+
 func TestCalculateTextQuotaSummaryUnifiedForClaudeSemantic(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()

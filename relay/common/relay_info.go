@@ -118,7 +118,8 @@ type ChannelMeta struct {
 	IsModelMapped        bool
 	SupportStreamOptions bool // 是否支持流式选项
 
-	// NOTE: Both belong to the attempt, so a retry on another channel starts without them.
+	// NOTE: A retry on another channel must not inherit the previous attempt's state.
+	UpstreamServiceTier  string
 	UpstreamWebSocket    bool
 	UpstreamContinuation string
 }
@@ -242,7 +243,7 @@ type RelayInfo struct {
 	*TaskRelayInfo
 }
 
-func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
+func channelMetaFromContext(c *gin.Context) *ChannelMeta {
 	channelType := common.GetContextKeyInt(c, constant.ContextKeyChannelType)
 	paramOverride := common.GetContextKeyStringMap(c, constant.ContextKeyChannelParamOverride)
 	headerOverride := common.GetContextKeyStringMap(c, constant.ContextKeyChannelHeaderOverride)
@@ -286,7 +287,14 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 		channelMeta.SupportStreamOptions = true
 	}
 
-	info.ChannelMeta = channelMeta
+	return channelMeta
+}
+
+func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
+	info.ChannelMeta = channelMetaFromContext(c)
+	if info.passesRequestBody() {
+		info.RecordOpenAIServiceTier(info.requestedOpenAIServiceTier())
+	}
 
 	// reset some fields based on channel meta
 	// 重置某些字段，例如模型名称等

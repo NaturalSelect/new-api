@@ -35,6 +35,7 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	}
 
 	if info != nil {
+		info.RecordOpenAIServiceTier(responsesResponse.ServiceTier)
 		info.ImageGenerationUsage.RecordOutputs(responsesResponse.Output)
 	}
 
@@ -85,6 +86,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			logger.LogError(c, "failed to unmarshal stream response: "+err.Error())
 			sr.Error(err)
 			return
+		}
+		if streamResponse.Response != nil {
+			info.RecordOpenAIServiceTier(streamResponse.Response.ServiceTier)
 		}
 		sendResponsesStreamData(c, streamResponse, data)
 		switch streamResponse.Type {

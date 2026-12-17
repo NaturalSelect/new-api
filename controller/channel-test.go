@@ -488,6 +488,7 @@ func testChannel(channel *model.Channel, testUserID int, testModel string, endpo
 		}
 	}
 
+	info.CaptureOpenAIServiceTier(jsonData)
 	requestBody := bytes.NewBuffer(jsonData)
 	c.Request.Body = io.NopCloser(bytes.NewBuffer(jsonData))
 	resp, err := adaptor.DoRequest(c, info, requestBody)
@@ -554,6 +555,7 @@ func testChannel(channel *model.Channel, testUserID int, testModel string, endpo
 	}
 	info.SetEstimatePromptTokens(usage.PromptTokens)
 
+	priceData.ModelRatio = info.EffectiveModelRatio()
 	quota, tieredResult := settleTestQuota(info, priceData, usage)
 	tok := time.Now()
 	milliseconds := tok.Sub(tik).Milliseconds()

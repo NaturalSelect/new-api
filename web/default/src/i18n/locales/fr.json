@@ -4055,6 +4055,7 @@
     "Server logging is not enabled (log directory not configured)": "La journalisation serveur n'est pas activée (répertoire non configuré)",
     "Server Token": "Jeton de serveur",
     "Service account JSON file(s)": "Fichier(s) JSON de compte de service",
+    "Service tier": "Niveau de service",
     "Session actions": "Actions de session",
     "Session auto-reclaim TTL (days)": "Délai de récupération automatique des sessions (jours)",
     "Session expired!": "Session expirée !",

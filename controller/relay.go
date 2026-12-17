@@ -296,6 +296,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				}
 			}
 		}
+		middleware.CaptureMaskedTraffic(c)
 	}
 
 	tokens, err := service.EstimateRequestToken(c, meta, relayInfo)

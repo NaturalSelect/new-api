@@ -50,6 +50,8 @@ func ResolveTokenDataMasking(c *gin.Context, relayFormat types.RelayFormat, rela
 	if !playground && !common.RedisEnabled {
 		return common.GetContextKeyBool(c, constant.ContextKeyTokenDataMaskingEnabled), nil
 	}
+	// NOTE: Do not expose request bodies to capture if the authoritative masking lookup fails.
+	common.SetContextKey(c, constant.ContextKeyTokenDataMaskingEnabled, true)
 	tokenID := c.GetInt("token_id")
 	userID := c.GetInt("id")
 	if userID <= 0 || (!playground && tokenID <= 0) {

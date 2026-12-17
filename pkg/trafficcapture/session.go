@@ -24,6 +24,7 @@ type RecordMeta struct {
 // ClientInput is the client-facing half of a request. The response body is not part of it
 // because the Session already captured those bytes while they were being written.
 type ClientInput struct {
+	MetadataOnly    bool
 	Method          string
 	Url             string
 	RequestHeaders  map[string][]string
@@ -126,6 +127,10 @@ func (s *Session) BuildRecord(meta RecordMeta, client ClientInput) Record {
 	s.clientSocket = nil
 	s.mu.Unlock()
 
+	if client.MetadataOnly {
+		client.RequestBody = CapturedBody{Encoding: EncodingText}
+	}
+
 	rec := Record{
 		Version:     RecordVersion,
 		RequestId:   meta.RequestId,
@@ -146,16 +151,16 @@ func (s *Session) BuildRecord(meta RecordMeta, client ClientInput) Record {
 			RequestBody:     client.RequestBody,
 			Status:          client.Status,
 			ResponseHeaders: client.ResponseHeaders,
-			ResponseBody:    s.clientResponse.Snapshot(),
+			ResponseBody:    s.clientResponse.snapshot(client.MetadataOnly),
 		},
 		Upstream: make([]UpstreamAttempt, 0, len(attempts)),
 	}
 	for _, attempt := range attempts {
-		rec.Upstream = append(rec.Upstream, attempt.snapshot())
+		rec.Upstream = append(rec.Upstream, attempt.snapshot(client.MetadataOnly))
 		attempt.release()
 	}
 	if clientSocket != nil {
-		exchange := clientSocket.snapshot()
+		exchange := clientSocket.snapshot(client.MetadataOnly)
 		rec.ClientSocket = &exchange
 		clientSocket.release()
 	}
@@ -278,22 +283,26 @@ func (u *UpstreamRecorder) SetError(err error) {
 	u.mu.Unlock()
 }
 
-func (u *UpstreamRecorder) snapshot() UpstreamAttempt {
+func (u *UpstreamRecorder) snapshot(metadataOnly bool) UpstreamAttempt {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	errText := u.errText
+	if metadataOnly {
+		errText = ""
+	}
 	return UpstreamAttempt{
 		RetryIndex:  u.retryIndex,
 		ChannelId:   u.channelId,
 		ChannelType: u.channelType,
-		Error:       u.errText,
+		Error:       errText,
 		Exchange: Exchange{
 			Method:          u.method,
 			Url:             u.url,
 			RequestHeaders:  u.reqHeaders,
-			RequestBody:     u.reqBody.Snapshot(),
+			RequestBody:     u.reqBody.snapshot(metadataOnly),
 			Status:          u.status,
 			ResponseHeaders: u.respHeaders,
-			ResponseBody:    u.respBody.Snapshot(),
+			ResponseBody:    u.respBody.snapshot(metadataOnly),
 		},
 	}
 }
@@ -325,16 +334,16 @@ func (r *ClientSocketRecorder) SetStatus(status int) {
 	r.mu.Unlock()
 }
 
-func (r *ClientSocketRecorder) snapshot() Exchange {
+func (r *ClientSocketRecorder) snapshot(metadataOnly bool) Exchange {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return Exchange{
 		Method:         MethodWebSocket,
 		Url:            r.url,
 		RequestHeaders: r.reqHeaders,
-		RequestBody:    r.reqBody.Snapshot(),
+		RequestBody:    r.reqBody.snapshot(metadataOnly),
 		Status:         r.status,
-		ResponseBody:   r.respBody.Snapshot(),
+		ResponseBody:   r.respBody.snapshot(metadataOnly),
 	}
 }
 

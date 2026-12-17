@@ -121,6 +121,7 @@ func TestResolveTokenDataMaskingWithRedis(t *testing.T) {
 			enabled, err := ResolveTokenDataMasking(c, types.RelayFormatOpenAI, relayconstant.Path2RelayMode(tc.path))
 			require.False(t, enabled)
 			if tc.wantDenied {
+				require.True(t, common.GetContextKeyBool(c, constant.ContextKeyTokenDataMaskingEnabled))
 				require.NotNil(t, err)
 				require.Equal(t, http.StatusUnauthorized, err.StatusCode)
 			} else {

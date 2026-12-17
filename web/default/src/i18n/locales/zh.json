@@ -4055,6 +4055,7 @@
     "Server logging is not enabled (log directory not configured)": "服务器日志功能未启用（未配置日志目录）",
     "Server Token": "服务器 Token",
     "Service account JSON file(s)": "服务账号 JSON 文件",
+    "Service tier": "服务档位",
     "Session actions": "会话操作",
     "Session auto-reclaim TTL (days)": "会话自动回收周期（天）",
     "Session expired!": "会话已过期！",

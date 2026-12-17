@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/pkg/datamasking"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
@@ -24,7 +25,8 @@ const (
 
 type restoreClientReplyWriter struct {
 	gin.ResponseWriter
-	masking *service.RelayMasking
+	masking    *service.RelayMasking
+	socketTurn *relaycommon.ResponsesSocketTurn
 
 	headersDecided bool
 	isSSE          bool
@@ -50,6 +52,9 @@ func RestoreClientReply(c *gin.Context, masking *service.RelayMasking) func() er
 		statusCode:     http.StatusOK,
 		textTails:      make(map[string]string),
 		toolBuffers:    make(map[string]*strings.Builder),
+	}
+	if c.Request != nil {
+		w.socketTurn = relaycommon.GetResponsesSocketTurn(c.Request.Context())
 	}
 	c.Writer = w
 	return func() error {
@@ -226,7 +231,11 @@ func (w *restoreClientReplyWriter) processSSEEvent(eventBytes []byte, sep string
 		return w.emitSSELines(metaLines, restored, lineSep, sep)
 	}
 
-	outJSON, err := w.processSSEPayload(eventName, []byte(trimmed), metaLines, lineSep, sep)
+	payload := []byte(trimmed)
+	if turn := w.socketTurn; turn != nil && turn.Capture != nil {
+		turn.Capture.Socket.WriteFrame(turn.TagEvent(payload))
+	}
+	outJSON, err := w.processSSEPayload(eventName, payload, metaLines, lineSep, sep)
 	if err != nil {
 		return err
 	}

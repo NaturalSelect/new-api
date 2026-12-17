@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,12 +11,17 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/trafficcapture"
+	"github.com/QuantumNous/new-api/relay"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/traffic_capture_setting"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 // trafficCaptureSettingPointer reaches the live setting through the config registry, which
@@ -134,6 +140,95 @@ func TestTrafficCaptureEnqueuesCompleteMaskedRecord(t *testing.T) {
 	require.Equal(t, []string{"***mnop"}, rec.Client.RequestHeaders["Authorization"])
 	require.Contains(t, rec.Client.Url, "key=***WXYZ")
 	require.NotContains(t, rec.Client.Url, "AIzaSy")
+}
+
+func TestTrafficCaptureKeepsMaskedBodiesBeforeClientRestoration(t *testing.T) {
+	useTrafficCaptureSetting(t, func(s *traffic_capture_setting.TrafficCaptureSetting) { s.CaptureUpstream = true })
+	service.SetDataMaskingRootForTest(make([]byte, 32))
+	t.Cleanup(func() { service.SetDataMaskingRootForTest(nil) })
+	masking, err := service.NewRelayMasking(7, types.RelayFormatOpenAI)
+	require.NoError(t, err)
+	const phone = "138" + "00138000"
+	body := `{"messages":[{"role":"user","content":"` + phone + `"}]}`
+	masked, changed, err := masking.MaskRequestBody([]byte(body))
+	require.NoError(t, err)
+	require.True(t, changed)
+	placeholder := gjson.GetBytes(masked, "messages.0.content").String()
+	reply := `{"choices":[{"message":{"role":"assistant","content":"` + placeholder + `"}}]}`
+
+	result := runCapture(t, newChatRequest(body), func(c *gin.Context) {
+		common.SetContextKey(c, constant.ContextKeyTokenDataMaskingEnabled, true)
+		finish := relay.RestoreClientReply(c, masking)
+		_, err := common.GetBodyStorage(c)
+		require.NoError(t, err)
+		require.NoError(t, common.ReplaceRequestBody(c, masked))
+		CaptureMaskedTraffic(c)
+		session, _ := common.GetContextKeyType[*trafficcapture.Session](c, constant.ContextKeyTrafficCapture)
+		attempt := session.BeginUpstreamExchange(http.MethodPost, "/chat", nil, 0, 1, 1)
+		attempt.WriteRequest(masked)
+		attempt.WriteResponse([]byte(reply))
+		c.Header("Content-Type", "application/json")
+		_, err = c.Writer.WriteString(reply)
+		require.NoError(t, err)
+		require.NoError(t, finish())
+	})
+
+	require.Contains(t, result.response.Body.String(), phone)
+	require.Len(t, result.records, 1)
+	rec := result.records[0]
+	require.False(t, rec.Failed)
+	require.Equal(t, string(masked), rec.Client.RequestBody.Data)
+	require.Equal(t, reply, rec.Client.ResponseBody.Data)
+	require.Len(t, rec.Upstream, 1)
+	require.Equal(t, string(masked), rec.Upstream[0].RequestBody.Data)
+	require.Equal(t, reply, rec.Upstream[0].ResponseBody.Data)
+}
+
+func TestTrafficCaptureBeforeMaskingKeepsOnlyMetadata(t *testing.T) {
+	useTrafficCaptureSetting(t, func(s *traffic_capture_setting.TrafficCaptureSetting) {
+		s.RecordMode = traffic_capture_setting.RecordModeFailed
+		s.CaptureUpstream = true
+	})
+	result := runCapture(t, newChatRequest(`{"input":"private"}`), func(c *gin.Context) {
+		common.SetContextKey(c, constant.ContextKeyTokenDataMaskingEnabled, true)
+		session, _ := common.GetContextKeyType[*trafficcapture.Session](c, constant.ContextKeyTrafficCapture)
+		attempt := session.BeginUpstreamExchange(http.MethodPost, "/chat", nil, 0, 1, 1)
+		attempt.WriteRequest([]byte("private"))
+		attempt.WriteResponse([]byte("private"))
+		attempt.SetError(errors.New("private"))
+		attempt.SetStatus(http.StatusBadRequest)
+		c.JSON(http.StatusBadRequest, gin.H{"error": "private"})
+	})
+
+	require.Contains(t, result.response.Body.String(), "private")
+	require.Len(t, result.records, 1)
+	rec := result.records[0]
+	require.True(t, rec.Failed)
+	require.Equal(t, http.StatusBadRequest, rec.Client.Status)
+	require.Empty(t, rec.Client.RequestBody.Data)
+	require.Empty(t, rec.Client.ResponseBody.Data)
+	require.Len(t, rec.Upstream, 1)
+	require.Equal(t, http.StatusBadRequest, rec.Upstream[0].Status)
+	require.Empty(t, rec.Upstream[0].RequestBody.Data)
+	require.Empty(t, rec.Upstream[0].ResponseBody.Data)
+	require.Empty(t, rec.Upstream[0].Error)
+}
+
+func TestTrafficCaptureEarlyPlaygroundRejectionBeforeTokenSetup(t *testing.T) {
+	useTrafficCaptureSetting(t, func(*traffic_capture_setting.TrafficCaptureSetting) {})
+	previous := operation_setting.IsPlaygroundDataMaskingEnabled()
+	t.Cleanup(func() { operation_setting.GetPlaygroundSetting().DataMaskingEnabled = previous })
+	operation_setting.GetPlaygroundSetting().DataMaskingEnabled = true
+	records := observeEnqueuedTrafficCapture(t)
+	engine := gin.New()
+	engine.POST("/pg/chat/completions", BodyStorageCleanup(), TrafficCapture(), func(c *gin.Context) {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "private"})
+	})
+	req := httptest.NewRequest(http.MethodPost, "/pg/chat/completions", strings.NewReader(`{"input":"private"}`))
+	engine.ServeHTTP(httptest.NewRecorder(), req)
+	require.Len(t, *records, 1)
+	require.Empty(t, (*records)[0].Client.RequestBody.Data)
+	require.Empty(t, (*records)[0].Client.ResponseBody.Data)
 }
 
 func TestTrafficCaptureRecordsErrorResponses(t *testing.T) {

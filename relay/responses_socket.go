@@ -15,6 +15,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/traffic_capture_setting"
+	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -159,12 +160,19 @@ func (s *responsesSocketSession) runTurn(request responsesSocketRequest) {
 }
 
 func (s *responsesSocketSession) beginTurnCapture(frame []byte) *relaycommon.ResponsesSocketCapture {
-	if s.dataMaskingEnabled {
-		return nil
-	}
 	setting := traffic_capture_setting.GetSetting()
 	if !setting.Enabled {
 		return nil
+	}
+	if s.dataMaskingEnabled {
+		// NOTE: The replay may include earlier turns, so mask the original frame separately.
+		masking, err := service.NewRelayMasking(s.tokenID, types.RelayFormatOpenAIResponses)
+		if err == nil {
+			frame, _, err = masking.MaskRequestBody(frame)
+		}
+		if err != nil {
+			frame = nil
+		}
 	}
 	session := trafficcapture.NewSession(traffic_capture_setting.GetMaxBodyBytes(), setting.CaptureUpstream)
 	return &relaycommon.ResponsesSocketCapture{
@@ -194,16 +202,16 @@ func (s *responsesSocketSession) recordTurn(capture *relaycommon.ResponsesSocket
 func (s *responsesSocketSession) rejectFrame(frame []byte, status int, message string, streamID string) {
 	event := newResponsesSocketErrorFrame(status, message, streamID)
 	writeErr := s.writeFrame(event)
-	if s.dataMaskingEnabled {
-		return
-	}
 	setting := traffic_capture_setting.GetSetting()
 	if !setting.ShouldRecord(s.userID, true) {
 		return
 	}
 	session := trafficcapture.NewSession(traffic_capture_setting.GetMaxBodyBytes(), false)
+	if s.dataMaskingEnabled {
+		frame = nil
+	}
 	socket := session.BeginClientSocket(s.handshake.URL, s.handshake.Header, frame)
-	if writeErr == nil {
+	if writeErr == nil && !s.dataMaskingEnabled {
 		socket.WriteFrame(event)
 	}
 	socket.SetStatus(status)
@@ -364,7 +372,7 @@ func (w *responsesSocketTurnWriter) recordClientFrame(event []byte) {
 	if status, _, ok := relaycommon.ParseResponsesSocketErrorEvent(event); ok {
 		w.clientErrorStatus = status
 	}
-	if w.turn.Capture != nil {
+	if w.turn.Capture != nil && !w.turn.HandshakeDataMasking {
 		w.turn.Capture.Socket.WriteFrame(event)
 	}
 }

@@ -4055,6 +4055,7 @@
     "Server logging is not enabled (log directory not configured)": "Nhật ký máy chủ chưa được bật (chưa cấu hình thư mục nhật ký)",
     "Server Token": "Mã thông báo máy chủ",
     "Service account JSON file(s)": "Tệp JSON tài khoản dịch vụ",
+    "Service tier": "Cấp dịch vụ",
     "Session actions": "Thao tác phiên",
     "Session auto-reclaim TTL (days)": "Thời hạn tự động thu hồi phiên (ngày)",
     "Session expired!": "Phiên hết hạn!",

@@ -149,15 +149,61 @@ export function getResponseTimeColor(
   return getThroughputColor(completionTokens / seconds)
 }
 
+export function formatRatioCompact(ratio: number | undefined): string {
+  if (ratio == null || !Number.isFinite(ratio)) return '-'
+  return ratio % 1 === 0
+    ? String(ratio)
+    : ratio.toFixed(4).replace(/\.?0+$/, '')
+}
+
+export function formatServiceTier(
+  other: LogOtherData | null,
+  t: (key: string) => string
+): {
+  label: string
+  variant: StatusBadgeProps['variant']
+  accelerated: boolean
+} | null {
+  if (!other) return null
+  const tier = other.service_tier
+  switch (tier) {
+    case 'auto':
+      return { label: t('Auto'), variant: 'neutral', accelerated: false }
+    case 'default':
+      return { label: t('Standard'), variant: 'neutral', accelerated: false }
+    case 'flex':
+      return { label: 'Flex', variant: 'neutral', accelerated: false }
+    case 'priority':
+    case 'fast':
+    case 'ultrafast': {
+      const name = tier === 'ultrafast' ? 'Ultrafast' : 'Fast'
+      const ratio = other.service_tier_ratio
+      const label =
+        ratio != null && Number.isFinite(ratio) && ratio > 0
+          ? `${name} · ${formatRatioCompact(ratio)}×`
+          : name
+      return {
+        label,
+        variant: tier === 'ultrafast' ? 'purple' : 'info',
+        accelerated: true,
+      }
+    }
+    default:
+      return null
+  }
+}
+
 /**
  * Format model name with mapping indicator
  */
-export function formatModelName(log: UsageLog): {
+export function formatModelName(
+  log: UsageLog,
+  other: LogOtherData | null
+): {
   name: string
   isMapped: boolean
   actualModel?: string
 } {
-  const other = parseLogOther(log.other)
   const isMapped = !!(
     other?.is_model_mapped &&
     other?.upstream_model_name &&

@@ -93,9 +93,16 @@ func (b *BoundedBuffer) write(p []byte) (int, error) {
 }
 
 func (b *BoundedBuffer) Snapshot() CapturedBody {
+	return b.snapshot(false)
+}
+
+func (b *BoundedBuffer) snapshot(metadataOnly bool) CapturedBody {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	body := encodeBody(b.data, b.truncated)
+	body := CapturedBody{Encoding: EncodingText}
+	if !metadataOnly {
+		body = encodeBody(b.data, b.truncated)
+	}
 	body.Size = b.size
 	body.Truncated = b.truncated
 	body.FirstByteMs = b.firstByteMs

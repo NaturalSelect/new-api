@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/trafficcapture"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/traffic_capture_setting"
 
 	"github.com/gin-gonic/gin"
@@ -24,7 +25,7 @@ type captureWriter struct {
 
 func (w *captureWriter) Write(data []byte) (int, error) {
 	n, err := w.ResponseWriter.Write(data)
-	if n > 0 {
+	if n > 0 && w.buf != nil {
 		_, _ = w.buf.Write(data[:n])
 	}
 	return n, err
@@ -32,10 +33,20 @@ func (w *captureWriter) Write(data []byte) (int, error) {
 
 func (w *captureWriter) WriteString(s string) (int, error) {
 	n, err := w.ResponseWriter.WriteString(s)
-	if n > 0 {
+	if n > 0 && w.buf != nil {
 		_, _ = w.buf.Write([]byte(s[:n]))
 	}
 	return n, err
+}
+
+// NOTE: Move the tap inside the restore writer so even split SSE placeholders are captured before restoration.
+func CaptureMaskedTraffic(c *gin.Context) {
+	outer, ok := common.GetContextKeyType[*captureWriter](c, constant.ContextKeyTrafficCaptureWriter)
+	if !ok {
+		return
+	}
+	c.Writer = &captureWriter{ResponseWriter: c.Writer, buf: outer.buf}
+	outer.buf = nil
 }
 
 // enqueueTrafficCapture is a variable so tests can observe records without a database writer.
@@ -52,36 +63,39 @@ func TrafficCapture() gin.HandlerFunc {
 			return
 		}
 
-		socketCapture := responsesSocketTurnCapture(c)
+		turn := relaycommon.GetResponsesSocketTurn(c.Request.Context())
 		var session *trafficcapture.Session
-		if socketCapture != nil {
-			session = socketCapture.Session
+		if turn != nil && turn.Capture != nil {
+			session = turn.Capture.Session
 		} else {
 			session = trafficcapture.NewSession(traffic_capture_setting.GetMaxBodyBytes(), setting.CaptureUpstream)
 		}
 		common.SetContextKey(c, constant.ContextKeyTrafficCapture, session)
 		originalWriter := c.Writer
-		c.Writer = &captureWriter{ResponseWriter: originalWriter, buf: session.ClientResponseBuffer()}
+		writer := &captureWriter{ResponseWriter: originalWriter, buf: session.ClientResponseBuffer()}
+		common.SetContextKey(c, constant.ContextKeyTrafficCaptureWriter, writer)
+		c.Writer = writer
 
 		c.Next()
 
 		c.Writer = originalWriter
-		if common.GetContextKeyBool(c, constant.ContextKeyTokenDataMaskingEnabled) {
-			session.Discard()
-			return
-		}
+		protected := common.GetContextKeyBool(c, constant.ContextKeyTokenDataMaskingEnabled) ||
+			(turn != nil && turn.HandshakeDataMasking) ||
+			(c.FullPath() == "/pg/chat/completions" && operation_setting.IsPlaygroundDataMaskingEnabled())
+		// NOTE: The original writer still has its buffer if masking never succeeded.
+		metadataOnly := protected && writer.buf != nil
 		failed := !relaySucceeded(c)
 		meta := service.NewTrafficCaptureRecordMeta(c, failed)
-		client := newClientInput(c, session)
-		if socketCapture != nil {
-			socketCapture.Meta, socketCapture.Client = &meta, client
+		if turn != nil && turn.Capture != nil {
+			turn.Capture.Meta = &meta
+			turn.Capture.Client = newClientInput(c, session, metadataOnly)
 			return
 		}
 		if !setting.ShouldRecord(meta.UserId, failed) {
 			session.Discard()
 			return
 		}
-		enqueueTrafficCapture(session.BuildRecord(meta, client))
+		enqueueTrafficCapture(session.BuildRecord(meta, newClientInput(c, session, metadataOnly)))
 	}
 }
 
@@ -112,27 +126,24 @@ func TrafficCaptureSocketHandshake() gin.HandlerFunc {
 			session.Discard()
 			return
 		}
-		enqueueTrafficCapture(session.BuildRecord(meta, newClientInput(c, session)))
+		metadataOnly := common.GetContextKeyBool(c, constant.ContextKeyTokenDataMaskingEnabled)
+		enqueueTrafficCapture(session.BuildRecord(meta, newClientInput(c, session, metadataOnly)))
 	}
 }
 
-func responsesSocketTurnCapture(c *gin.Context) *relaycommon.ResponsesSocketCapture {
-	turn := relaycommon.GetResponsesSocketTurn(c.Request.Context())
-	if turn == nil {
-		return nil
-	}
-	return turn.Capture
-}
-
-func newClientInput(c *gin.Context, session *trafficcapture.Session) trafficcapture.ClientInput {
-	return trafficcapture.ClientInput{
+func newClientInput(c *gin.Context, session *trafficcapture.Session, metadataOnly bool) trafficcapture.ClientInput {
+	client := trafficcapture.ClientInput{
+		MetadataOnly:    metadataOnly,
 		Method:          c.Request.Method,
 		Url:             trafficcapture.MaskURL(c.Request.URL),
 		RequestHeaders:  trafficcapture.MaskHeaders(c.Request.Header),
-		RequestBody:     captureClientRequestBody(c, session.MaxBodyBytes()),
 		Status:          c.Writer.Status(),
 		ResponseHeaders: trafficcapture.MaskHeaders(c.Writer.Header()),
 	}
+	if !metadataOnly {
+		client.RequestBody = captureClientRequestBody(c, session.MaxBodyBytes())
+	}
+	return client
 }
 
 // captureClientRequestBody reads at most limit bytes from the cached request body, so a

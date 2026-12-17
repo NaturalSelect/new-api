@@ -41,6 +41,8 @@ import { LOG_TYPE_ALL_VALUE } from '../../constants'
 import type { UsageLog } from '../../data/schema'
 import {
   formatModelName,
+  formatRatioCompact,
+  formatServiceTier,
   getFirstResponseTimeColor,
   getResponseTimeColor,
   getTieredBillingSummary,
@@ -63,13 +65,6 @@ interface DetailSegment {
   text: string
   muted?: boolean
   danger?: boolean
-}
-
-function formatRatioCompact(ratio: number | undefined): string {
-  if (ratio == null || !Number.isFinite(ratio)) return '-'
-  return ratio % 1 === 0
-    ? String(ratio)
-    : ratio.toFixed(4).replace(/\.?0+$/, '')
 }
 
 function getGroupRatioText(other: LogOtherData | null): string | null {
@@ -533,14 +528,23 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
         const log = row.original
         if (!isDisplayableLogType(log.type)) return null
 
-        const modelInfo = formatModelName(log)
+        const other = parseLogOther(log.other)
+        const modelInfo = formatModelName(log, other)
+        const serviceTier = formatServiceTier(other, t)
 
         return (
-          <div className='flex w-fit flex-col gap-0.5'>
+          <div className='flex w-fit flex-col items-start gap-0.5'>
             <ModelBadge
               modelName={modelInfo.name}
               actualModel={modelInfo.actualModel}
             />
+            {serviceTier?.accelerated && (
+              <StatusBadge
+                label={serviceTier.label}
+                variant={serviceTier.variant}
+                copyable={false}
+              />
+            )}
           </div>
         )
       },

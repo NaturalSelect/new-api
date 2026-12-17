@@ -4055,6 +4055,7 @@
     "Server logging is not enabled (log directory not configured)": "Журналирование сервера не включено (каталог журналов не настроен)",
     "Server Token": "Токен сервера",
     "Service account JSON file(s)": "JSON-файл сервисного аккаунта",
+    "Service tier": "Уровень обслуживания",
     "Session actions": "Действия с диалогом",
     "Session auto-reclaim TTL (days)": "Срок хранения сессий до автоочистки (дней)",
     "Session expired!": "Сессия истекла!",

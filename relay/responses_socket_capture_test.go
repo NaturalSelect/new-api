@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -9,14 +10,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/pkg/trafficcapture"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/traffic_capture_setting"
+	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -111,6 +117,82 @@ func TestResponsesSocketTurnsAreCapturedAsClientSocketFrames(t *testing.T) {
 	require.Equal(t, strings.Join(secondEvents, "\n"), secondRecord.ClientSocket.ResponseBody.Data)
 	require.False(t, gjson.Get(secondRecord.Client.RequestBody.Data, "previous_response_id").Exists(), "the replay carries the expanded conversation instead")
 	require.Equal(t, int64(2), gjson.Get(secondRecord.Client.RequestBody.Data, "input.#").Int())
+}
+
+func TestResponsesSocketCaptureMasksFrameReplayAndStream(t *testing.T) {
+	records := captureTrafficRecords(t)
+	initTestRelayMasking(t, types.RelayFormatOpenAIResponses)
+	masking, err := service.NewRelayMasking(7, types.RelayFormatOpenAIResponses)
+	require.NoError(t, err)
+	const phone = "138" + "00138000"
+	placeholder, changed, err := masking.Masker.MaskText(phone)
+	require.NoError(t, err)
+	require.True(t, changed)
+	engine := newCaptureEngine(func(c *gin.Context) {
+		common.SetContextKey(c, constant.ContextKeyTokenDataMaskingEnabled, true)
+		finish := RestoreClientReply(c, masking)
+		defer func() { assert.NoError(t, finish()) }()
+		body, err := io.ReadAll(c.Request.Body)
+		if !assert.NoError(t, err) {
+			return
+		}
+		masked, _, err := masking.MaskRequestBody(body)
+		if !assert.NoError(t, err) || !assert.NoError(t, common.ReplaceRequestBody(c, masked)) {
+			return
+		}
+		middleware.CaptureMaskedTraffic(c)
+		helper.SetEventStreamHeaders(c)
+		for _, part := range []string{placeholder[:10], placeholder[10:]} {
+			_ = helper.StringData(c, `{"type":"response.output_text.delta","item_id":"it1","output_index":0,"content_index":0,"delta":"`+part+`"}`)
+		}
+		_ = helper.StringData(c, `{"type":"response.completed","response":{"id":"resp_masked","output_text":"`+placeholder+`"}}`)
+		helper.Done(c)
+	})
+	engine.Use(func(c *gin.Context) {
+		common.SetContextKey(c, constant.ContextKeyTokenDataMaskingEnabled, true)
+	})
+	conn := dialResponsesSocketEngine(t, engine, engine)
+	frame := `{"type":"response.create","model":"gpt-5","stream_id":"lane","input":"` + phone + `"}`
+	require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(frame)))
+	events := readTurnEvents(t, conn)
+	rec := receiveRecord(t, records)
+
+	require.Contains(t, strings.Join(events, ""), phone)
+	require.NotContains(t, strings.Join(events, ""), placeholder)
+	require.False(t, rec.Failed)
+	require.NotNil(t, rec.ClientSocket)
+	require.Equal(t, "response.create", gjson.Get(rec.ClientSocket.RequestBody.Data, "type").String())
+	require.Equal(t, "lane", gjson.Get(rec.ClientSocket.ResponseBody.Data, "stream_id").String())
+	for _, exchange := range []trafficcapture.Exchange{rec.Client, *rec.ClientSocket} {
+		require.Contains(t, exchange.RequestBody.Data, placeholder)
+		require.Contains(t, exchange.ResponseBody.Data, placeholder)
+		require.NotContains(t, exchange.RequestBody.Data, phone)
+		require.NotContains(t, exchange.ResponseBody.Data, phone)
+	}
+}
+
+func TestResponsesSocketCaptureOmitsRejectedMaskedFramesAndEarlyErrors(t *testing.T) {
+	records := captureTrafficRecords(t)
+	initTestRelayMasking(t, types.RelayFormatOpenAIResponses)
+	engine := newCaptureEngine(func(c *gin.Context) {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "private"})
+	})
+	engine.Use(func(c *gin.Context) {
+		common.SetContextKey(c, constant.ContextKeyTokenDataMaskingEnabled, true)
+	})
+	conn := dialResponsesSocketEngine(t, engine, engine)
+	for _, frame := range []string{`{"type":"bogus","input":"private"}`, `{"type":"response.create","model":"gpt-5","input":"private"}`} {
+		require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(frame)))
+		readTurnEvents(t, conn)
+		rec := receiveRecord(t, records)
+		require.True(t, rec.Failed)
+		require.NotNil(t, rec.ClientSocket)
+		require.GreaterOrEqual(t, rec.ClientSocket.Status, http.StatusBadRequest)
+		require.Empty(t, rec.ClientSocket.RequestBody.Data)
+		require.Empty(t, rec.ClientSocket.ResponseBody.Data)
+		require.Empty(t, rec.Client.RequestBody.Data)
+		require.Empty(t, rec.Client.ResponseBody.Data)
+	}
 }
 
 func TestResponsesSocketCaptureRecordsTheErrorFrameTheClientReceived(t *testing.T) {

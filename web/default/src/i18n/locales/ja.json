@@ -4055,6 +4055,7 @@
     "Server logging is not enabled (log directory not configured)": "サーバーログが有効になっていません（ログディレクトリが未設定）",
     "Server Token": "サーバートークン",
     "Service account JSON file(s)": "サービスアカウントJSONファイル",
+    "Service tier": "サービスレベル",
     "Session actions": "セッション操作",
     "Session auto-reclaim TTL (days)": "セッション自動回収 TTL（日数）",
     "Session expired!": "セッションが期限切れです！",

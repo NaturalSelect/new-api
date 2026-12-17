@@ -84,7 +84,8 @@ const (
 
 	// ContextKeyTrafficCapture stores the *trafficcapture.Session collecting this request's traffic.
 	// It is absent whenever capture is disabled, so readers must treat a missing key as "off".
-	ContextKeyTrafficCapture ContextKey = "traffic_capture"
+	ContextKeyTrafficCapture       ContextKey = "traffic_capture"
+	ContextKeyTrafficCaptureWriter ContextKey = "traffic_capture_writer"
 
 	// ContextKeyRequestContentEncoding stores the Content-Encoding the client compressed its request body with.
 	// It is set only after the body was successfully wrapped by a decoder, so it is always a supported algorithm.

@@ -17,6 +17,8 @@ const ResponsesConversationKeepAliveInterval = responsesConversationTTL / 2
 // ResponsesConversationTurn follows one Responses request from its body to the response it completes.
 type ResponsesConversationTurn struct {
 	userID             int
+	tokenID            int
+	dataMasking        bool
 	known              bool
 	previousResponseID string
 	newItems           []byte
@@ -31,7 +33,11 @@ type ResponsesConversationTurn struct {
 // BeginResponsesConversationTurn returns the request body with the cached conversation behind previous_response_id
 // expanded into input, or body untouched when there is nothing to expand.
 func BeginResponsesConversationTurn(userID int, body []byte) ([]byte, *ResponsesConversationTurn) {
-	turn := &ResponsesConversationTurn{userID: userID}
+	return BeginResponsesConversationTurnWithScope(userID, 0, false, body)
+}
+
+func BeginResponsesConversationTurnWithScope(userID int, tokenID int, dataMasking bool, body []byte) ([]byte, *ResponsesConversationTurn) {
+	turn := &ResponsesConversationTurn{userID: userID, tokenID: tokenID, dataMasking: dataMasking}
 	newItems, newItemCount, ok := responsesInputItems(gjson.GetBytes(body, "input"))
 	if !ok {
 		return body, turn
@@ -43,7 +49,7 @@ func BeginResponsesConversationTurn(userID int, body []byte) ([]byte, *Responses
 		turn.newItemCount = newItemCount
 		return body, turn
 	}
-	history, holder, found := getResponsesConversationStore().load(responsesConversationKey(userID, previousResponseID))
+	history, holder, found := getResponsesConversationStore().load(responsesConversationKey(userID, tokenID, dataMasking, previousResponseID))
 	if !found {
 		return body, turn
 	}
@@ -71,6 +77,13 @@ func (t *ResponsesConversationTurn) Continuation() (previousResponseID string, n
 // Continues reports whether this turn was expanded from a cached response.
 func (t *ResponsesConversationTurn) Continues() bool {
 	return t != nil && t.previousResponseID != ""
+}
+
+func (t *ResponsesConversationTurn) NewItemCount() int {
+	if t == nil {
+		return 0
+	}
+	return t.newItemCount
 }
 
 // Observe takes every stream event the client received, or the whole body of a reply that was not streamed.
@@ -114,12 +127,12 @@ func (t *ResponsesConversationTurn) Commit() (responseID string, ok bool) {
 	}
 	items := joinConversationItems(append([][]byte{t.newItems}, t.outputItems...)...)
 	store := getResponsesConversationStore()
-	key := responsesConversationKey(t.userID, t.responseID)
+	key := responsesConversationKey(t.userID, t.tokenID, t.dataMasking, t.responseID)
 	if t.previousResponseID == "" {
 		store.create(key, items, t.attemptUpstream)
 		return t.responseID, true
 	}
-	if !store.extend(responsesConversationKey(t.userID, t.previousResponseID), key, items, t.attemptUpstream) {
+	if !store.extend(responsesConversationKey(t.userID, t.tokenID, t.dataMasking, t.previousResponseID), key, items, t.attemptUpstream) {
 		return "", false
 	}
 	return t.responseID, true
@@ -127,10 +140,17 @@ func (t *ResponsesConversationTurn) Commit() (responseID string, ok bool) {
 
 // KeepResponsesConversationAlive restarts the expiry of a cached conversation; a miss does nothing.
 func KeepResponsesConversationAlive(userID int, responseID string) {
-	getResponsesConversationStore().keepAlive(responsesConversationKey(userID, responseID))
+	KeepResponsesConversationAliveWithScope(userID, 0, false, responseID)
 }
 
-func responsesConversationKey(userID int, responseID string) string {
+func KeepResponsesConversationAliveWithScope(userID int, tokenID int, dataMasking bool, responseID string) {
+	getResponsesConversationStore().keepAlive(responsesConversationKey(userID, tokenID, dataMasking, responseID))
+}
+
+func responsesConversationKey(userID int, tokenID int, dataMasking bool, responseID string) string {
+	if dataMasking {
+		return strconv.Itoa(userID) + ":dm:" + strconv.Itoa(tokenID) + ":" + responseID
+	}
 	return strconv.Itoa(userID) + ":" + responseID
 }
 

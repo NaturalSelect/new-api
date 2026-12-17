@@ -76,7 +76,18 @@ func geminiRelayHandler(c *gin.Context, info *relaycommon.RelayInfo) *types.NewA
 // renderRelayError writes the final relay error to the client. Once the response is committed the HTTP
 // status can no longer change, so SSE responses get an in-stream error event and anything else is left untouched.
 func renderRelayError(c *gin.Context, relayFormat types.RelayFormat, ws *websocket.Conn, apiErr *types.NewAPIError) {
+	renderRelayErrorWithMasking(c, relayFormat, ws, apiErr, nil)
+}
+
+func renderRelayErrorWithMasking(c *gin.Context, relayFormat types.RelayFormat, ws *websocket.Conn, apiErr *types.NewAPIError, relayMasking *service.RelayMasking) {
 	common.SetContextKey(c, constant.ContextKeyRelayFailed, true)
+	if relayMasking != nil && apiErr != nil {
+		if restored, changed := relayMasking.Masker.RestoreText(apiErr.Error()); changed {
+			errCopy := *apiErr
+			errCopy.SetMessage(restored)
+			apiErr = &errCopy
+		}
+	}
 	switch {
 	case relayFormat == types.RelayFormatOpenAIRealtime:
 		helper.WssError(c, ws, apiErr.ToOpenAIError())
@@ -109,8 +120,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	//originalModel := common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
 
 	var (
-		newAPIError *types.NewAPIError
-		ws          *websocket.Conn
+		newAPIError  *types.NewAPIError
+		ws           *websocket.Conn
+		relayMasking *service.RelayMasking
 	)
 
 	if relayFormat == types.RelayFormatOpenAIRealtime {
@@ -127,9 +139,31 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		if newAPIError != nil {
 			logger.LogError(c, fmt.Sprintf("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
 			newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
-			renderRelayError(c, relayFormat, ws, newAPIError)
+			renderRelayErrorWithMasking(c, relayFormat, ws, newAPIError, relayMasking)
 		}
 	}()
+
+	relayMode := relayconstant.Path2RelayMode(c.Request.URL.Path)
+	dataMaskingEnabled, dmErr := service.ResolveTokenDataMasking(c, relayFormat, relayMode)
+	if dmErr != nil {
+		newAPIError = dmErr
+		return
+	}
+	socketTurn := relaycommon.GetResponsesSocketTurn(c.Request.Context())
+	if socketTurn != nil {
+		if socketTurn.HandshakeTokenID != c.GetInt("token_id") || socketTurn.HandshakeDataMasking != dataMaskingEnabled {
+			newAPIError = types.NewErrorWithStatusCode(errors.New("websocket token state changed, please reconnect"), types.ErrorCodeInvalidRequest, http.StatusConflict, types.ErrOptionWithSkipRetry())
+			return
+		}
+	}
+	if dataMaskingEnabled {
+		var err error
+		relayMasking, err = service.NewRelayMasking(c.GetInt("token_id"), relayFormat)
+		if err != nil {
+			newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeQueryDataError, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+			return
+		}
+	}
 
 	if relayFormat == types.RelayFormatClaude {
 		threadTurn, threadErr := service.BeginMessageThreadTurn(c)
@@ -165,6 +199,15 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				}
 			}()
 		}
+	}
+
+	if relayMasking != nil {
+		finishRestore := relay.RestoreClientReply(c, relayMasking)
+		defer func() {
+			if err := finishRestore(); err != nil && newAPIError == nil {
+				newAPIError = types.NewError(err, types.ErrorCodeReadResponseBodyFailed, types.ErrOptionWithSkipRetry())
+			}
+		}()
 	}
 
 	request, err := helper.GetAndValidateRequest(c, relayFormat)
@@ -203,9 +246,55 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	if needSensitiveCheck && meta != nil {
 		contains, words := service.CheckSensitiveText(meta.CombineText)
 		if contains {
-			logger.LogWarn(c, fmt.Sprintf("user sensitive words detected: %s", strings.Join(words, ", ")))
+			if dataMaskingEnabled {
+				logger.LogWarn(c, fmt.Sprintf("user sensitive words detected (count=%d)", len(words)))
+			} else {
+				logger.LogWarn(c, fmt.Sprintf("user sensitive words detected: %s", strings.Join(words, ", ")))
+			}
 			newAPIError = types.NewError(err, types.ErrorCodeSensitiveWordsDetected)
 			return
+		}
+	}
+
+	if relayMasking != nil {
+		bodyStorage, bodyErr := common.GetBodyStorage(c)
+		if bodyErr != nil {
+			newAPIError = types.NewErrorWithStatusCode(bodyErr, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+			return
+		}
+		rawBody, bodyErr := bodyStorage.Bytes()
+		if bodyErr != nil {
+			newAPIError = types.NewErrorWithStatusCode(bodyErr, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+			return
+		}
+		maskedBody, changed, maskErr := relayMasking.MaskRequestBody(rawBody)
+		if maskErr != nil {
+			newAPIError = types.NewErrorWithStatusCode(maskErr, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+			return
+		}
+		if changed {
+			if replaceErr := common.ReplaceRequestBody(c, maskedBody); replaceErr != nil {
+				newAPIError = types.NewErrorWithStatusCode(replaceErr, types.ErrorCodeReadRequestBodyFailed, http.StatusInternalServerError, types.ErrOptionWithSkipRetry())
+				return
+			}
+			request, err = helper.GetAndValidateRequest(c, relayFormat)
+			if err != nil {
+				newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+				return
+			}
+			relayInfo.Request = request
+			if needCountToken {
+				meta = request.GetTokenCountMeta()
+			} else {
+				meta = fastTokenCountMetaForPricing(request)
+			}
+			if socketTurn != nil && socketTurn.Continuation != nil {
+				if newInput, ok := service.LastResponsesInputItems(maskedBody, socketTurn.NewItemCount); ok {
+					socketTurn.Continuation.NewInput = newInput
+				} else {
+					socketTurn.Continuation = nil
+				}
+			}
 		}
 	}
 
@@ -352,6 +441,10 @@ var upgrader = websocket.Upgrader{
 // RelayResponsesSocket serves the Responses API over WebSocket. turnHandler is the engine that
 // handles the POST /v1/responses request each response.create frame is turned into.
 func RelayResponsesSocket(c *gin.Context, turnHandler http.Handler) {
+	if _, dmErr := service.ResolveTokenDataMasking(c, types.RelayFormatOpenAIResponses, relayconstant.RelayModeResponses); dmErr != nil {
+		c.JSON(dmErr.StatusCode, gin.H{"error": dmErr.ToOpenAIError()})
+		return
+	}
 	ws, err := upgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
 		// NOTE: Upgrade has already written the HTTP error response.

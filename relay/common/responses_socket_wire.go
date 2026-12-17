@@ -42,7 +42,10 @@ type ResponsesSocketTurn struct {
 	Upstream     *ResponsesUpstreamSocket
 	Continuation *ResponsesSocketContinuation
 	// Capture is nil while traffic capture is off.
-	Capture *ResponsesSocketCapture
+	Capture              *ResponsesSocketCapture
+	HandshakeTokenID     int
+	HandshakeDataMasking bool
+	NewItemCount         int
 }
 
 type responsesSocketTurnKey struct{}

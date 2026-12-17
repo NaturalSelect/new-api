@@ -30,6 +30,8 @@ type messageThreadField struct {
 type MessageThreadTurn struct {
 	store             *responsesConversationStore
 	userID            int
+	tokenID           int
+	dataMasking       bool
 	known             bool
 	continued         bool
 	previousMessageID string
@@ -58,7 +60,13 @@ func BeginMessageThreadTurn(c *gin.Context) (*MessageThreadTurn, *types.NewAPIEr
 	if err != nil {
 		return nil, nil
 	}
-	turn, rewritten, apiErr := beginMessageThreadTurn(getResponsesConversationStore(), common.GetContextKeyInt(c, constant.ContextKeyUserId), body)
+	turn, rewritten, apiErr := beginMessageThreadTurnWithScope(
+		getResponsesConversationStore(),
+		common.GetContextKeyInt(c, constant.ContextKeyUserId),
+		c.GetInt("token_id"),
+		common.GetContextKeyBool(c, constant.ContextKeyTokenDataMaskingEnabled),
+		body,
+	)
 	if apiErr != nil || turn == nil {
 		return nil, apiErr
 	}
@@ -78,6 +86,10 @@ func MessageThreadTurnFrom(c *gin.Context) *MessageThreadTurn {
 }
 
 func beginMessageThreadTurn(store *responsesConversationStore, userID int, body []byte) (*MessageThreadTurn, []byte, *types.NewAPIError) {
+	return beginMessageThreadTurnWithScope(store, userID, 0, false, body)
+}
+
+func beginMessageThreadTurnWithScope(store *responsesConversationStore, userID int, tokenID int, dataMasking bool, body []byte) (*MessageThreadTurn, []byte, *types.NewAPIError) {
 	thread := gjson.GetBytes(body, "thread")
 	if !thread.Exists() || thread.Type == gjson.Null {
 		return nil, nil, nil
@@ -90,7 +102,7 @@ func beginMessageThreadTurn(store *responsesConversationStore, userID int, body 
 	if messages.Exists() && !messages.IsArray() {
 		return nil, nil, messageThreadRequestError("messages must be an array.")
 	}
-	turn := &MessageThreadTurn{store: store, userID: userID}
+	turn := &MessageThreadTurn{store: store, userID: userID, tokenID: tokenID, dataMasking: dataMasking}
 	messages.ForEach(func(_, message gjson.Result) bool {
 		turn.newMessages = appendCommaSeparated(turn.newMessages, message.Raw)
 		turn.newMessageCount++
@@ -119,7 +131,7 @@ func (t *MessageThreadTurn) beginContinue(thread gjson.Result, body []byte) (*Me
 	}
 	t.continued = true
 
-	history, holder, found := t.store.load(messageThreadKey(t.userID, t.previousMessageID))
+	history, holder, found := t.store.load(messageThreadKey(t.userID, t.tokenID, t.dataMasking, t.previousMessageID))
 	if found {
 		expanded, err := expandMessageThreadBody(body, history, t.newMessages)
 		if err == nil {
@@ -245,12 +257,12 @@ func (t *MessageThreadTurn) Commit() {
 		return
 	}
 	record := t.buildRecord(assistant)
-	key := messageThreadKey(t.userID, messageID)
+	key := messageThreadKey(t.userID, t.tokenID, t.dataMasking, messageID)
 	if !t.continued {
 		t.store.create(key, record, t.attemptUpstream)
 		return
 	}
-	t.store.extend(messageThreadKey(t.userID, t.previousMessageID), key, record, t.attemptUpstream)
+	t.store.extend(messageThreadKey(t.userID, t.tokenID, t.dataMasking, t.previousMessageID), key, record, t.attemptUpstream)
 }
 
 func (t *MessageThreadTurn) buildRecord(assistant []byte) []byte {
@@ -346,7 +358,10 @@ func setMessageThreadField(body []byte, field messageThreadField) ([]byte, error
 	return sjson.SetRawBytes(body, "thread", raw)
 }
 
-func messageThreadKey(userID int, messageID string) string {
+func messageThreadKey(userID int, tokenID int, dataMasking bool, messageID string) string {
+	if dataMasking {
+		return strconv.Itoa(userID) + ":dm:" + strconv.Itoa(tokenID) + ":thread:" + messageID
+	}
 	return strconv.Itoa(userID) + ":thread:" + messageID
 }
 

@@ -66,6 +66,10 @@ func TrafficCapture() gin.HandlerFunc {
 		c.Next()
 
 		c.Writer = originalWriter
+		if common.GetContextKeyBool(c, constant.ContextKeyTokenDataMaskingEnabled) {
+			session.Discard()
+			return
+		}
 		failed := !relaySucceeded(c)
 		meta := service.NewTrafficCaptureRecordMeta(c, failed)
 		client := newClientInput(c, session)

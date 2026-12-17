@@ -298,6 +298,7 @@ func AddToken(c *gin.Context) {
 		AllowIps:           token.AllowIps,
 		Group:              token.Group,
 		CrossGroupRetry:    token.CrossGroupRetry,
+		DataMaskingEnabled: token.DataMaskingEnabled,
 		QuotaLimit5h:       token.QuotaLimit5h,
 		QuotaLimit7d:       token.QuotaLimit7d,
 	}
@@ -326,15 +327,21 @@ func DeleteToken(c *gin.Context) {
 	})
 }
 
+type updateTokenRequest struct {
+	model.Token
+	DataMaskingEnabled *bool `json:"data_masking_enabled"`
+}
+
 func UpdateToken(c *gin.Context) {
 	userId := c.GetInt("id")
 	statusOnly := c.Query("status_only")
-	token := model.Token{}
-	err := c.ShouldBindJSON(&token)
+	req := updateTokenRequest{}
+	err := c.ShouldBindJSON(&req)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	token := req.Token
 	if len(token.Name) > 50 {
 		common.ApiErrorI18n(c, i18n.MsgTokenNameTooLong)
 		return
@@ -381,6 +388,9 @@ func UpdateToken(c *gin.Context) {
 		cleanToken.AllowIps = token.AllowIps
 		cleanToken.Group = token.Group
 		cleanToken.CrossGroupRetry = token.CrossGroupRetry
+		if req.DataMaskingEnabled != nil {
+			cleanToken.DataMaskingEnabled = *req.DataMaskingEnabled
+		}
 		cleanToken.QuotaLimit5h = token.QuotaLimit5h
 		cleanToken.QuotaLimit7d = token.QuotaLimit7d
 	}

@@ -262,6 +262,7 @@ func migrateDB() error {
 	err := DB.AutoMigrate(
 		&Channel{},
 		&Token{},
+		&DataMaskingRoot{},
 		&User{},
 		&PasskeyCredential{},
 		&Option{},
@@ -333,6 +334,7 @@ func migrateDBFast() error {
 	}{
 		{&Channel{}, "Channel"},
 		{&Token{}, "Token"},
+		{&DataMaskingRoot{}, "DataMaskingRoot"},
 		{&User{}, "User"},
 		{&PasskeyCredential{}, "PasskeyCredential"},
 		{&Option{}, "Option"},

@@ -20,6 +20,7 @@ const (
 	ContextKeyTokenModelLimitEnabled ContextKey = "token_model_limit_enabled"
 	ContextKeyTokenModelLimit        ContextKey = "token_model_limit"
 	ContextKeyTokenCrossGroupRetry   ContextKey = "token_cross_group_retry"
+	ContextKeyTokenDataMaskingEnabled ContextKey = "token_data_masking_enabled"
 	ContextKeyTokenQuotaLimit5h      ContextKey = "token_quota_limit_5h"
 	ContextKeyTokenQuotaLimit7d      ContextKey = "token_quota_limit_7d"
 

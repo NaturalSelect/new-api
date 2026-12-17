@@ -5064,6 +5064,8 @@
     "Zero retention": "零数据保留",
     "Zhipu": "智谱",
     "Zhipu V4": "智谱 V4",
-    "Zoom": "缩放"
+    "Zoom": "缩放",
+    "Data Masking": "数据脱敏",
+    "Mask sensitive values before sending Chat, Responses, Claude, and Gemini requests upstream, and restore them in responses. Masked placeholders may slightly increase token usage.": "在向上游发送 Chat、Responses、Claude 和 Gemini 请求前对敏感信息进行脱敏，并在响应返回时还原。脱敏占位符可能会略微增加 token 消耗。"
   }
 }

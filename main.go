@@ -315,6 +315,12 @@ func InitResources() error {
 		return err
 	}
 
+	err = service.InitDataMasking()
+	if err != nil {
+		common.FatalLog("failed to initialize data masking: " + err.Error())
+		return err
+	}
+
 	model.CheckSetup()
 
 	// Initialize options, should after model.InitDB()

@@ -49,7 +49,9 @@ type responsesSocketSession struct {
 	upstream    *relaycommon.ResponsesUpstreamSocket
 	turnHandler http.Handler
 	writeMu     sync.Mutex
-	userID      int
+	userID             int
+	tokenID            int
+	dataMaskingEnabled bool
 	// captureMeta is the handshake identity every record of this session starts from.
 	captureMeta trafficcapture.RecordMeta
 
@@ -63,13 +65,15 @@ func ServeResponsesSocket(c *gin.Context, clientConn *websocket.Conn, turnHandle
 	defer cancel()
 
 	session := &responsesSocketSession{
-		ctx:         ctx,
-		cancel:      cancel,
-		handshake:   c.Request,
-		clientConn:  clientConn,
-		upstream:    relaycommon.NewResponsesUpstreamSocket(),
-		turnHandler: turnHandler,
-		userID:      c.GetInt("id"),
+		ctx:                ctx,
+		cancel:             cancel,
+		handshake:          c.Request,
+		clientConn:         clientConn,
+		upstream:           relaycommon.NewResponsesUpstreamSocket(),
+		turnHandler:        turnHandler,
+		userID:             c.GetInt("id"),
+		tokenID:            c.GetInt("token_id"),
+		dataMaskingEnabled: common.GetContextKeyBool(c, constant.ContextKeyTokenDataMaskingEnabled),
 	}
 	session.captureMeta = service.NewTrafficCaptureRecordMeta(c, true)
 	session.captureMeta.SessionId = session.captureMeta.RequestId
@@ -123,7 +127,10 @@ func (s *responsesSocketSession) readFrames(queue chan<- responsesSocketRequest)
 }
 
 func (s *responsesSocketSession) runTurn(request responsesSocketRequest) {
-	replayBody, conversationTurn := service.BeginResponsesConversationTurn(s.userID, request.body)
+	replayBody, conversationTurn := service.BeginResponsesConversationTurnWithScope(s.userID, s.tokenID, s.dataMaskingEnabled, request.body)
+	request.turn.HandshakeTokenID = s.tokenID
+	request.turn.HandshakeDataMasking = s.dataMaskingEnabled
+	request.turn.NewItemCount = conversationTurn.NewItemCount()
 	if previousResponseID, newInput, ok := conversationTurn.Continuation(); ok {
 		request.turn.Continuation = &relaycommon.ResponsesSocketContinuation{PreviousResponseID: previousResponseID, NewInput: newInput}
 	}
@@ -152,6 +159,9 @@ func (s *responsesSocketSession) runTurn(request responsesSocketRequest) {
 }
 
 func (s *responsesSocketSession) beginTurnCapture(frame []byte) *relaycommon.ResponsesSocketCapture {
+	if s.dataMaskingEnabled {
+		return nil
+	}
 	setting := traffic_capture_setting.GetSetting()
 	if !setting.Enabled {
 		return nil
@@ -184,6 +194,9 @@ func (s *responsesSocketSession) recordTurn(capture *relaycommon.ResponsesSocket
 func (s *responsesSocketSession) rejectFrame(frame []byte, status int, message string, streamID string) {
 	event := newResponsesSocketErrorFrame(status, message, streamID)
 	writeErr := s.writeFrame(event)
+	if s.dataMaskingEnabled {
+		return
+	}
 	setting := traffic_capture_setting.GetSetting()
 	if !setting.ShouldRecord(s.userID, true) {
 		return
@@ -228,7 +241,7 @@ func (s *responsesSocketSession) keepLatestResponseAlive() {
 	responseID := s.latestResponseID
 	s.latestMu.Unlock()
 	if responseID != "" {
-		service.KeepResponsesConversationAlive(s.userID, responseID)
+		service.KeepResponsesConversationAliveWithScope(s.userID, s.tokenID, s.dataMaskingEnabled, responseID)
 	}
 }
 

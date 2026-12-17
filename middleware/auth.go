@@ -427,6 +427,7 @@ func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) e
 	}
 	common.SetContextKey(c, constant.ContextKeyTokenGroup, token.Group)
 	common.SetContextKey(c, constant.ContextKeyTokenCrossGroupRetry, token.CrossGroupRetry)
+	common.SetContextKey(c, constant.ContextKeyTokenDataMaskingEnabled, token.DataMaskingEnabled)
 	common.SetContextKey(c, constant.ContextKeyTokenQuotaLimit5h, token.QuotaLimit5h)
 	common.SetContextKey(c, constant.ContextKeyTokenQuotaLimit7d, token.QuotaLimit7d)
 	if len(parts) > 1 {

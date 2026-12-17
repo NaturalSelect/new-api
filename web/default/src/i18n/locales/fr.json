@@ -5064,6 +5064,8 @@
     "Zero retention": "Aucune rétention",
     "Zhipu": "Zhipu",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Data Masking": "Masquage des données",
+    "Mask sensitive values before sending Chat, Responses, Claude, and Gemini requests upstream, and restore them in responses. Masked placeholders may slightly increase token usage.": "Masque les valeurs sensibles avant l’envoi des requêtes Chat, Responses, Claude et Gemini en amont, et les restaure dans les réponses. Les marqueurs de masquage peuvent légèrement augmenter la consommation de tokens."
   }
 }

@@ -29,7 +29,12 @@ func BeginResponsesHTTPConversationTurn(c *gin.Context) (*ResponsesConversationT
 	if err != nil || !isCachedResponsesRequest(body) {
 		return nil, nil
 	}
-	expandedBody, turn := BeginResponsesConversationTurn(common.GetContextKeyInt(c, constant.ContextKeyUserId), body)
+	expandedBody, turn := BeginResponsesConversationTurnWithScope(
+		common.GetContextKeyInt(c, constant.ContextKeyUserId),
+		c.GetInt("token_id"),
+		common.GetContextKeyBool(c, constant.ContextKeyTokenDataMaskingEnabled),
+		body,
+	)
 	if !turn.known {
 		return nil, nil
 	}
@@ -80,21 +85,33 @@ func (t *ResponsesConversationTurn) ShapeUpstreamBody(fullBody []byte) (body []b
 	if t.previousResponseID == "" || t.newItemCount == 0 || t.holder != t.attemptUpstream {
 		return fullBody, false, nil
 	}
-	items := gjson.GetBytes(fullBody, "input").Array()
-	if len(items) < t.newItemCount {
+	newInput, ok := LastResponsesInputItems(fullBody, t.newItemCount)
+	if !ok {
 		return fullBody, false, nil
 	}
-	var newItems []byte
-	for _, item := range items[len(items)-t.newItemCount:] {
-		newItems = appendCommaSeparated(newItems, item.Raw)
-	}
-	if body, err = sjson.SetRawBytes(fullBody, "input", bracketConversationItems(newItems)); err != nil {
+	if body, err = sjson.SetRawBytes(fullBody, "input", newInput); err != nil {
 		return nil, false, err
 	}
 	if body, err = sjson.SetBytes(body, "previous_response_id", t.previousResponseID); err != nil {
 		return nil, false, err
 	}
 	return body, true, nil
+}
+
+// LastResponsesInputItems slices the trailing count items from input as a JSON array.
+func LastResponsesInputItems(fullBody []byte, count int) ([]byte, bool) {
+	if count <= 0 {
+		return nil, false
+	}
+	items := gjson.GetBytes(fullBody, "input").Array()
+	if len(items) < count {
+		return nil, false
+	}
+	var newItems []byte
+	for _, item := range items[len(items)-count:] {
+		newItems = appendCommaSeparated(newItems, item.Raw)
+	}
+	return bracketConversationItems(newItems), true
 }
 
 // RecoverRejectedContinue decides what to do when the upstream refused an incremental request. resendInFull asks for

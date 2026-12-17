@@ -84,6 +84,7 @@ func playgroundRelay(c *gin.Context, format types.RelayFormat) {
 		Group:  relayInfo.UsingGroup,
 	}
 	_ = middleware.SetupContextForToken(c, tempToken)
+	common.SetContextKey(c, constant.ContextKeyPlaygroundToken, true)
 
 	Relay(c, format)
 }

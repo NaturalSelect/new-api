@@ -47,6 +47,10 @@ func ResolveTokenDataMasking(c *gin.Context, relayFormat types.RelayFormat, rela
 	if common.RedisEnabled {
 		tokenID := c.GetInt("token_id")
 		userID := c.GetInt("id")
+		// NOTE: Playground uses a session-authenticated temporary token with no database row.
+		if tokenID == 0 && userID > 0 && !enabled && common.GetContextKeyBool(c, constant.ContextKeyPlaygroundToken) {
+			return false, nil
+		}
 		if tokenID <= 0 || userID <= 0 {
 			return false, types.NewErrorWithStatusCode(errors.New("missing token identity for data masking check"), types.ErrorCodeInvalidRequest, http.StatusUnauthorized, types.ErrOptionWithSkipRetry())
 		}

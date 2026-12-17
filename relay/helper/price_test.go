@@ -53,11 +53,55 @@ func TestModelPriceHelperOpenAIServiceTier(t *testing.T) {
 			require.Equal(t, 0.5, price.ModelRatio)
 			if tc.passThrough {
 				info.InitChannelMeta(ctx)
-				require.Equal(t, 6.0, info.OpenAIServiceTierRatio())
+				require.Equal(t, 6.0, info.TokenPriceMultiplier())
 				common.SetContextKey(ctx, constant.ContextKeyChannelSetting, dto.ChannelSettings{})
 				info.InitChannelMeta(ctx)
-				require.Equal(t, 1.0, info.OpenAIServiceTierRatio())
+				require.Equal(t, 1.0, info.TokenPriceMultiplier())
 			}
+		})
+	}
+}
+
+func TestModelPriceHelperClaudeSpeed(t *testing.T) {
+	saved := ratio_setting.ModelRatio2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(saved)) })
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"claude-opus-5-5":2}`))
+	for _, tc := range []struct {
+		name        string
+		channel     int
+		allowed     bool
+		passThrough bool
+		multiplier  int
+	}{
+		{"allowed", constant.ChannelTypeAnthropic, true, false, 2},
+		{"filtered", constant.ChannelTypeAnthropic, false, false, 1},
+		{"passthrough", constant.ChannelTypePoeAnthropic, false, true, 2},
+		{"other provider", constant.ChannelTypeOpenAI, true, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			common.SetContextKey(ctx, constant.ContextKeyChannelType, tc.channel)
+			common.SetContextKey(ctx, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{AllowSpeed: tc.allowed})
+			common.SetContextKey(ctx, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: tc.passThrough})
+			info := &relaycommon.RelayInfo{
+				OriginModelName: "claude-opus-5-5",
+				UsingGroup:      "default",
+				Request:         &dto.ClaudeRequest{Speed: []byte(`"fast"`)},
+			}
+			prompt := max(common.PreConsumedQuota, 1000)
+			price, err := ModelPriceHelper(ctx, info, prompt, &types.TokenCountMeta{MaxTokens: 100})
+			require.NoError(t, err)
+			require.Equal(t, (prompt+100)*2*tc.multiplier, price.QuotaToPreConsume)
+			require.Equal(t, 2.0, price.ModelRatio)
+			info.InitChannelMeta(ctx)
+			if !tc.passThrough {
+				info.CaptureUpstreamPricingTier([]byte(`{"speed":"fast"}`))
+			}
+			require.Equal(t, float64(tc.multiplier), info.TokenPriceMultiplier())
+			common.SetContextKey(ctx, constant.ContextKeyChannelSetting, dto.ChannelSettings{})
+			info.InitChannelMeta(ctx)
+			require.Empty(t, info.UpstreamSpeed)
+			require.Equal(t, 1.0, info.TokenPriceMultiplier())
 		})
 	}
 }

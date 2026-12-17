@@ -2247,6 +2247,7 @@
     "Includes request rules": "Включает правила запросов",
     "Including failed requests, 0 = unlimited": "Включая неудачные запросы, 0 = без ограничений",
     "Index": "Индекс",
+    "Inference speed": "Скорость генерации",
     "Info": "Информация",
     "Initial quota given to new users": "Начальная квота, предоставляемая новым пользователям",
     "Initialization failed, please try again.": "Инициализация не удалась, попробуйте ещё раз.",

@@ -2247,6 +2247,7 @@
     "Includes request rules": "Inclut des règles de requête",
     "Including failed requests, 0 = unlimited": "Y compris les requêtes échouées, 0 = illimité",
     "Index": "Index",
+    "Inference speed": "Vitesse d’inférence",
     "Info": "Info",
     "Initial quota given to new users": "Quota initial donné aux nouveaux utilisateurs",
     "Initialization failed, please try again.": "L'initialisation a échoué, veuillez réessayer.",

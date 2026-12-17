@@ -892,6 +892,12 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		}
 		return apiErr
 	}
+	if claudeResponse.Message != nil && claudeResponse.Message.Usage != nil {
+		info.RecordClaudeSpeed(claudeResponse.Message.Usage.Speed)
+	}
+	if claudeResponse.Usage != nil {
+		info.RecordClaudeSpeed(claudeResponse.Usage.Speed)
+	}
 	if claudeResponse.StopReason != "" {
 		maybeMarkClaudeRefusal(c, claudeResponse.StopReason)
 	}
@@ -903,7 +909,7 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 
 		if claudeResponse.Type == "message_start" {
 			// message_start, 获取usage
-			if claudeResponse.Message != nil {
+			if claudeResponse.Message != nil && claudeResponse.Message.Model != "" {
 				info.UpstreamModelName = claudeResponse.Message.Model
 			}
 		} else if claudeResponse.Type == "message_delta" {
@@ -1041,6 +1047,7 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		claudeInfo.Usage = &dto.Usage{}
 	}
 	if claudeResponse.Usage != nil {
+		info.RecordClaudeSpeed(claudeResponse.Usage.Speed)
 		claudeInfo.Usage.PromptTokens = claudeResponse.Usage.InputTokens
 		claudeInfo.Usage.CompletionTokens = claudeResponse.Usage.OutputTokens
 		claudeInfo.Usage.TotalTokens = claudeResponse.Usage.InputTokens + claudeResponse.Usage.OutputTokens

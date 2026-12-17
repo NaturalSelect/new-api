@@ -165,10 +165,11 @@ export function formatServiceTier(
   accelerated: boolean
 } | null {
   if (!other) return null
-  const tier = other.service_tier
+  const tier = other.speed ?? other.service_tier
   switch (tier) {
     case 'auto':
       return { label: t('Auto'), variant: 'neutral', accelerated: false }
+    case 'standard':
     case 'default':
       return { label: t('Standard'), variant: 'neutral', accelerated: false }
     case 'flex':
@@ -177,7 +178,7 @@ export function formatServiceTier(
     case 'fast':
     case 'ultrafast': {
       const name = tier === 'ultrafast' ? 'Ultrafast' : 'Fast'
-      const ratio = other.service_tier_ratio
+      const ratio = other.speed ? other.speed_ratio : other.service_tier_ratio
       const label =
         ratio != null && Number.isFinite(ratio) && ratio > 0
           ? `${name} · ${formatRatioCompact(ratio)}×`

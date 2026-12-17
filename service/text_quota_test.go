@@ -46,7 +46,7 @@ func TestOpenAIServiceTierChargesTokensButNotToolCalls(t *testing.T) {
 		},
 	}
 	usage := &dto.Usage{PromptTokens: 1000, CompletionTokens: 100, PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 200}}
-	info.CaptureOpenAIServiceTier([]byte(`{"service_tier":"ultrafast"}`))
+	info.CaptureUpstreamPricingTier([]byte(`{"service_tier":"ultrafast"}`))
 	info.RecordOpenAIServiceTier("")
 	summary := calculateTextQuotaSummary(ctx, info, usage)
 	require.Equal(t, 660*6+625, summary.Quota)
@@ -66,7 +66,58 @@ func TestOpenAIServiceTierChargesTokensButNotToolCalls(t *testing.T) {
 	require.Equal(t, 2500+625, calculateTextQuotaSummary(ctx, info, usage).Quota)
 	info.PriceData.UsePrice = false
 	info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{}
-	require.Equal(t, 1.0, info.OpenAIServiceTierRatio())
+	require.Equal(t, 1.0, info.TokenPriceMultiplier())
+}
+
+func TestClaudeSpeedChargesTokensAndCacheButNotWebSearch(t *testing.T) {
+	ctx := newLogInfoContext(nil)
+	ctx.Set("claude_web_search_requests", 1)
+	info := &relaycommon.RelayInfo{
+		OriginModelName: "alias",
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelType:       constant.ChannelTypeAnthropic,
+			UpstreamModelName: "claude-opus-5-5",
+			ParamOverride:     map[string]any{"speed": "fast"},
+		},
+		PriceData: types.PriceData{
+			ModelRatio:           2,
+			CompletionRatio:      5,
+			CacheRatio:           0.05,
+			CacheCreation5mRatio: 1.25,
+			CacheCreation1hRatio: 2,
+			GroupRatioInfo:       types.GroupRatioInfo{GroupRatio: 0.5},
+		},
+	}
+	usage := &dto.Usage{
+		UsageSemantic:               "anthropic",
+		PromptTokens:                100,
+		CompletionTokens:            10,
+		PromptTokensDetails:         dto.InputTokenDetails{CachedTokens: 200, CachedCreationTokens: 12},
+		ClaudeCacheCreation5mTokens: 8,
+		ClaudeCacheCreation1hTokens: 4,
+	}
+	info.CaptureUpstreamPricingTier([]byte(`{"speed":"fast","service_tier":"auto"}`))
+	summary := calculateTextQuotaSummary(ctx, info, usage)
+	const tokens = 100 + 50 + 10 + 10 + 8
+	require.Equal(t, tokens*2+2500, summary.Quota)
+	require.Equal(t, 2.0, info.PriceData.ModelRatio)
+	other := GenerateTextOtherInfo(ctx, info, summary.ModelRatio, summary.GroupRatio, summary.CompletionRatio, summary.CacheTokens, summary.CacheRatio, summary.ModelPrice, -1)
+	require.Equal(t, "fast", other["speed"])
+	require.Equal(t, 2.0, other["speed_ratio"])
+	require.Equal(t, 4.0, other["model_ratio"])
+	require.NotContains(t, other, "service_tier")
+
+	info.RecordClaudeSpeed("standard")
+	require.Equal(t, tokens+2500, calculateTextQuotaSummary(ctx, info, usage).Quota)
+	info.RecordClaudeSpeed("fast")
+	info.PriceData.UsePrice = true
+	require.Equal(t, 1.0, info.TokenPriceMultiplier())
+	info.PriceData.UsePrice = false
+	info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{}
+	require.Equal(t, 1.0, info.TokenPriceMultiplier())
+	other = GenerateTextOtherInfo(ctx, info, 2, 0.5, 5, 200, 0.05, 0, -1)
+	require.Equal(t, "fast", other["speed"])
+	require.NotContains(t, other, "speed_ratio")
 }
 
 func TestCalculateTextQuotaSummaryUnifiedForClaudeSemantic(t *testing.T) {

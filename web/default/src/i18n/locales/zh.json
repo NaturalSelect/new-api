@@ -2247,6 +2247,7 @@
     "Includes request rules": "包含请求规则",
     "Including failed requests, 0 = unlimited": "包括失败的请求，0 = 无限制",
     "Index": "索引",
+    "Inference speed": "推理速度",
     "Info": "信息",
     "Initial quota given to new users": "授予新用户的初始配额",
     "Initialization failed, please try again.": "初始化失败，请重试。",

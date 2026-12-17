@@ -131,7 +131,7 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 			incremental || request.PreviousResponseID != "",
 		)
 		jsonData = shapedJSON
-		info.CaptureOpenAIServiceTier(jsonData)
+		info.CaptureUpstreamPricingTier(jsonData)
 		relaycommon.ExtractUpstreamIdentity(jsonData, info)
 
 		logger.LogDebug(c, "requestBody: %s", jsonData)

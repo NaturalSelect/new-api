@@ -89,6 +89,47 @@ func claudeHTTPSSEResponse(events ...string) *http.Response {
 	}
 }
 
+func TestClaudeSpeedFromUsage(t *testing.T) {
+	const model = "claude-opus-5-5"
+	const fastStart = `{"type":"message_start","message":{"id":"msg_1","model":"claude-opus-5-5","usage":{"speed":"fast","input_tokens":10}}}`
+	const delta = `{"type":"message_delta","usage":{"output_tokens":2}}`
+	const stop = `{"type":"message_stop"}`
+	for _, tc := range []struct {
+		name    string
+		request string
+		resp    *http.Response
+		want    string
+	}{
+		{"response fast", `{}`, claudeHTTPJSONResponse(`{"usage":{"speed":"fast","service_tier":"standard"}}`), "fast"},
+		{"response downgrade", `{"speed":"fast"}`, claudeHTTPJSONResponse(`{"usage":{"speed":"standard"}}`), "standard"},
+		{"request fallback", `{"speed":"fast"}`, claudeHTTPJSONResponse(`{"usage":{"output_tokens":2}}`), "fast"},
+		{"unknown speed", `{"speed":"fast"}`, claudeHTTPJSONResponse(`{"usage":{"speed":"other"}}`), ""},
+		{"unrelated tier", `{"service_tier":"fast"}`, claudeHTTPJSONResponse(`{"usage":{"service_tier":"priority"}}`), ""},
+		{"stream start", `{}`, claudeHTTPSSEResponse(fastStart, delta, stop), "fast"},
+		{"stream downgrade", `{"speed":"fast"}`, claudeHTTPSSEResponse(fastStart, `{"type":"message_delta","usage":{"speed":"standard","output_tokens":2}}`, stop), "standard"},
+		{"stream delta", `{}`, claudeHTTPSSEResponse(`{"type":"message_start","message":{"usage":{"input_tokens":10}}}`, `{"type":"message_delta","usage":{"speed":"fast","output_tokens":2}}`, stop), "fast"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, rec := newClaudeResponsesTestCtx(t, model)
+			info := newClaudeResponsesTestInfo(model, nil)
+			info.RelayFormat = types.RelayFormatClaude
+			info.ChannelOtherSettings.AllowSpeed = true
+			info.CaptureUpstreamPricingTier([]byte(tc.request))
+			info.IsStream = tc.resp.Header.Get("Content-Type") == "text/event-stream"
+			_, apiErr := (&Adaptor{}).DoResponse(c, tc.resp, info)
+			require.Nil(t, apiErr)
+			require.Equal(t, tc.want, info.UpstreamSpeed)
+			require.Empty(t, info.UpstreamServiceTier)
+			if tc.want == "fast" {
+				require.Equal(t, 2.0, info.TokenPriceMultiplier())
+			} else {
+				require.Equal(t, 1.0, info.TokenPriceMultiplier())
+			}
+			require.NotEmpty(t, rec.Body.String())
+		})
+	}
+}
+
 func TestClaudeResponsesNonStream_AllBlockTypesAndAlwaysEmitsEncryptedContent(t *testing.T) {
 	claudePayload := `{
 		"id": "msg_01",

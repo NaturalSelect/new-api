@@ -34,7 +34,8 @@ func (info *RelayInfo) requestedOpenAIServiceTier() string {
 
 func (info *RelayInfo) EstimatedModelRatio(c *gin.Context, baseRatio float64) float64 {
 	tier := info.requestedOpenAIServiceTier()
-	if tier == "" {
+	speed := info.requestedClaudeSpeed()
+	if tier == "" && speed == "" {
 		return baseRatio
 	}
 	// NOTE: Pre-consumption runs before the first channel attempt is initialized.
@@ -42,19 +43,24 @@ func (info *RelayInfo) EstimatedModelRatio(c *gin.Context, baseRatio float64) fl
 	if meta == nil {
 		meta = channelMetaFromContext(c)
 	}
-	if !meta.usesOpenAIServiceTiers() || (!meta.ChannelOtherSettings.AllowServiceTier && !meta.passesRequestBody()) {
-		return baseRatio
+	model := cmp.Or(meta.UpstreamModelName, info.OriginModelName)
+	switch {
+	case meta.usesClaudeSpeed() && (meta.ChannelOtherSettings.AllowSpeed || meta.passesRequestBody()):
+		return scaleModelRatio(baseRatio, ratio_setting.GetClaudeSpeedRatio(model, speed))
+	case meta.usesOpenAIServiceTiers() && (meta.ChannelOtherSettings.AllowServiceTier || meta.passesRequestBody()):
+		return scaleModelRatio(baseRatio, ratio_setting.GetOpenAIServiceTierRatio(model, tier, info.StartTime))
 	}
-	tierRatio := ratio_setting.GetOpenAIServiceTierRatio(cmp.Or(meta.UpstreamModelName, info.OriginModelName), tier, info.StartTime)
-	return scaleModelRatio(baseRatio, tierRatio)
+	return baseRatio
 }
 
-func (info *RelayInfo) CaptureOpenAIServiceTier(body []byte) {
-	if !info.usesOpenAIServiceTiers() || (!info.ChannelOtherSettings.AllowServiceTier && len(info.ParamOverride) == 0) {
-		return
+// NOTE: Overrides can add or remove the pricing field after channel filtering.
+func (info *RelayInfo) CaptureUpstreamPricingTier(body []byte) {
+	switch {
+	case info.usesClaudeSpeed() && (info.ChannelOtherSettings.AllowSpeed || len(info.ParamOverride) > 0):
+		info.RecordClaudeSpeed(gjson.GetBytes(body, "speed").Str)
+	case info.usesOpenAIServiceTiers() && (info.ChannelOtherSettings.AllowServiceTier || len(info.ParamOverride) > 0):
+		info.RecordOpenAIServiceTier(gjson.GetBytes(body, "service_tier").Str)
 	}
-	// NOTE: Overrides can add or remove the tier after channel filtering.
-	info.RecordOpenAIServiceTier(gjson.GetBytes(body, "service_tier").Str)
 }
 
 func (info *RelayInfo) RecordOpenAIServiceTier(tier string) {
@@ -72,7 +78,7 @@ func (info *RelayInfo) RecordOpenAIServiceTier(tier string) {
 }
 
 func (info *RelayInfo) EffectiveModelRatio() float64 {
-	return scaleModelRatio(info.PriceData.ModelRatio, info.OpenAIServiceTierRatio())
+	return scaleModelRatio(info.PriceData.ModelRatio, info.TokenPriceMultiplier())
 }
 
 func scaleModelRatio(base, multiplier float64) float64 {
@@ -83,9 +89,16 @@ func scaleModelRatio(base, multiplier float64) float64 {
 	return decimal.NewFromFloat(base).Mul(decimal.NewFromFloat(multiplier)).InexactFloat64()
 }
 
-func (info *RelayInfo) OpenAIServiceTierRatio() float64 {
-	if !info.usesOpenAIServiceTiers() || info.UpstreamServiceTier == "" || info.PriceData.UsePrice || info.TieredBillingSnapshot != nil {
+func (info *RelayInfo) TokenPriceMultiplier() float64 {
+	if info.ChannelMeta == nil || info.PriceData.UsePrice || info.TieredBillingSnapshot != nil {
 		return 1
 	}
-	return ratio_setting.GetOpenAIServiceTierRatio(cmp.Or(info.UpstreamModelName, info.OriginModelName), info.UpstreamServiceTier, info.StartTime)
+	model := cmp.Or(info.UpstreamModelName, info.OriginModelName)
+	switch {
+	case info.usesClaudeSpeed():
+		return ratio_setting.GetClaudeSpeedRatio(model, info.UpstreamSpeed)
+	case info.usesOpenAIServiceTiers():
+		return ratio_setting.GetOpenAIServiceTierRatio(model, info.UpstreamServiceTier, info.StartTime)
+	}
+	return 1
 }

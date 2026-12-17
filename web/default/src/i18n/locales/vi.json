@@ -2247,6 +2247,7 @@
     "Includes request rules": "Bao gồm quy tắc yêu cầu",
     "Including failed requests, 0 = unlimited": "Bao gồm các yêu cầu thất bại, 0 = không giới hạn",
     "Index": "Chỉ mục",
+    "Inference speed": "Tốc độ suy luận",
     "Info": "Thông tin",
     "Initial quota given to new users": "Hạn mức ban đầu cấp cho người dùng mới",
     "Initialization failed, please try again.": "Khởi tạo thất bại, vui lòng thử lại.",

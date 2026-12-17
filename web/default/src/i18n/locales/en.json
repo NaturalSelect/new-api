@@ -2247,6 +2247,7 @@
     "Includes request rules": "Includes request rules",
     "Including failed requests, 0 = unlimited": "Including failed requests, 0 = unlimited",
     "Index": "Index",
+    "Inference speed": "Inference speed",
     "Info": "Info",
     "Initial quota given to new users": "Initial quota given to new users",
     "Initialization failed, please try again.": "Initialization failed, please try again.",

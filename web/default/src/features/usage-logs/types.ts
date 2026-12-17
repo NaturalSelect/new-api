@@ -148,6 +148,8 @@ export interface LogOtherData {
   matched_tier?: string
   service_tier?: 'auto' | 'default' | 'flex' | 'fast' | 'priority' | 'ultrafast'
   service_tier_ratio?: number
+  speed?: 'fast' | 'standard'
+  speed_ratio?: number
   reasoning_effort?: string
   prompt_cache_key?: string
   metadata_user_id?: string

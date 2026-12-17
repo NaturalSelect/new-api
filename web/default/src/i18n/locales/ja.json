@@ -2247,6 +2247,7 @@
     "Includes request rules": "リクエストルールを含む",
     "Including failed requests, 0 = unlimited": "失敗したリクエストを含む、0 = 無制限",
     "Index": "インデックス",
+    "Inference speed": "推論速度",
     "Info": "情報",
     "Initial quota given to new users": "新規ユーザーに付与される初期クォータ",
     "Initialization failed, please try again.": "初期化に失敗しました。もう一度お試しください。",

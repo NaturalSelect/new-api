@@ -821,7 +821,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
 
             {serviceTier && (
               <DetailRow
-                label={t('Service tier')}
+                label={other?.speed ? t('Inference speed') : t('Service tier')}
                 value={
                   <StatusBadge
                     label={serviceTier.label}

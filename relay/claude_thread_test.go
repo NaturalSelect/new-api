@@ -194,6 +194,38 @@ func TestClaudeHelperPassesAnUnknownThreadToAChannelWithTheSwitch(t *testing.T) 
 	require.Contains(t, upstream.requests[0].beta, messageThreadBeta)
 }
 
+func TestClaudeSpeedFollowsOutgoingRequest(t *testing.T) {
+	const body = `{"model":"claude","max_tokens":10,"speed":"fast","messages":[{"role":"user","content":"hello"}]}`
+	for _, tc := range []struct {
+		name     string
+		allowed  bool
+		override string
+		want     string
+	}{
+		{"filtered with beta header", false, "", ""},
+		{"allowed", true, "", "fast"},
+		{"enabled by override", false, "fast", "fast"},
+		{"downgraded by override", true, "standard", "standard"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream, upstreamURL := startThreadUpstream(t, http.StatusBadRequest)
+			c := newThreadRequestContext(7431, body)
+			c.Request.Header.Set("anthropic-beta", "fast-mode-2026-02-01")
+			c.Set("model_mapping", `{"claude":"claude-opus-5"}`)
+			if tc.override != "" {
+				common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any{"speed": tc.override})
+			}
+			info, apiErr := runClaudeHelperForInfo(t, c, upstreamURL, dto.ChannelSettings{}, dto.ChannelOtherSettings{AllowSpeed: tc.allowed})
+			require.NotNil(t, apiErr)
+			require.Len(t, upstream.requests, 1)
+			require.Contains(t, upstream.requests[0].beta, "fast-mode-2026-02-01")
+			require.Equal(t, tc.want, gjson.Get(upstream.requests[0].body, "speed").String())
+			require.Equal(t, tc.want, info.UpstreamSpeed)
+			require.Equal(t, "claude-opus-5", info.UpstreamModelName)
+		})
+	}
+}
+
 func TestClaudeHelperLeavesRequestsWithoutThreadAlone(t *testing.T) {
 	upstream, upstreamURL := startThreadUpstream(t, http.StatusBadRequest)
 	body := strings.Replace(threadHelperCreateBody, `,"thread":{"type":"create"}`, "", 1)

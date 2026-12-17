@@ -47,7 +47,7 @@ func TestOpenAIServiceTierFromUpstream(t *testing.T) {
 					UpstreamModelName:    "gpt-6-astra",
 				},
 			}
-			info.CaptureOpenAIServiceTier([]byte(`{"service_tier":"fast"}`))
+			info.CaptureUpstreamPricingTier([]byte(`{"service_tier":"fast"}`))
 			usage, apiErr := tc.handler(c, info, tc.resp)
 			require.Nil(t, apiErr)
 			require.Equal(t, 12, usage.TotalTokens)

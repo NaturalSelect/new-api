@@ -226,6 +226,7 @@ function hasAdvancedSettingsValues(values: ChannelFormValues): boolean {
     values.force_format ||
     values.thinking_to_content ||
     values.pass_through_body_enabled ||
+    values.allow_service_tier ||
     Boolean(values.request_compression_algorithm) ||
     values.system_prompt_override ||
     values.retry_on_429 ||
@@ -2975,307 +2976,50 @@ export function ChannelMutateDrawer({
                         title={t('Channel Extra Settings')}
                         icon={<Settings className='h-4 w-4' />}
                       />
-                      {[1, 14, 58, 59].includes(currentType) && (
-                        <div className='border-border/60 flex flex-col gap-3 border-y py-4'>
-                          <SubHeading
-                            title={t('Field passthrough controls')}
-                            icon={<SlidersHorizontal className='h-3.5 w-3.5' />}
+                      <div className='border-border/60 flex flex-col gap-3 border-y py-4'>
+                        <SubHeading
+                          title={t('Field passthrough controls')}
+                          icon={<SlidersHorizontal className='h-3.5 w-3.5' />}
+                        />
+
+                        <div className='divide-border space-y-0 divide-y border-y'>
+                          <FormField
+                            control={form.control}
+                            name='allow_service_tier'
+                            render={({ field }) => (
+                              <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
+                                <div className='space-y-0.5'>
+                                  <FormLabel className='text-sm'>
+                                    {t('Allow service_tier passthrough')}
+                                  </FormLabel>
+                                  <FormDescription>
+                                    {t('Pass through the service_tier field')}
+                                  </FormDescription>
+                                </div>
+                                <FormControl>
+                                  <Switch
+                                    checked={field.value}
+                                    onCheckedChange={field.onChange}
+                                  />
+                                </FormControl>
+                              </FormItem>
+                            )}
                           />
 
-                          <div className='divide-border space-y-0 divide-y border-y'>
-                            <FormField
-                              control={form.control}
-                              name='allow_service_tier'
-                              render={({ field }) => (
-                                <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                                  <div className='space-y-0.5'>
-                                    <FormLabel className='text-sm'>
-                                      {t('Allow service_tier passthrough')}
-                                    </FormLabel>
-                                    <FormDescription>
-                                      {t('Pass through the service_tier field')}
-                                    </FormDescription>
-                                  </div>
-                                  <FormControl>
-                                    <Switch
-                                      checked={field.value}
-                                      onCheckedChange={field.onChange}
-                                    />
-                                  </FormControl>
-                                </FormItem>
-                              )}
-                            />
-
-                            {currentType === 1 && (
-                              <>
-                                <FormField
-                                  control={form.control}
-                                  name='disable_store'
-                                  render={({ field }) => (
-                                    <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                                      <div className='space-y-0.5'>
-                                        <FormLabel className='text-sm'>
-                                          {t('Disable store passthrough')}
-                                        </FormLabel>
-                                        <FormDescription>
-                                          {t(
-                                            'When enabled, the store field will be blocked'
-                                          )}
-                                        </FormDescription>
-                                      </div>
-                                      <FormControl>
-                                        <Switch
-                                          checked={field.value}
-                                          onCheckedChange={field.onChange}
-                                        />
-                                      </FormControl>
-                                    </FormItem>
-                                  )}
-                                />
-
-                                <FormField
-                                  control={form.control}
-                                  name='allow_safety_identifier'
-                                  render={({ field }) => (
-                                    <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                                      <div className='space-y-0.5'>
-                                        <FormLabel className='text-sm'>
-                                          {t(
-                                            'Allow safety_identifier passthrough'
-                                          )}
-                                        </FormLabel>
-                                        <FormDescription>
-                                          {t(
-                                            'Pass through the safety_identifier field'
-                                          )}
-                                        </FormDescription>
-                                      </div>
-                                      <FormControl>
-                                        <Switch
-                                          checked={field.value}
-                                          onCheckedChange={field.onChange}
-                                        />
-                                      </FormControl>
-                                    </FormItem>
-                                  )}
-                                />
-
-                                <FormField
-                                  control={form.control}
-                                  name='allow_include_obfuscation'
-                                  render={({ field }) => (
-                                    <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                                      <div className='space-y-0.5'>
-                                        <FormLabel className='text-sm'>
-                                          {t(
-                                            'Allow include usage obfuscation passthrough'
-                                          )}
-                                        </FormLabel>
-                                        <FormDescription>
-                                          {t(
-                                            'Pass through the include field for usage obfuscation'
-                                          )}
-                                        </FormDescription>
-                                      </div>
-                                      <FormControl>
-                                        <Switch
-                                          checked={field.value}
-                                          onCheckedChange={field.onChange}
-                                        />
-                                      </FormControl>
-                                    </FormItem>
-                                  )}
-                                />
-
-                                <FormField
-                                  control={form.control}
-                                  name='allow_inference_geo'
-                                  render={({ field }) => (
-                                    <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                                      <div className='space-y-0.5'>
-                                        <FormLabel className='text-sm'>
-                                          {t(
-                                            'Allow inference geography passthrough'
-                                          )}
-                                        </FormLabel>
-                                        <FormDescription>
-                                          {t(
-                                            'Pass through the inference_geo field for geographic routing'
-                                          )}
-                                        </FormDescription>
-                                      </div>
-                                      <FormControl>
-                                        <Switch
-                                          checked={field.value}
-                                          onCheckedChange={field.onChange}
-                                        />
-                                      </FormControl>
-                                    </FormItem>
-                                  )}
-                                />
-                              </>
-                            )}
-
-                            {[14, 59].includes(currentType) && (
-                              <>
-                                <FormField
-                                  control={form.control}
-                                  name='allow_inference_geo'
-                                  render={({ field }) => (
-                                    <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                                      <div className='space-y-0.5'>
-                                        <FormLabel className='text-sm'>
-                                          {t('Allow inference_geo passthrough')}
-                                        </FormLabel>
-                                        <FormDescription>
-                                          {t(
-                                            'Pass through the inference_geo field for Claude data residency region control'
-                                          )}
-                                        </FormDescription>
-                                      </div>
-                                      <FormControl>
-                                        <Switch
-                                          checked={field.value}
-                                          onCheckedChange={field.onChange}
-                                        />
-                                      </FormControl>
-                                    </FormItem>
-                                  )}
-                                />
-
-                                <FormField
-                                  control={form.control}
-                                  name='allow_speed'
-                                  render={({ field }) => (
-                                    <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                                      <div className='space-y-0.5'>
-                                        <FormLabel className='text-sm'>
-                                          {t('Allow speed passthrough')}
-                                        </FormLabel>
-                                        <FormDescription>
-                                          {t(
-                                            'Pass through the speed field for Claude inference speed mode control'
-                                          )}
-                                        </FormDescription>
-                                      </div>
-                                      <FormControl>
-                                        <Switch
-                                          checked={field.value}
-                                          onCheckedChange={field.onChange}
-                                        />
-                                      </FormControl>
-                                    </FormItem>
-                                  )}
-                                />
-
-                                <FormField
-                                  control={form.control}
-                                  name='claude_beta_query'
-                                  render={({ field }) => (
-                                    <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                                      <div className='space-y-0.5'>
-                                        <FormLabel className='text-sm'>
-                                          {t(
-                                            'Allow Claude beta query passthrough'
-                                          )}
-                                        </FormLabel>
-                                        <FormDescription>
-                                          {t(
-                                            'Pass through the anthropic-beta header for beta features'
-                                          )}
-                                        </FormDescription>
-                                      </div>
-                                      <FormControl>
-                                        <Switch
-                                          checked={field.value}
-                                          onCheckedChange={field.onChange}
-                                        />
-                                      </FormControl>
-                                    </FormItem>
-                                  )}
-                                />
-
-                                <FormField
-                                  control={form.control}
-                                  name='claude_code_disguise_mode'
-                                  render={({ field }) => (
-                                    <FormItem className='px-4 py-3'>
-                                      <div className='space-y-0.5 mb-3'>
-                                        <FormLabel className='text-sm'>
-                                          {t('Claude Code disguise')}
-                                        </FormLabel>
-                                        <FormDescription>
-                                          {t(
-                                            'Select which aspects of Claude Code CLI to disguise'
-                                          )}
-                                        </FormDescription>
-                                      </div>
-                                      <FormControl>
-                                        <div className='space-y-2'>
-                                          {[
-                                            {
-                                              bit: CLAUDE_DISGUISE_UA,
-                                              label: t('User-Agent disguise'),
-                                            },
-                                            {
-                                              bit: CLAUDE_DISGUISE_HEADER,
-                                              label: t(
-                                                'Header disguise (X-App, anthropic-beta)'
-                                              ),
-                                            },
-                                            {
-                                              bit: CLAUDE_DISGUISE_SYSTEM_PROMPT,
-                                              label: t(
-                                                'System prompt disguise (prompt injection + metadata)'
-                                              ),
-                                            },
-                                          ].map(({ bit, label }) => (
-                                            <div
-                                              key={bit}
-                                              className='flex items-center justify-between gap-3'
-                                            >
-                                              <span className='text-sm'>
-                                                {label}
-                                              </span>
-                                              <Switch
-                                                checked={
-                                                  ((field.value ?? 0) &
-                                                    bit) !==
-                                                  0
-                                                }
-                                                onCheckedChange={(checked) => {
-                                                  const current =
-                                                    field.value ?? 0
-                                                  field.onChange(
-                                                    checked
-                                                      ? current | bit
-                                                      : current & ~bit
-                                                  )
-                                                }}
-                                              />
-                                            </div>
-                                          ))}
-                                        </div>
-                                      </FormControl>
-                                    </FormItem>
-                                  )}
-                                />
-                              </>
-                            )}
-
-                            {[1, 14, 58, 59].includes(currentType) && (
+                          {currentType === 1 && (
+                            <>
                               <FormField
                                 control={form.control}
-                                name='auto_cache_control'
+                                name='disable_store'
                                 render={({ field }) => (
                                   <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
                                     <div className='space-y-0.5'>
                                       <FormLabel className='text-sm'>
-                                        {t('Auto prompt cache control')}
+                                        {t('Disable store passthrough')}
                                       </FormLabel>
                                       <FormDescription>
                                         {t(
-                                          'Automatically add Claude cache_control or OpenAI prompt_cache_retention when absent'
+                                          'When enabled, the store field will be blocked'
                                         )}
                                       </FormDescription>
                                     </div>
@@ -3288,10 +3032,265 @@ export function ChannelMutateDrawer({
                                   </FormItem>
                                 )}
                               />
-                            )}
-                          </div>
+
+                              <FormField
+                                control={form.control}
+                                name='allow_safety_identifier'
+                                render={({ field }) => (
+                                  <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
+                                    <div className='space-y-0.5'>
+                                      <FormLabel className='text-sm'>
+                                        {t(
+                                          'Allow safety_identifier passthrough'
+                                        )}
+                                      </FormLabel>
+                                      <FormDescription>
+                                        {t(
+                                          'Pass through the safety_identifier field'
+                                        )}
+                                      </FormDescription>
+                                    </div>
+                                    <FormControl>
+                                      <Switch
+                                        checked={field.value}
+                                        onCheckedChange={field.onChange}
+                                      />
+                                    </FormControl>
+                                  </FormItem>
+                                )}
+                              />
+
+                              <FormField
+                                control={form.control}
+                                name='allow_include_obfuscation'
+                                render={({ field }) => (
+                                  <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
+                                    <div className='space-y-0.5'>
+                                      <FormLabel className='text-sm'>
+                                        {t(
+                                          'Allow include usage obfuscation passthrough'
+                                        )}
+                                      </FormLabel>
+                                      <FormDescription>
+                                        {t(
+                                          'Pass through the include field for usage obfuscation'
+                                        )}
+                                      </FormDescription>
+                                    </div>
+                                    <FormControl>
+                                      <Switch
+                                        checked={field.value}
+                                        onCheckedChange={field.onChange}
+                                      />
+                                    </FormControl>
+                                  </FormItem>
+                                )}
+                              />
+
+                              <FormField
+                                control={form.control}
+                                name='allow_inference_geo'
+                                render={({ field }) => (
+                                  <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
+                                    <div className='space-y-0.5'>
+                                      <FormLabel className='text-sm'>
+                                        {t(
+                                          'Allow inference geography passthrough'
+                                        )}
+                                      </FormLabel>
+                                      <FormDescription>
+                                        {t(
+                                          'Pass through the inference_geo field for geographic routing'
+                                        )}
+                                      </FormDescription>
+                                    </div>
+                                    <FormControl>
+                                      <Switch
+                                        checked={field.value}
+                                        onCheckedChange={field.onChange}
+                                      />
+                                    </FormControl>
+                                  </FormItem>
+                                )}
+                              />
+                            </>
+                          )}
+
+                          {[14, 59].includes(currentType) && (
+                            <>
+                              <FormField
+                                control={form.control}
+                                name='allow_inference_geo'
+                                render={({ field }) => (
+                                  <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
+                                    <div className='space-y-0.5'>
+                                      <FormLabel className='text-sm'>
+                                        {t('Allow inference_geo passthrough')}
+                                      </FormLabel>
+                                      <FormDescription>
+                                        {t(
+                                          'Pass through the inference_geo field for Claude data residency region control'
+                                        )}
+                                      </FormDescription>
+                                    </div>
+                                    <FormControl>
+                                      <Switch
+                                        checked={field.value}
+                                        onCheckedChange={field.onChange}
+                                      />
+                                    </FormControl>
+                                  </FormItem>
+                                )}
+                              />
+
+                              <FormField
+                                control={form.control}
+                                name='allow_speed'
+                                render={({ field }) => (
+                                  <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
+                                    <div className='space-y-0.5'>
+                                      <FormLabel className='text-sm'>
+                                        {t('Allow speed passthrough')}
+                                      </FormLabel>
+                                      <FormDescription>
+                                        {t(
+                                          'Pass through the speed field for Claude inference speed mode control'
+                                        )}
+                                      </FormDescription>
+                                    </div>
+                                    <FormControl>
+                                      <Switch
+                                        checked={field.value}
+                                        onCheckedChange={field.onChange}
+                                      />
+                                    </FormControl>
+                                  </FormItem>
+                                )}
+                              />
+
+                              <FormField
+                                control={form.control}
+                                name='claude_beta_query'
+                                render={({ field }) => (
+                                  <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
+                                    <div className='space-y-0.5'>
+                                      <FormLabel className='text-sm'>
+                                        {t(
+                                          'Allow Claude beta query passthrough'
+                                        )}
+                                      </FormLabel>
+                                      <FormDescription>
+                                        {t(
+                                          'Pass through the anthropic-beta header for beta features'
+                                        )}
+                                      </FormDescription>
+                                    </div>
+                                    <FormControl>
+                                      <Switch
+                                        checked={field.value}
+                                        onCheckedChange={field.onChange}
+                                      />
+                                    </FormControl>
+                                  </FormItem>
+                                )}
+                              />
+
+                              <FormField
+                                control={form.control}
+                                name='claude_code_disguise_mode'
+                                render={({ field }) => (
+                                  <FormItem className='px-4 py-3'>
+                                    <div className='space-y-0.5 mb-3'>
+                                      <FormLabel className='text-sm'>
+                                        {t('Claude Code disguise')}
+                                      </FormLabel>
+                                      <FormDescription>
+                                        {t(
+                                          'Select which aspects of Claude Code CLI to disguise'
+                                        )}
+                                      </FormDescription>
+                                    </div>
+                                    <FormControl>
+                                      <div className='space-y-2'>
+                                        {[
+                                          {
+                                            bit: CLAUDE_DISGUISE_UA,
+                                            label: t('User-Agent disguise'),
+                                          },
+                                          {
+                                            bit: CLAUDE_DISGUISE_HEADER,
+                                            label: t(
+                                              'Header disguise (X-App, anthropic-beta)'
+                                            ),
+                                          },
+                                          {
+                                            bit: CLAUDE_DISGUISE_SYSTEM_PROMPT,
+                                            label: t(
+                                              'System prompt disguise (prompt injection + metadata)'
+                                            ),
+                                          },
+                                        ].map(({ bit, label }) => (
+                                          <div
+                                            key={bit}
+                                            className='flex items-center justify-between gap-3'
+                                          >
+                                            <span className='text-sm'>
+                                              {label}
+                                            </span>
+                                            <Switch
+                                              checked={
+                                                ((field.value ?? 0) &
+                                                  bit) !==
+                                                0
+                                              }
+                                              onCheckedChange={(checked) => {
+                                                const current =
+                                                  field.value ?? 0
+                                                field.onChange(
+                                                  checked
+                                                    ? current | bit
+                                                    : current & ~bit
+                                                )
+                                              }}
+                                            />
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </FormControl>
+                                  </FormItem>
+                                )}
+                              />
+                            </>
+                          )}
+
+                          {[1, 14, 58, 59].includes(currentType) && (
+                            <FormField
+                              control={form.control}
+                              name='auto_cache_control'
+                              render={({ field }) => (
+                                <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
+                                  <div className='space-y-0.5'>
+                                    <FormLabel className='text-sm'>
+                                      {t('Auto prompt cache control')}
+                                    </FormLabel>
+                                    <FormDescription>
+                                      {t(
+                                        'Automatically add Claude cache_control or OpenAI prompt_cache_retention when absent'
+                                      )}
+                                    </FormDescription>
+                                  </div>
+                                  <FormControl>
+                                    <Switch
+                                      checked={field.value}
+                                      onCheckedChange={field.onChange}
+                                    />
+                                  </FormControl>
+                                </FormItem>
+                              )}
+                            />
+                          )}
                         </div>
-                      )}
+                      </div>
 
                       <div className='divide-border space-y-0 divide-y border-y'>
                         {currentType === 1 && (

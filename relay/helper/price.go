@@ -69,6 +69,16 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) types.
 	return groupRatioInfo
 }
 
+func pricingPreview(c *gin.Context, info *relaycommon.RelayInfo) *relaycommon.RelayInfo {
+	preview := info.PricingPreview(c)
+	if preview.UpstreamServiceTier != "" || preview.UpstreamSpeed != "" || len(preview.ParamOverride) > 0 {
+		if err := ModelMappedHelper(c, preview, nil); err == nil {
+			preview.EstimatePricingOverride()
+		}
+	}
+	return preview
+}
+
 func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens int, meta *types.TokenCountMeta) (types.PriceData, error) {
 	modelPrice, usePrice := ratio_setting.GetModelPrice(info.OriginModelName, false)
 
@@ -119,7 +129,13 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 		imageRatio, _ = ratio_setting.GetImageRatio(info.OriginModelName)
 		audioRatio = ratio_setting.GetAudioRatio(info.OriginModelName)
 		audioCompletionRatio = ratio_setting.GetAudioCompletionRatio(info.OriginModelName)
-		ratio := info.EstimatedModelRatio(c, modelRatio) * groupRatioInfo.GroupRatio
+		effectiveRatio := modelRatio
+		if info.NeedsPricingPreview(c) {
+			preview := pricingPreview(c, info)
+			preview.PriceData = types.PriceData{ModelRatio: modelRatio}
+			effectiveRatio = preview.EffectiveModelRatio()
+		}
+		ratio := effectiveRatio * groupRatioInfo.GroupRatio
 		preConsumedQuota = int(float64(preConsumedTokens) * ratio)
 	} else {
 		if meta.ImagePriceRatio != 0 {
@@ -267,6 +283,9 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, promptT
 		return types.PriceData{}, err
 	}
 
+	if billingexpr.UsesServiceTier(exprStr) {
+		requestInput.ServiceTier = pricingPreview(c, info).BillingServiceTier()
+	}
 	rawCost, trace, err := billingexpr.RunExprWithRequest(exprStr, billingexpr.TokenParams{
 		P:   float64(promptTokens),
 		C:   float64(estimatedCompletionTokens),

@@ -1,0 +1,142 @@
+package service
+
+import (
+	"testing"
+
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/types"
+	"github.com/stretchr/testify/require"
+)
+
+type realtimeHold struct {
+	relaycommon.BillingSettler
+	held    int
+	targets []int
+}
+
+func (h *realtimeHold) GetPreConsumedQuota() int { return h.held }
+func (h *realtimeHold) Reserve(target int) error {
+	h.targets = append(h.targets, target)
+	h.held = target
+	return nil
+}
+
+func realtimeBillingInfo(t *testing.T) (*relaycommon.RelayInfo, *realtimeHold) {
+	t.Helper()
+	saved := ratio_setting.ServiceTierRatio2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateServiceTierRatioByJSONString(saved)) })
+	require.NoError(t, ratio_setting.UpdateServiceTierRatioByJSONString(`{"*":{"flex":0.5,"premium":3}}`))
+	hold := &realtimeHold{held: 2}
+	return &relaycommon.RelayInfo{
+		ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, UpstreamModelName: "realtime"},
+		PriceData:   types.PriceData{ModelRatio: 2, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 0.5}},
+		Billing:     hold,
+	}, hold
+}
+
+func TestRealtimeBillingCumulativeReserveAndSettlement(t *testing.T) {
+	info, hold := realtimeBillingInfo(t)
+	var bill RealtimeBilling
+	charge := func(tier string, n int) {
+		info.RecordOpenAIServiceTier(tier)
+		require.NoError(t, bill.Consume(info, &dto.RealtimeUsage{
+			InputTokens: n, TotalTokens: n, InputTokenDetails: dto.InputTokenDetails{TextTokens: n},
+		}))
+	}
+	charge("flex", 1)
+	charge("premium", 3)
+	charge("flex", 1) // NOTE: Two half units on one tier only round once.
+	charge("default", 5)
+	charge("premium", 0)
+	require.Equal(t, []int{10, 15}, hold.targets)
+	info.RecordOpenAIServiceTier("flex")
+	quota, _ := bill.finalQuota(info)
+	require.Equal(t, 15, quota)
+	require.Equal(t, hold.held, quota)
+	require.Equal(t, 10, bill.InputTokens)
+	require.Equal(t, 2, bill.tiers["flex"].InputTokenDetails.TextTokens)
+	other := map[string]any{"model_ratio": 1.0, "service_tier_ratio": 0.5}
+	bill.applyLogTier(other)
+	require.Equal(t, "mixed", other["service_tier"])
+	require.Equal(t, true, other["service_tier_mixed"])
+	require.NotContains(t, other, "service_tier_ratio")
+	require.NotContains(t, other, "model_ratio")
+}
+
+func TestRealtimeBillingSingleTierSurvivesIdleSwitch(t *testing.T) {
+	info, hold := realtimeBillingInfo(t)
+	var bill RealtimeBilling
+	info.RecordOpenAIServiceTier("flex")
+	usage := &dto.RealtimeUsage{
+		InputTokens: 12, OutputTokens: 8, TotalTokens: 20,
+		InputTokenDetails:  dto.InputTokenDetails{TextTokens: 10, AudioTokens: 2, CachedTokens: 4},
+		OutputTokenDetails: dto.OutputTokenDetails{TextTokens: 5, AudioTokens: 3},
+	}
+	require.NoError(t, bill.Consume(info, usage))
+	require.NoError(t, ratio_setting.UpdateServiceTierRatioByJSONString(`{}`))
+	info.RecordOpenAIServiceTier("premium")
+	quota, _ := bill.finalQuota(info)
+	require.Equal(t, calculateAudioQuota(QuotaInfo{
+		InputDetails: TokenDetails{TextTokens: 10, AudioTokens: 2}, OutputDetails: TokenDetails{TextTokens: 5, AudioTokens: 3},
+		ModelName: "realtime", ModelRatio: 1, GroupRatio: 0.5,
+	}), quota)
+	require.Equal(t, []int{quota}, hold.targets)
+	require.Equal(t, *usage, bill.RealtimeUsage)
+	other := GenerateWssOtherInfo(newLogInfoContext(nil), info, &bill.RealtimeUsage, info.EffectiveModelRatio(), 0.5, 1, 1, 1, 0, -1)
+	bill.applyLogTier(other)
+	require.Equal(t, "flex", other["service_tier"])
+	require.Equal(t, 0.5, other["service_tier_ratio"])
+	require.Equal(t, 1.0, other["model_ratio"])
+}
+
+func TestRealtimeBillingExpressionUsesActualTiers(t *testing.T) {
+	info, hold := realtimeBillingInfo(t)
+	const expr = `param("service_tier") == "premium" ? tier("high", p * 4 + ai * 6) : tier("base", p + ai)`
+	info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{
+		BillingMode: "tiered_expr", ExprString: expr, ExprHash: billingexpr.ExprHashString(expr),
+		GroupRatio: 1, QuotaPerUnit: 1_000_000,
+	}
+	var bill RealtimeBilling
+	for _, name := range []string{"premium", "flex"} {
+		info.RecordOpenAIServiceTier(name)
+		require.NoError(t, bill.Consume(info, &dto.RealtimeUsage{
+			InputTokens: 10, TotalTokens: 10, InputTokenDetails: dto.InputTokenDetails{TextTokens: 8, AudioTokens: 2},
+		}))
+	}
+	quota, result := bill.finalQuota(info)
+	require.Equal(t, 8*4+2*6+10, quota)
+	require.Equal(t, "mixed", result.MatchedTier)
+	require.Empty(t, info.UpstreamServiceTier)
+	require.Empty(t, hold.targets)
+}
+
+func TestRealtimeBillingIndependentPricing(t *testing.T) {
+	for _, mode := range []string{"per_call", "tiered_expr"} {
+		t.Run(mode, func(t *testing.T) {
+			info, hold := realtimeBillingInfo(t)
+			info.PriceData.ModelPrice = 1
+			info.PriceData.UsePrice = mode == "per_call"
+			want := info.PriceData.GroupRatioInfo.PerCallQuota(1)
+			if mode == "tiered_expr" {
+				const expr = `tier("all", p * 2 + c + 5)`
+				info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{
+					BillingMode: mode, ExprString: expr, ExprHash: billingexpr.ExprHashString(expr),
+					GroupRatio: 1, QuotaPerUnit: 1_000_000,
+				}
+				want = 2*20 + 4 + 5
+			}
+			var bill RealtimeBilling
+			for _, tier := range []string{"premium", "flex"} {
+				info.RecordOpenAIServiceTier(tier)
+				require.NoError(t, bill.Consume(info, &dto.RealtimeUsage{InputTokens: 10, OutputTokens: 2, TotalTokens: 12}))
+			}
+			quota, _ := bill.finalQuota(info)
+			require.Equal(t, want, quota)
+			require.Empty(t, hold.targets)
+		})
+	}
+}

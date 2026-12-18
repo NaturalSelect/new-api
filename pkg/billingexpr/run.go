@@ -73,6 +73,12 @@ func runProgram(prog *vm.Program, params TokenParams, request RequestInput) (flo
 		},
 		"param": func(path string) interface{} {
 			path = strings.TrimSpace(path)
+			if path == "service_tier" && request.ServiceTier != nil {
+				if *request.ServiceTier == "" {
+					return nil
+				}
+				return *request.ServiceTier
+			}
 			if path == "" || len(request.Body) == 0 {
 				return nil
 			}

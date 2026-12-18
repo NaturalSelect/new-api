@@ -54,7 +54,7 @@ import { DynamicPricingBreakdown } from '@/features/pricing/components/dynamic-p
 import type { UsageLog } from '../../data/schema'
 import {
   parseLogOther,
-  formatServiceTier,
+  formatServiceTiers,
   getParamOverrideActionLabel,
   parseAuditLine,
   decodeBillingExprB64,
@@ -412,7 +412,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const [trafficCaptureOpen, setTrafficCaptureOpen] = useState(false)
   const details = props.log.content ?? ''
   const other = parseLogOther(props.log.other)
-  const serviceTier = formatServiceTier(other, t)
+  const tiers = formatServiceTiers(other, t)
   const typeConfig = getLogTypeConfig(props.log.type)
 
   const isViolation = isViolationFeeLog(other)
@@ -819,18 +819,19 @@ export function DetailsDialog(props: DetailsDialogProps) {
               </DetailSection>
             )}
 
-            {serviceTier && (
+            {tiers.map((tier) => (
               <DetailRow
-                label={other?.speed ? t('Inference speed') : t('Service tier')}
+                key={tier.field}
+                label={tier.title}
                 value={
                   <StatusBadge
-                    label={serviceTier.label}
-                    variant={serviceTier.variant}
+                    label={tier.label}
+                    variant={tier.variant}
                     copyable={false}
                   />
                 }
               />
-            )}
+            ))}
 
             {/* Reasoning effort */}
             {other?.reasoning_effort && (

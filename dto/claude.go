@@ -566,6 +566,7 @@ func (c *ClaudeResponse) GetClaudeError() *types.ClaudeError {
 
 type ClaudeUsage struct {
 	Speed                    string                    `json:"speed,omitempty"`
+	ServiceTier              string                    `json:"service_tier,omitempty"`
 	InputTokens              int                       `json:"input_tokens"`
 	CacheCreationInputTokens int                       `json:"cache_creation_input_tokens"`
 	CacheReadInputTokens     int                       `json:"cache_read_input_tokens"`

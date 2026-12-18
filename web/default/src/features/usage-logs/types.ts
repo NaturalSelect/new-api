@@ -146,7 +146,8 @@ export interface LogOtherData {
   billing_mode?: string
   expr_b64?: string
   matched_tier?: string
-  service_tier?: 'auto' | 'default' | 'flex' | 'fast' | 'priority' | 'ultrafast'
+  service_tier?: string
+  service_tier_mixed?: boolean
   service_tier_ratio?: number
   speed?: 'fast' | 'standard'
   speed_ratio?: number

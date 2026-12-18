@@ -83,6 +83,7 @@ func ClaudeToOpenAIRequest(claudeRequest dto.ClaudeRequest, info *relaycommon.Re
 		openAIRequest.Stream = lo.ToPtr(lo.FromPtr(claudeRequest.Stream))
 	}
 	openAIRequest.Metadata = claudeRequest.Metadata
+	openAIRequest.SetServiceTier(claudeRequest.ServiceTier)
 
 	isOpenRouter := info.ChannelType == constant.ChannelTypeOpenRouter
 

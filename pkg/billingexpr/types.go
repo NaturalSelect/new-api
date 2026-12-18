@@ -8,6 +8,8 @@ import (
 type RequestInput struct {
 	Headers map[string]string
 	Body    []byte
+	// NOTE: nil uses the frozen body; an empty tier means the channel removed it.
+	ServiceTier *string
 }
 
 // TokenParams holds all token dimensions passed into an Expr evaluation.

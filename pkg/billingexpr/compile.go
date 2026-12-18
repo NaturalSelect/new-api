@@ -134,9 +134,20 @@ func extractUsedVars(prog *vm.Program) map[string]bool {
 		if id, ok := n.(*ast.IdentifierNode); ok {
 			vars[id.Value] = true
 		}
+		if call, ok := n.(*ast.CallNode); ok && len(call.Arguments) == 1 {
+			fn, isIdentifier := call.Callee.(*ast.IdentifierNode)
+			arg, isLiteral := call.Arguments[0].(*ast.StringNode)
+			if isIdentifier && fn.Value == "param" && isLiteral && strings.TrimSpace(arg.Value) == "service_tier" {
+				vars["param:service_tier"] = true
+			}
+		}
 		return false
 	})
 	return vars
+}
+
+func UsesServiceTier(exprStr string) bool {
+	return UsedVars(exprStr)["param:service_tier"]
 }
 
 // UsedVars returns the set of identifier names referenced by an expression.

@@ -62,7 +62,8 @@ type requestPayload struct {
 }
 
 type responsePayload struct {
-	ID string `json:"id"` // task_id
+	ID          string `json:"id"` // task_id
+	ServiceTier string `json:"service_tier"`
 }
 
 type responseTask struct {
@@ -132,12 +133,13 @@ func (a *TaskAdaptor) BuildRequestHeader(_ *gin.Context, req *http.Request, _ *r
 	return nil
 }
 
-// EstimateBilling 检测请求 metadata 中是否包含视频输入，返回视频折扣 OtherRatio。
 func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInfo) map[string]float64 {
 	req, err := relaycommon.GetTaskRequest(c)
 	if err != nil {
 		return nil
 	}
+	tier, _ := req.Metadata["service_tier"].(string)
+	info.RecordOpenAIServiceTier(tier)
 	if hasVideoInMetadata(req.Metadata) {
 		if ratio, ok := GetVideoInputRatio(info.OriginModelName); ok {
 			return map[string]float64{"video_input": ratio}
@@ -191,6 +193,7 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	} else {
 		info.UpstreamModelName = body.Model
 	}
+	info.RecordOpenAIServiceTier(body.ServiceTier)
 	data, err := common.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -224,6 +227,7 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 		return
 	}
 
+	info.RecordOpenAIServiceTier(dResp.ServiceTier)
 	ov := dto.NewOpenAIVideo()
 	ov.ID = info.PublicTaskID
 	ov.TaskID = info.PublicTaskID
@@ -309,9 +313,7 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 		return nil, errors.Wrap(err, "unmarshal task result failed")
 	}
 
-	taskResult := relaycommon.TaskInfo{
-		Code: 0,
-	}
+	taskResult := relaycommon.TaskInfo{ServiceTier: resTask.ServiceTier}
 
 	// Map Doubao status to internal status
 	switch resTask.Status {

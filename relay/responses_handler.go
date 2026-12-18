@@ -55,6 +55,9 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 			Instructions:       req.Instructions,
 			PreviousResponseID: req.PreviousResponseID,
 		}
+		if req.ServiceTier != nil {
+			responsesReq.ServiceTier = *req.ServiceTier
+		}
 	default:
 		return types.NewErrorWithStatusCode(
 			fmt.Errorf("invalid request type, expected dto.OpenAIResponsesRequest or dto.OpenAIResponsesCompactionRequest, got %T", info.Request),

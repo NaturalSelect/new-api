@@ -1,9 +1,11 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -12,11 +14,29 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 )
+
+func TaskServiceTierQuota(base, ratio float64) int {
+	if ratio == 1 || base <= 0 {
+		return int(base)
+	}
+	// NOTE: 正价任务不足一个额度时不能截成 0，否则差额结算会跳过退款。
+	return max(1, int(decimal.NewFromFloat(base).Mul(decimal.NewFromFloat(ratio)).IntPart()))
+}
+
+func addTaskServiceTierLog(other map[string]any, tier *model.TaskServiceTier) {
+	if tier != nil && tier.Name != "" {
+		other["service_tier"] = tier.Name
+		if tier.Ratio != 1 {
+			other["service_tier_ratio"] = tier.Ratio
+		}
+	}
+}
 
 // LogTaskConsumption 记录任务消费日志和统计信息（仅记录，不涉及实际扣费）。
 // 实际扣费已由 BillingSession（PreConsumeBilling + SettleBilling）完成。
-func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo) {
+func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, tier *model.TaskServiceTier) {
 	tokenName := c.GetString("token_name")
 	logContent := fmt.Sprintf("操作 %s", info.Action)
 	// 支持任务仅按次计费
@@ -37,6 +57,7 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo) {
 	}
 	other := make(map[string]interface{})
 	other["is_task"] = true
+	addTaskServiceTierLog(other, tier)
 	other["request_path"] = c.Request.URL.Path
 	other["model_price"] = info.PriceData.ModelPrice
 	if info.PriceData.ModelRatio > 0 {
@@ -125,6 +146,7 @@ func taskBillingOther(task *model.Task) map[string]interface{} {
 			other["model_ratio"] = bc.ModelRatio
 		}
 		other["group_ratio"] = bc.GroupRatio
+		addTaskServiceTierLog(other, bc.ServiceTier)
 		if len(bc.OtherRatios) > 0 {
 			for k, v := range bc.OtherRatios {
 				other[k] = v
@@ -244,6 +266,28 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 	})
 }
 
+func settleTaskServiceTier(ctx context.Context, task *model.Task, result *relaycommon.TaskInfo) {
+	bc := task.PrivateData.BillingContext
+	tier := bc.ServiceTier
+	previousTier, previousQuota := tier.Name, task.Quota
+	reported := ratio_setting.NormalizeServiceTier(result.ServiceTier)
+	if reported != "" && reported != tier.Name {
+		tier.Name = reported
+		modelName := cmp.Or(task.Properties.UpstreamModelName, taskModelName(task))
+		tier.Ratio = ratio_setting.CurrentServiceTierRates().Ratio(tier.ChannelType, modelName, reported, time.Unix(task.SubmitTime, 0))
+	}
+	if !bc.PerCallBilling && result.TotalTokens > 0 {
+		RecalculateTaskQuotaByTokens(ctx, task, result.TotalTokens)
+	} else if tier.Name != previousTier {
+		RecalculateTaskQuota(ctx, task, TaskServiceTierQuota(float64(tier.BaseQuota), tier.Ratio), "service_tier 调整")
+	}
+	if task.ID != 0 && (task.Quota != previousQuota || tier.Name != previousTier) {
+		if err := task.UpdateSettledBilling(); err != nil {
+			logger.LogError(ctx, fmt.Sprintf("保存任务 %s 结算信息失败: %s", task.TaskID, err))
+		}
+	}
+}
+
 // RecalculateTaskQuotaByTokens 根据实际 token 消耗重新计费（异步差额结算）。
 // 当任务成功且返回了 totalTokens 时，根据模型倍率和分组倍率重新计算实际扣费额度，
 // 与预扣费的差额进行补扣或退还。支持钱包和订阅计费来源。
@@ -294,7 +338,11 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 	}
 
 	// 计算实际应扣费额度: totalTokens * modelRatio * groupRatio * otherMultiplier
-	actualQuota := int(float64(totalTokens) * modelRatio * finalGroupRatio * otherMultiplier)
+	baseQuota := float64(totalTokens) * modelRatio * finalGroupRatio * otherMultiplier
+	actualQuota := int(baseQuota)
+	if bc := task.PrivateData.BillingContext; bc != nil && bc.ServiceTier != nil {
+		actualQuota = TaskServiceTierQuota(baseQuota, bc.ServiceTier.Ratio)
+	}
 
 	reason := fmt.Sprintf("token重算：tokens=%d, modelRatio=%.2f, groupRatio=%.2f, otherMultiplier=%.4f", totalTokens, modelRatio, finalGroupRatio, otherMultiplier)
 	RecalculateTaskQuota(ctx, task, actualQuota, reason)

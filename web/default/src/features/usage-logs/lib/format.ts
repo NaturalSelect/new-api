@@ -156,42 +156,68 @@ export function formatRatioCompact(ratio: number | undefined): string {
     : ratio.toFixed(4).replace(/\.?0+$/, '')
 }
 
-export function formatServiceTier(
-  other: LogOtherData | null,
-  t: (key: string) => string
-): {
+type TierBadge = {
+  field: 'service_tier' | 'speed'
+  title: string
   label: string
   variant: StatusBadgeProps['variant']
-  accelerated: boolean
-} | null {
-  if (!other) return null
-  const tier = other.speed ?? other.service_tier
+  showInTable: boolean
+}
+
+function tierName(tier: string, t: (key: string) => string): string {
   switch (tier) {
     case 'auto':
-      return { label: t('Auto'), variant: 'neutral', accelerated: false }
+      return t('Auto')
     case 'standard':
     case 'default':
-      return { label: t('Standard'), variant: 'neutral', accelerated: false }
+      return t('Standard')
     case 'flex':
-      return { label: 'Flex', variant: 'neutral', accelerated: false }
+      return 'Flex'
     case 'priority':
+      return 'Priority'
     case 'fast':
-    case 'ultrafast': {
-      const name = tier === 'ultrafast' ? 'Ultrafast' : 'Fast'
-      const ratio = other.speed ? other.speed_ratio : other.service_tier_ratio
-      const label =
-        ratio != null && Number.isFinite(ratio) && ratio > 0
-          ? `${name} · ${formatRatioCompact(ratio)}×`
-          : name
-      return {
-        label,
-        variant: tier === 'ultrafast' ? 'purple' : 'info',
-        accelerated: true,
-      }
-    }
+      return 'Fast'
+    case 'ultrafast':
+      return 'Ultrafast'
     default:
-      return null
+      return tier
   }
+}
+
+export function formatServiceTiers(
+  other: LogOtherData | null,
+  t: (key: string) => string
+): TierBadge[] {
+  const badges: TierBadge[] = []
+  for (const field of ['service_tier', 'speed'] as const) {
+    const value = other?.[field]
+    if (typeof value !== 'string' || !value.trim()) continue
+    const tier = value.trim()
+    const ratio = other?.[`${field}_ratio`]
+    const mixed = field === 'service_tier' && other?.service_tier_mixed
+    const hasRatio =
+      !mixed && ratio != null && Number.isFinite(ratio) && ratio > 0
+    const standard = ['auto', 'standard', 'default'].includes(tier)
+    let variant: TierBadge['variant'] = 'neutral'
+    if (tier === 'ultrafast') variant = 'purple'
+    else if (tier === 'priority' || tier === 'fast') variant = 'info'
+    if (hasRatio && ratio < 1) variant = 'success'
+
+    let label = mixed ? t('Multiple tiers (Realtime)') : tierName(tier, t)
+    if (hasRatio) {
+      const multiplier =
+        ratio < 0.0001 ? String(ratio) : formatRatioCompact(ratio)
+      label += ` · ${multiplier}×`
+    }
+    badges.push({
+      field,
+      title: field === 'speed' ? t('Inference speed') : t('Service tier'),
+      label,
+      variant,
+      showInTable: !standard || (hasRatio && ratio !== 1),
+    })
+  }
+  return badges
 }
 
 /**

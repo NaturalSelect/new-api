@@ -99,6 +99,7 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	if len(chatResp.Choices) == 0 {
 		return nil, types.NewOpenAIError(errors.New("empty response from upstream"), types.ErrorCodeEmptyResponse, http.StatusInternalServerError)
 	}
+	info.RecordOpenAIServiceTier(chatResp.ServiceTier)
 
 	t := newChatToResponsesTranscoder(c, info, false)
 	choice := &chatResp.Choices[0]
@@ -111,6 +112,9 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	}
 
 	final, _ := t.Complete(&usage)
+	if chatResp.ServiceTier != "" {
+		final["service_tier"] = chatResp.ServiceTier
+	}
 	responseBody, err := common.Marshal(final)
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeJsonMarshalFailed, http.StatusInternalServerError)
@@ -152,6 +156,7 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			sr.Error(err)
 			return
 		}
+		info.RecordOpenAIServiceTier(chunk.ServiceTier)
 		if len(chunk.Choices) == 0 && chunk.Usage == nil {
 			var probe struct {
 				Error any `json:"error"`

@@ -77,6 +77,33 @@ func newSocketUpstreamURL(t *testing.T) string {
 	return server.URL
 }
 
+func TestChatViaResponsesRetainsOnlyAllowedServiceTier(t *testing.T) {
+	for _, tc := range []struct {
+		allowed  bool
+		override map[string]any
+		want     string
+	}{
+		{false, nil, ""},
+		{true, nil, "priority"},
+		{false, map[string]any{"service_tier": "flex"}, "flex"},
+	} {
+		info := newTransportTestInfo(appconstant.APITypeOpenAI)
+		info.ChannelType = appconstant.ChannelTypeOpenAI
+		info.ChannelOtherSettings.AllowServiceTier = tc.allowed
+		info.ParamOverride = tc.override
+		info.IsStream = false
+		adaptor := &fakeTransportAdaptor{
+			Adaptor:     GetAdaptor(info.ApiType),
+			httpPayload: &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"output":[],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}`))},
+		}
+		req := &dto.GeneralOpenAIRequest{Model: "gpt-5.4", ServiceTier: []byte(`"priority"`), Messages: []dto.Message{{Role: "user", Content: "hi"}}}
+		_, apiErr := chatCompletionsViaResponses(newTransportTestContext(nil), info, adaptor, req)
+		require.Nil(t, apiErr)
+		require.Equal(t, 1, adaptor.httpCalls)
+		require.Equal(t, tc.want, info.UpstreamServiceTier)
+	}
+}
+
 func TestSendResponsesRequestUsesHTTPOutsideSocketSessions(t *testing.T) {
 	adaptor := &fakeTransportAdaptor{httpPayload: &http.Response{StatusCode: http.StatusOK}}
 

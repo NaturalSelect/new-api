@@ -293,6 +293,15 @@ func UpdateOption(c *gin.Context) {
 			})
 			return
 		}
+	case "ServiceTierRatio":
+		_, err = ratio_setting.ParseServiceTierRates(option.Value.(string))
+		if err != nil {
+			c.JSON(http.StatusOK, gin.H{
+				"success": false,
+				"message": "服务层级倍率设置失败: " + err.Error(),
+			})
+			return
+		}
 	case "ImageRatio":
 		err = ratio_setting.UpdateImageRatioByJSONString(option.Value.(string))
 		if err != nil {

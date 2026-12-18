@@ -387,7 +387,12 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		taskResult.Url = t.GetResultURL()
 		taskResult.Progress = t.Progress
 		taskResult.Reason = t.FailReason
-		task.Data = t.Data
+		if bc := task.PrivateData.BillingContext; bc != nil && bc.ServiceTier != nil && len(t.Data) > 0 {
+			if upstream, parseErr := adaptor.ParseTaskResult(t.Data); parseErr == nil {
+				taskResult.ServiceTier = upstream.ServiceTier
+				taskResult.TotalTokens = upstream.TotalTokens
+			}
+		}
 	} else if taskResult, err = adaptor.ParseTaskResult(responseBody); err != nil {
 		return fmt.Errorf("parseTaskResult failed for task %s: %w", taskId, err)
 	}
@@ -541,6 +546,11 @@ func truncateBase64(s string) string {
 //  2. taskResult.TotalTokens > 0 → 按 token 重算
 //  3. 都不满足 → 保持预扣额度不变
 func settleTaskBillingOnComplete(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, taskResult *relaycommon.TaskInfo) {
+	// NOTE: 豆包可能在轮询时才确认档位，按次任务也需要处理改档。
+	if bc := task.PrivateData.BillingContext; bc != nil && bc.ServiceTier != nil {
+		settleTaskServiceTier(ctx, task, taskResult)
+		return
+	}
 	// 0. 按次计费的任务不做差额结算
 	if bc := task.PrivateData.BillingContext; bc != nil && bc.PerCallBilling {
 		logger.LogInfo(ctx, fmt.Sprintf("任务 %s 按次计费，跳过差额结算", task.TaskID))

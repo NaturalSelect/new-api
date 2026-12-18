@@ -11,6 +11,7 @@ const (
 )
 
 const (
+	RealtimeEventTypeResponseCreated                = "response.created"
 	RealtimeEventTypeResponseDone                   = "response.done"
 	RealtimeEventTypeSessionUpdated                 = "session.updated"
 	RealtimeEventTypeSessionCreated                 = "session.created"
@@ -25,16 +26,19 @@ type RealtimeEvent struct {
 	EventId string `json:"event_id"`
 	Type    string `json:"type"`
 	//PreviousItemId string `json:"previous_item_id"`
-	Session  *RealtimeSession   `json:"session,omitempty"`
-	Item     *RealtimeItem      `json:"item,omitempty"`
-	Error    *types.OpenAIError `json:"error,omitempty"`
-	Response *RealtimeResponse  `json:"response,omitempty"`
-	Delta    string             `json:"delta,omitempty"`
-	Audio    string             `json:"audio,omitempty"`
+	ServiceTier string             `json:"service_tier,omitempty"`
+	Session     *RealtimeSession   `json:"session,omitempty"`
+	Item        *RealtimeItem      `json:"item,omitempty"`
+	Error       *types.OpenAIError `json:"error,omitempty"`
+	Response    *RealtimeResponse  `json:"response,omitempty"`
+	Delta       string             `json:"delta,omitempty"`
+	Audio       string             `json:"audio,omitempty"`
 }
 
 type RealtimeResponse struct {
-	Usage *RealtimeUsage `json:"usage"`
+	ID          string         `json:"id,omitempty"`
+	ServiceTier string         `json:"service_tier,omitempty"`
+	Usage       *RealtimeUsage `json:"usage"`
 }
 
 type RealtimeUsage struct {
@@ -45,7 +49,23 @@ type RealtimeUsage struct {
 	OutputTokenDetails OutputTokenDetails `json:"output_token_details"`
 }
 
+func (u *RealtimeUsage) Add(v *RealtimeUsage) {
+	u.TotalTokens += v.TotalTokens
+	u.InputTokens += v.InputTokens
+	u.OutputTokens += v.OutputTokens
+	u.InputTokenDetails.TextTokens += v.InputTokenDetails.TextTokens
+	u.InputTokenDetails.AudioTokens += v.InputTokenDetails.AudioTokens
+	u.InputTokenDetails.CachedTokens += v.InputTokenDetails.CachedTokens
+	u.InputTokenDetails.CachedCreationTokens += v.InputTokenDetails.CachedCreationTokens
+	u.InputTokenDetails.ImageTokens += v.InputTokenDetails.ImageTokens
+	u.OutputTokenDetails.TextTokens += v.OutputTokenDetails.TextTokens
+	u.OutputTokenDetails.AudioTokens += v.OutputTokenDetails.AudioTokens
+	u.OutputTokenDetails.ImageTokens += v.OutputTokenDetails.ImageTokens
+	u.OutputTokenDetails.ReasoningTokens += v.OutputTokenDetails.ReasoningTokens
+}
+
 type RealtimeSession struct {
+	ServiceTier             string                  `json:"service_tier,omitempty"`
 	Modalities              []string                `json:"modalities"`
 	Instructions            string                  `json:"instructions"`
 	Voice                   string                  `json:"voice"`

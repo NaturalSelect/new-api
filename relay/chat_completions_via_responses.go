@@ -126,7 +126,10 @@ func chatCompletionsViaResponses(c *gin.Context, info *relaycommon.RelayInfo, ad
 		return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
 
-	jsonData, err = relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled)
+	settings := info.ChannelOtherSettings
+	// NOTE: Client fields were already filtered before the administrator's override.
+	settings.AllowServiceTier = settings.AllowServiceTier || overriddenChatReq.ServiceTier != nil
+	jsonData, err = relaycommon.RemoveDisabledFields(jsonData, settings, info.ChannelSetting.PassThroughBodyEnabled)
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}

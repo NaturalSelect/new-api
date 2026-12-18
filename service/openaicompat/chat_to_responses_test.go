@@ -21,6 +21,20 @@ func TestChatCompletionsRequestToResponsesRequestPreservesServiceTier(t *testing
 	}
 }
 
+func TestResponsesRequestToChatCompletionsRequestPreservesServiceTier(t *testing.T) {
+	out, err := ResponsesRequestToChatCompletionsRequest(&dto.OpenAIResponsesRequest{
+		Model:       "gpt-6-astra",
+		Input:       json.RawMessage(`[{"role":"user","content":"hi"}]`),
+		ServiceTier: "ultrafast",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out.ServiceTier) != `"ultrafast"` {
+		t.Fatalf("ServiceTier = %s, want %s", out.ServiceTier, `"ultrafast"`)
+	}
+}
+
 func TestChatCompletionsRequestToResponsesRequestPromptCacheKeyFromMetadata(t *testing.T) {
 	tests := []struct {
 		name           string

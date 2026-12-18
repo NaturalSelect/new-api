@@ -40,6 +40,7 @@ func RequestResponses2ClaudeMessage(c *gin.Context, info *relaycommon.RelayInfo,
 		Temperature: req.Temperature,
 		Tools:       claudeTools,
 		Metadata:    req.Metadata,
+		ServiceTier: req.ServiceTier,
 	}
 	explicitMaxTokens := false
 	if req.MaxOutputTokens != nil && *req.MaxOutputTokens > 0 {

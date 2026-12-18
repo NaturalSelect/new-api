@@ -207,7 +207,7 @@ export const channelFormSchema = z
     aws_key_type: z.enum(['ak_sk', 'api_key']).optional(), // AWS specific
     azure_responses_version: z.string().optional(), // Azure specific
     // Field passthrough controls (stored in settings JSON)
-    allow_service_tier: z.boolean().optional(), // OpenAI/Anthropic
+    allow_service_tier: z.boolean().optional(),
     disable_store: z.boolean().optional(), // OpenAI only
     allow_safety_identifier: z.boolean().optional(), // OpenAI only
     allow_include_obfuscation: z.boolean().optional(), // OpenAI: include usage obfuscation
@@ -620,13 +620,7 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     delete settingsObj.aws_key_type
   }
 
-  // NOTE: OpenAI/Anthropic-compatible channels can explicitly pass service_tier.
-  // NOTE: OpenAI-compatible channels also expose store and safety passthrough controls.
-  if ([1, 14, 58, 59].includes(formData.type)) {
-    settingsObj.allow_service_tier = formData.allow_service_tier === true
-  } else if ('allow_service_tier' in settingsObj) {
-    delete settingsObj.allow_service_tier
-  }
+  settingsObj.allow_service_tier = formData.allow_service_tier === true
 
   if (formData.type === 1 || formData.type === 58) {
     settingsObj.disable_store = formData.disable_store === true

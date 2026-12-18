@@ -55,6 +55,28 @@ func makeRelayInfo(expr string, groupRatio float64, estPrompt, estCompletion int
 // Existing tests (preserved)
 // ---------------------------------------------------------------------------
 
+func TestTieredSettlementUsesEffectiveServiceTier(t *testing.T) {
+	const original = `{"service_tier":"fast"}`
+	info := &relaycommon.RelayInfo{
+		TieredBillingSnapshot: makeSnapshot(probeExpr, 1, 100, 0),
+		BillingRequestInput:   &billingexpr.RequestInput{Body: []byte(original)},
+		ChannelMeta:           &relaycommon.ChannelMeta{ParamOverride: map[string]any{"service_tier": "fast"}},
+	}
+	check := func(want int) {
+		t.Helper()
+		ok, quota, _ := TryTieredSettle(info, billingexpr.TokenParams{P: 100})
+		if !ok || quota != want || string(info.BillingRequestInput.Body) != original {
+			t.Fatalf("quota = %d, want %d, frozen body = %s", quota, want, info.BillingRequestInput.Body)
+		}
+	}
+	info.CaptureUpstreamPricingTier([]byte(`{}`))
+	check(100)
+	info.CaptureUpstreamPricingTier([]byte(original))
+	check(200)
+	info.RecordOpenAIServiceTier("default")
+	check(100)
+}
+
 func TestTryTieredSettleUsesFrozenRequestInput(t *testing.T) {
 	exprStr := `param("service_tier") == "fast" ? tier("fast", p * 2) : tier("normal", p)`
 	relayInfo := &relaycommon.RelayInfo{

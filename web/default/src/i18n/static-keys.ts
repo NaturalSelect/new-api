@@ -41,6 +41,14 @@ export const STATIC_I18N_KEYS = [
   'Models',
   'Maintenance',
 
+  // NOTE: Validation messages are translated dynamically in the service tier editor.
+  'Use a JSON object with at least one service tier per model.',
+  'Each multiplier must be a finite number greater than zero.',
+  'Enter a model name, a prefix ending in *, or *.',
+  'Duplicate model pattern.',
+  'Use 1–64 characters for the tier. Start with a letter or digit and use only A–Z, a–z, 0–9, _, ., : or -.',
+  'Each model and service tier pair must be unique.',
+
   // Pricing constants
   'Name',
   'Price: Low to High',

@@ -29,11 +29,17 @@ func TestOpenAIServiceTierFromUpstream(t *testing.T) {
 			`{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`,
 		), "priority"},
 		{"responses", OaiResponsesHandler, chatJSONResponse(response), "ultrafast"},
+		{"responses compact", OaiResponsesCompactionHandler, chatJSONResponse(response), "ultrafast"},
 		{"responses stream", OaiResponsesStreamHandler, responsesStreamEvents(
 			`{"type":"response.created","response":{"service_tier":"default"}}`, completed,
 		), "ultrafast"},
 		{"chat via responses", OaiResponsesToChatHandler, chatJSONResponse(response), "ultrafast"},
 		{"chat via responses stream", OaiResponsesToChatStreamHandler, responsesStreamEvents(completed), "ultrafast"},
+		{"responses via chat", OaiChatToResponsesHandler, chatJSONResponse(`{"service_tier":"economy","choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`), "economy"},
+		{"responses via chat stream", OaiChatToResponsesStreamHandler, chatSSEResponse(
+			`{"service_tier":"priority","choices":[{"delta":{"content":"hi"}}]}`,
+			`{"service_tier":"flex","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`,
+		), "flex"},
 		{"missing tier", OaiResponsesHandler, chatJSONResponse(`{"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}`), "fast"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -33,6 +33,7 @@ func TestModelPriceHelperOpenAIServiceTier(t *testing.T) {
 		passThrough bool
 		ratio       int
 	}{
+		{"no tier", &dto.GeneralOpenAIRequest{}, constant.ChannelTypeOpenAI, true, false, 1},
 		{"chat", chat, constant.ChannelTypeOpenAI, true, false, 2},
 		{"responses", responses, constant.ChannelTypeOpenAI, true, false, 6},
 		{"filtered", responses, constant.ChannelTypeOpenAI, false, false, 1},
@@ -58,6 +59,43 @@ func TestModelPriceHelperOpenAIServiceTier(t *testing.T) {
 				info.InitChannelMeta(ctx)
 				require.Equal(t, 1.0, info.TokenPriceMultiplier())
 			}
+		})
+	}
+}
+
+func TestServiceTierPricingPreview(t *testing.T) {
+	saved := ratio_setting.ServiceTierRatio2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateServiceTierRatioByJSONString(saved)) })
+	require.NoError(t, ratio_setting.UpdateServiceTierRatioByJSONString(`{"target":{"economy":0.5,"priority":3}}`))
+	for _, tc := range []struct {
+		name     string
+		allow    bool
+		override map[string]any
+		want     string
+		ratio    float64
+	}{
+		{"filtered", false, nil, "", 1},
+		{"mapped", true, nil, "economy", 0.5},
+		{"injected", false, map[string]any{"service_tier": "priority"}, "priority", 3},
+		{"replaced", true, map[string]any{"service_tier": "priority"}, "priority", 3},
+		{"removed", true, map[string]any{"operations": []any{map[string]any{"mode": "delete", "path": "service_tier"}}}, "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			c.Set("model_mapping", `{"alias":"target"}`)
+			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeAzure)
+			common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{AllowServiceTier: tc.allow})
+			common.SetContextKey(c, constant.ContextKeyChannelParamOverride, tc.override)
+			req := &dto.OpenAIResponsesRequest{Model: "alias", ServiceTier: "economy"}
+			info := &relaycommon.RelayInfo{OriginModelName: "alias", Request: req}
+			preview := pricingPreview(c, info)
+			require.Equal(t, tc.want, *preview.BillingServiceTier())
+			require.Equal(t, tc.ratio, preview.TokenPriceMultiplier())
+			require.Nil(t, info.ChannelMeta)
+			require.Empty(t, info.ParamOverrideAudit)
+			require.Equal(t, "alias", req.Model)
+			require.Equal(t, "economy", req.ServiceTier)
 		})
 	}
 }
@@ -104,6 +142,28 @@ func TestModelPriceHelperClaudeSpeed(t *testing.T) {
 			require.Equal(t, 1.0, info.TokenPriceMultiplier())
 		})
 	}
+}
+
+func TestServiceTierExpressionPreview(t *testing.T) {
+	saved := config.GlobalConfig.ExportAllConfigs()
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(saved)) })
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode": `{"tiered-model":"tiered_expr"}`,
+		"billing_setting.billing_expr": `{"tiered-model":"param(\"service_tier\") == \"priority\" ? tier(\"priority\", p * 4) : tier(\"regular\", p)"}`,
+	}))
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	info := &relaycommon.RelayInfo{
+		OriginModelName: "tiered-model", UsingGroup: "default",
+		Request:             &dto.OpenAIResponsesRequest{ServiceTier: "priority"},
+		BillingRequestInput: &billingexpr.RequestInput{Body: []byte(`{"service_tier":"priority"}`)},
+	}
+	price, err := ModelPriceHelper(ctx, info, 1000, &types.TokenCountMeta{})
+	require.NoError(t, err)
+	require.Equal(t, 500, price.QuotaToPreConsume)
+	common.SetContextKey(ctx, constant.ContextKeyChannelParamOverride, map[string]any{"service_tier": "priority"})
+	price, err = ModelPriceHelper(ctx, info, 1000, &types.TokenCountMeta{})
+	require.NoError(t, err)
+	require.Equal(t, 2000, price.QuotaToPreConsume)
 }
 
 func TestModelPriceHelperTieredUsesPreloadedRequestInput(t *testing.T) {

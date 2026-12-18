@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
@@ -120,6 +121,8 @@ type ChannelMeta struct {
 
 	// NOTE: A retry on another channel must not inherit the previous attempt's state.
 	UpstreamServiceTier  string
+	serviceTierCaptured  bool
+	serviceTierModel     string
 	UpstreamSpeed        string
 	UpstreamWebSocket    bool
 	UpstreamContinuation string
@@ -215,7 +218,8 @@ type RelayInfo struct {
 	// UpstreamSocketHandshake is true only while the headers of an upstream Responses WebSocket handshake are built.
 	UpstreamSocketHandshake bool
 
-	PriceData types.PriceData
+	PriceData        types.PriceData
+	ServiceTierRates *ratio_setting.ServiceTierRates
 
 	// TieredBillingSnapshot is a frozen snapshot of tiered billing rules
 	// captured at pre-consume time. Non-nil only when billing mode is "tiered_expr".
@@ -294,7 +298,7 @@ func channelMetaFromContext(c *gin.Context) *ChannelMeta {
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.ChannelMeta = channelMetaFromContext(c)
 	if info.passesRequestBody() {
-		info.RecordOpenAIServiceTier(info.requestedOpenAIServiceTier())
+		info.RecordOpenAIServiceTier(info.requestedServiceTier())
 		info.RecordClaudeSpeed(info.requestedClaudeSpeed())
 	}
 
@@ -410,6 +414,8 @@ var streamSupportedChannels = map[int]bool{
 func GenRelayInfoWs(c *gin.Context, ws *websocket.Conn) *RelayInfo {
 	info := genBaseRelayInfo(c, nil)
 	info.RelayFormat = types.RelayFormatOpenAIRealtime
+	// NOTE: Long-lived sessions must reserve incremental usage even for trusted users.
+	info.ForcePreConsume = true
 	info.ClientWs = ws
 	info.InputAudioFormat = "pcm16"
 	info.OutputAudioFormat = "pcm16"
@@ -544,7 +550,8 @@ func genBaseRelayInfo(c *gin.Context, request dto.Request) *RelayInfo {
 		reqId = common.GetTimeString() + common.GetRandomString(8)
 	}
 	info := &RelayInfo{
-		Request: request,
+		Request:          request,
+		ServiceTierRates: ratio_setting.CurrentServiceTierRates(),
 
 		RequestId:  reqId,
 		UserId:     common.GetContextKeyInt(c, constant.ContextKeyUserId),
@@ -868,6 +875,7 @@ type TaskInfo struct {
 	Reason           string `json:"reason,omitempty"`
 	Url              string `json:"url,omitempty"`
 	RemoteUrl        string `json:"remote_url,omitempty"`
+	ServiceTier      string `json:"service_tier,omitempty"`
 	Progress         string `json:"progress,omitempty"`
 	CompletionTokens int    `json:"completion_tokens,omitempty"` // 用于按倍率计费
 	TotalTokens      int    `json:"total_tokens,omitempty"`      // 用于按倍率计费

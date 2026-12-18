@@ -107,6 +107,14 @@ type TaskPrivateData struct {
 	BillingContext *TaskBillingContext `json:"billing_context,omitempty"` // 计费参数快照（用于轮询阶段重新计算）
 }
 
+// NOTE: 保留未乘档位的额度，避免上游改档时从已取整的预扣额反推。
+type TaskServiceTier struct {
+	ChannelType int     `json:"channel_type"`
+	Name        string  `json:"name,omitempty"`
+	Ratio       float64 `json:"ratio"`
+	BaseQuota   int     `json:"base_quota"`
+}
+
 // TaskBillingContext 记录任务提交时的计费参数，以便轮询阶段可以重新计算额度。
 type TaskBillingContext struct {
 	ModelPrice      float64            `json:"model_price,omitempty"`       // 模型单价
@@ -114,7 +122,8 @@ type TaskBillingContext struct {
 	ModelRatio      float64            `json:"model_ratio,omitempty"`       // 模型倍率
 	OtherRatios     map[string]float64 `json:"other_ratios,omitempty"`      // 附加倍率（时长、分辨率等）
 	OriginModelName string             `json:"origin_model_name,omitempty"` // 模型名称，必须为OriginModelName
-	PerCallBilling  bool               `json:"per_call_billing,omitempty"`  // 按次计费：跳过轮询阶段的差额结算
+	PerCallBilling  bool               `json:"per_call_billing,omitempty"`
+	ServiceTier     *TaskServiceTier   `json:"service_tier,omitempty"`
 }
 
 // GetUpstreamTaskID 获取上游真实 task ID（用于与 provider 通信）
@@ -414,6 +423,10 @@ func (t *Task) UpdateWithStatus(fromStatus TaskStatus) (bool, error) {
 		return false, result.Error
 	}
 	return result.RowsAffected > 0, nil
+}
+
+func (t *Task) UpdateSettledBilling() error {
+	return DB.Model(t).Where("status = ?", TaskStatusSuccess).Select("quota", "private_data").Updates(t).Error
 }
 
 // TaskBulkUpdate performs an unconditional bulk UPDATE by upstream task_id strings.

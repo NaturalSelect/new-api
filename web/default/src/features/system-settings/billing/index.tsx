@@ -41,6 +41,7 @@ const defaultBillingSettings: BillingSettings = {
   DisplayTokenStatEnabled: true,
   ModelPrice: '',
   ModelRatio: '',
+  ServiceTierRatio: '{}',
   CacheRatio: '',
   CreateCacheRatio: '',
   CompletionRatio: '',

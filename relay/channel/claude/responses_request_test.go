@@ -464,7 +464,7 @@ func TestAdaptorConvertOpenAIResponsesRequest(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-sonnet-4-5"}}
-	req := parseResponsesRequestForTest(t, `{"model":"claude-sonnet-4-5","input":"hello"}`)
+	req := parseResponsesRequestForTest(t, `{"model":"claude-sonnet-4-5","input":"hello","service_tier":"standard_only"}`)
 
 	adaptor := &Adaptor{}
 	out, err := adaptor.ConvertOpenAIResponsesRequest(c, info, req)
@@ -472,4 +472,5 @@ func TestAdaptorConvertOpenAIResponsesRequest(t *testing.T) {
 	claudeReq, ok := out.(*dto.ClaudeRequest)
 	require.True(t, ok)
 	require.Equal(t, "claude-sonnet-4-5", claudeReq.Model)
+	require.Equal(t, "standard_only", claudeReq.ServiceTier)
 }

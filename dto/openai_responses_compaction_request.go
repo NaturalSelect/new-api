@@ -10,6 +10,7 @@ import (
 )
 
 type OpenAIResponsesCompactionRequest struct {
+	ServiceTier        *string         `json:"service_tier,omitempty"`
 	Model              string          `json:"model"`
 	Input              json.RawMessage `json:"input,omitempty"`
 	Instructions       json.RawMessage `json:"instructions,omitempty"`

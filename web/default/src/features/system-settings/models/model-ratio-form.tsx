@@ -39,23 +39,11 @@ import {
 } from '../components/settings-form-layout'
 import { SettingsPageActionsPortal } from '../components/settings-page-context'
 import { ModelRatioVisualEditor } from './model-ratio-visual-editor'
-
-type ModelFormValues = {
-  ModelPrice: string
-  ModelRatio: string
-  CacheRatio: string
-  CreateCacheRatio: string
-  CompletionRatio: string
-  ImageRatio: string
-  AudioRatio: string
-  AudioCompletionRatio: string
-  ExposeRatioEnabled: boolean
-  BillingMode: string
-  BillingExpr: string
-}
+import type { ModelFormInput, ModelFormValues } from './ratio-settings-card'
+import { ServiceTierRatioEditor } from './service-tier-ratio-editor'
 
 type ModelRatioFormProps = {
-  form: UseFormReturn<ModelFormValues>
+  form: UseFormReturn<ModelFormInput, unknown, ModelFormValues>
   onSave: (values: ModelFormValues) => Promise<void>
   onReset: () => void
   isSaving: boolean
@@ -82,9 +70,26 @@ export const ModelRatioForm = memo(function ModelRatioForm({
     [form]
   )
 
-  const toggleEditMode = useCallback(() => {
-    setEditMode((prev) => (prev === 'visual' ? 'json' : 'visual'))
-  }, [])
+  const toggleEditMode = useCallback(async () => {
+    if (await form.trigger('ServiceTierRatio', { shouldFocus: true })) {
+      setEditMode((prev) => (prev === 'visual' ? 'json' : 'visual'))
+    }
+  }, [form])
+
+  const serviceTierField = (
+    <FormField
+      control={form.control}
+      name='ServiceTierRatio'
+      render={({ field }) => (
+        <ServiceTierRatioEditor
+          visual={editMode === 'visual'}
+          value={field.value}
+          onChange={field.onChange}
+          inputRef={field.ref}
+        />
+      )}
+    />
+  )
 
   return (
     <div className='space-y-6'>
@@ -125,7 +130,8 @@ export const ModelRatioForm = memo(function ModelRatioForm({
           </Button>
         </SettingsPageActionsPortal>
         {editMode === 'visual' ? (
-          <div className='space-y-6'>
+          <div className='flex flex-col gap-6'>
+            {serviceTierField}
             <ModelRatioVisualEditor
               modelPrice={form.watch('ModelPrice')}
               modelRatio={form.watch('ModelRatio')}
@@ -210,6 +216,8 @@ export const ModelRatioForm = memo(function ModelRatioForm({
                 </FormItem>
               )}
             />
+
+            {serviceTierField}
 
             <FormField
               control={form.control}

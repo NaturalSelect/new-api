@@ -124,6 +124,7 @@ func RequestOpenAI2ClaudeMessage(c *gin.Context, textRequest dto.GeneralOpenAIRe
 
 	claudeRequest := dto.ClaudeRequest{
 		Model:         textRequest.Model,
+		ServiceTier:   common.JsonRawMessageToString(textRequest.ServiceTier),
 		StopSequences: nil,
 		Temperature:   textRequest.Temperature,
 		Tools:         claudeTools,
@@ -894,9 +895,11 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	}
 	if claudeResponse.Message != nil && claudeResponse.Message.Usage != nil {
 		info.RecordClaudeSpeed(claudeResponse.Message.Usage.Speed)
+		info.RecordOpenAIServiceTier(claudeResponse.Message.Usage.ServiceTier)
 	}
 	if claudeResponse.Usage != nil {
 		info.RecordClaudeSpeed(claudeResponse.Usage.Speed)
+		info.RecordOpenAIServiceTier(claudeResponse.Usage.ServiceTier)
 	}
 	if claudeResponse.StopReason != "" {
 		maybeMarkClaudeRefusal(c, claudeResponse.StopReason)
@@ -1048,6 +1051,7 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	}
 	if claudeResponse.Usage != nil {
 		info.RecordClaudeSpeed(claudeResponse.Usage.Speed)
+		info.RecordOpenAIServiceTier(claudeResponse.Usage.ServiceTier)
 		claudeInfo.Usage.PromptTokens = claudeResponse.Usage.InputTokens
 		claudeInfo.Usage.CompletionTokens = claudeResponse.Usage.OutputTokens
 		claudeInfo.Usage.TotalTokens = claudeResponse.Usage.InputTokens + claudeResponse.Usage.OutputTokens

@@ -382,6 +382,14 @@ func TestRequestOpenAI2ClaudeMessage_ConvertsTextFileContentToText(t *testing.T)
 	require.Equal(t, "alpha\nbeta", *content[0].Text)
 }
 
+func TestRequestOpenAI2ClaudeMessageServiceTier(t *testing.T) {
+	req := dto.GeneralOpenAIRequest{Model: "claude-sonnet-4-5", Messages: []dto.Message{{Role: "user", Content: "hello"}}}
+	req.SetServiceTier("standard_only")
+	out, err := RequestOpenAI2ClaudeMessage(nil, req)
+	require.NoError(t, err)
+	require.Equal(t, "standard_only", out.ServiceTier)
+}
+
 func TestRequestOpenAI2ClaudeMessage_ThinkingAndSampling(t *testing.T) {
 	t.Run("opus 4.7 with reasoning_effort keeps adaptive thinking and clears sampling", func(t *testing.T) {
 		req := dto.GeneralOpenAIRequest{

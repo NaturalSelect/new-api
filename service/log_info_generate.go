@@ -44,15 +44,17 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	other["model_price"] = modelPrice
 	other["user_group_ratio"] = userGroupRatio
 	other["frt"] = float64(relayInfo.FirstResponseTime.UnixMilli() - relayInfo.StartTime.UnixMilli())
+	speedRatio, tierRatio := relayInfo.TokenPriceRatios()
 	if relayInfo.UpstreamSpeed != "" {
 		other["speed"] = relayInfo.UpstreamSpeed
-		if ratio := relayInfo.TokenPriceMultiplier(); ratio != 1 {
-			other["speed_ratio"] = ratio
+		if speedRatio != 1 {
+			other["speed_ratio"] = speedRatio
 		}
-	} else if relayInfo.UpstreamServiceTier != "" {
+	}
+	if relayInfo.UpstreamServiceTier != "" {
 		other["service_tier"] = relayInfo.UpstreamServiceTier
-		if ratio := relayInfo.TokenPriceMultiplier(); ratio != 1 {
-			other["service_tier_ratio"] = ratio
+		if tierRatio != 1 {
+			other["service_tier_ratio"] = tierRatio
 		}
 	}
 	if relayInfo.ReasoningEffort != "" {

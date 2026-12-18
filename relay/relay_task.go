@@ -27,7 +27,7 @@ type TaskSubmitResult struct {
 	TaskData       []byte
 	Platform       constant.TaskPlatform
 	Quota          int
-	//PerCallPrice   types.PriceData
+	ServiceTier    *model.TaskServiceTier
 }
 
 // ResolveOriginTask 处理基于已有任务的提交（remix / continuation）：
@@ -202,6 +202,10 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		}
 	}
 
+	// NOTE: 按次任务可能跳过 OtherRatios，服务档位需要独立计费。
+	quotaBeforeTier := info.PriceData.Quota
+	applyTaskServiceTier(info, quotaBeforeTier)
+
 	// 7. 预扣费（仅首次 — 重试时 info.Billing 已存在，跳过）
 	if info.Billing == nil && !info.PriceData.FreeModel {
 		info.ForcePreConsume = true
@@ -240,35 +244,38 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		return nil, taskErr
 	}
 
-	// 11. 提交后计费调整：让适配器根据上游实际返回调整 OtherRatios
-	finalQuota := info.PriceData.Quota
 	if adjustedRatios := adaptor.AdjustBillingOnSubmit(info, taskData); len(adjustedRatios) > 0 {
-		// 基于调整后的 ratios 重新计算 quota
-		finalQuota = recalcQuotaFromRatios(info, adjustedRatios)
+		quotaBeforeTier = recalcQuotaFromRatios(priceData.Quota, adjustedRatios)
 		info.PriceData.OtherRatios = adjustedRatios
-		info.PriceData.Quota = finalQuota
 	}
+	tier := applyTaskServiceTier(info, quotaBeforeTier)
 
 	return &TaskSubmitResult{
 		UpstreamTaskID: upstreamTaskID,
 		TaskData:       taskData,
 		Platform:       platform,
-		Quota:          finalQuota,
+		Quota:          info.PriceData.Quota,
+		ServiceTier:    tier,
 	}, nil
 }
 
-// recalcQuotaFromRatios 根据 adjustedRatios 重新计算 quota。
-// 公式: baseQuota × ∏(ratio) — 其中 baseQuota 是不含 OtherRatios 的基础额度。
-func recalcQuotaFromRatios(info *relaycommon.RelayInfo, ratios map[string]float64) int {
-	// 从 PriceData 获取不含 OtherRatios 的基础价格
-	baseQuota := info.PriceData.Quota
-	// 先除掉原有的 OtherRatios 恢复基础额度
-	for _, ra := range info.PriceData.OtherRatios {
-		if ra != 1.0 && ra > 0 {
-			baseQuota = int(float64(baseQuota) / ra)
-		}
+func applyTaskServiceTier(info *relaycommon.RelayInfo, baseQuota int) *model.TaskServiceTier {
+	info.PriceData.Quota = baseQuota
+	if info.ChannelType != constant.ChannelTypeDoubaoVideo && info.ChannelType != constant.ChannelTypeVolcEngine {
+		return nil
 	}
-	// 应用新的 ratios
+	// NOTE: 即使请求未指定档位，上游也可能在轮询时返回实际档位。
+	tier := &model.TaskServiceTier{
+		ChannelType: info.ChannelType,
+		Name:        info.UpstreamServiceTier,
+		Ratio:       info.ServiceTierRatio(),
+		BaseQuota:   baseQuota,
+	}
+	info.PriceData.Quota = service.TaskServiceTierQuota(float64(baseQuota), tier.Ratio)
+	return tier
+}
+
+func recalcQuotaFromRatios(baseQuota int, ratios map[string]float64) int {
 	result := float64(baseQuota)
 	for _, ra := range ratios {
 		if ra != 1.0 {

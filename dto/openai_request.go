@@ -191,6 +191,13 @@ func (r *GeneralOpenAIRequest) SetModelName(modelName string) {
 	}
 }
 
+func (r *GeneralOpenAIRequest) SetServiceTier(tier string) {
+	r.ServiceTier = nil
+	if tier != "" {
+		r.ServiceTier, _ = common.Marshal(tier)
+	}
+}
+
 func (r *GeneralOpenAIRequest) ToMap() map[string]any {
 	result := make(map[string]any)
 	data, _ := common.Marshal(r)

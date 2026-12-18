@@ -88,6 +88,7 @@ func ResponsesRequestToChatCompletionsRequestWithSignatures(req *dto.OpenAIRespo
 		Tools:               tools,
 		ResponseFormat:      responseFormat,
 	}
+	out.SetServiceTier(req.ServiceTier)
 	if len(tools) > 0 {
 		out.ToolChoice = responsesToolChoiceToChat(req.ToolChoice)
 	}

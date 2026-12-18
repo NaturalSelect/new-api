@@ -92,6 +92,7 @@ func customToolInputFromArguments(args string) string {
 // ChatToResponsesTranscoder rebuilds one Responses API response from Chat Completions
 // output. In stream mode it also returns the Responses events for every chat chunk.
 type ChatToResponsesTranscoder struct {
+	serviceTier string
 	stream      bool
 	respID      string
 	model       string
@@ -189,6 +190,9 @@ func (t *ChatToResponsesTranscoder) Start() []ResponsesStreamEvent {
 
 // ConsumeChunk folds one chat completion chunk into the response. Only the first choice is used.
 func (t *ChatToResponsesTranscoder) ConsumeChunk(chunk *dto.ChatCompletionsStreamResponse) []ResponsesStreamEvent {
+	if chunk.ServiceTier != "" {
+		t.serviceTier = chunk.ServiceTier
+	}
 	t.start()
 	if len(chunk.Choices) > 0 {
 		choice := &chunk.Choices[0]
@@ -479,6 +483,9 @@ func (t *ChatToResponsesTranscoder) responseObject(status, incompleteReason stri
 		"usage":                nil,
 		"user":                 nil,
 		"metadata":             map[string]any{},
+	}
+	if t.serviceTier != "" {
+		obj["service_tier"] = t.serviceTier
 	}
 	if incompleteReason != "" {
 		obj["incomplete_details"] = map[string]any{"reason": incompleteReason}

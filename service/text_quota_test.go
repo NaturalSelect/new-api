@@ -9,11 +9,35 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+func TestServiceTierRatesFrozenAndLoggedSeparately(t *testing.T) {
+	saved := ratio_setting.ServiceTierRatio2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateServiceTierRatioByJSONString(saved)) })
+	require.NoError(t, ratio_setting.UpdateServiceTierRatioByJSONString(`{"claude-opus-5":{"economy":0.4}}`))
+	ctx := newLogInfoContext(nil)
+	info := &relaycommon.RelayInfo{
+		OriginModelName: "claude-opus-5",
+		Request:         &dto.ClaudeRequest{ServiceTier: "economy", Speed: []byte(`"fast"`)},
+		ChannelMeta:     &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeAnthropic, ChannelOtherSettings: dto.ChannelOtherSettings{AllowServiceTier: true, AllowSpeed: true}},
+		PriceData:       types.PriceData{ModelRatio: 1, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}},
+	}
+	require.Equal(t, 0.8, info.PricingPreview(ctx).EffectiveModelRatio())
+	require.NoError(t, ratio_setting.UpdateServiceTierRatioByJSONString(`{}`))
+	info.CaptureUpstreamPricingTier([]byte(`{"service_tier":"economy","speed":"fast"}`))
+	summary := calculateTextQuotaSummary(ctx, info, &dto.Usage{PromptTokens: 100})
+	require.Equal(t, 80, summary.Quota)
+	other := GenerateTextOtherInfo(ctx, info, summary.ModelRatio, 1, 1, 0, 0, 0, -1)
+	require.Equal(t, 2.0, other["speed_ratio"])
+	require.Equal(t, 0.4, other["service_tier_ratio"])
+	info.RecordOpenAIServiceTier("standard")
+	require.Equal(t, 2.0, info.EffectiveModelRatio())
+}
 
 func TestOpenAIServiceTierRoundsAfterScaling(t *testing.T) {
 	info := &relaycommon.RelayInfo{
@@ -105,7 +129,8 @@ func TestClaudeSpeedChargesTokensAndCacheButNotWebSearch(t *testing.T) {
 	require.Equal(t, "fast", other["speed"])
 	require.Equal(t, 2.0, other["speed_ratio"])
 	require.Equal(t, 4.0, other["model_ratio"])
-	require.NotContains(t, other, "service_tier")
+	require.Equal(t, "auto", other["service_tier"])
+	require.NotContains(t, other, "service_tier_ratio")
 
 	info.RecordClaudeSpeed("standard")
 	require.Equal(t, tokens+2500, calculateTextQuotaSummary(ctx, info, usage).Quota)

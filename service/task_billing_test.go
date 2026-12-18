@@ -4,13 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -629,6 +633,100 @@ func (m *mockAdaptor) AdjustBillingOnComplete(_ *model.Task, _ *relaycommon.Task
 // ===========================================================================
 // PerCallBilling tests — settleTaskBillingOnComplete
 // ===========================================================================
+
+func TestTaskServiceTierSettlement(t *testing.T) {
+	oldModels, oldRates := ratio_setting.ModelRatio2JSONString(), ratio_setting.ServiceTierRatio2JSONString()
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(oldModels))
+		require.NoError(t, ratio_setting.UpdateServiceTierRatioByJSONString(oldRates))
+	})
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"test-model":2}`))
+	// NOTE: Only an actual tier change should replace the saved flex rate of 0.5.
+	require.NoError(t, ratio_setting.UpdateServiceTierRatioByJSONString(`{"mapped-model":{"flex":0.9,"express":1.5}}`))
+	for _, tc := range []struct {
+		name      string
+		perCall   bool
+		tokens    int
+		reported  string
+		wantTier  string
+		wantRatio float64
+		wantQuota int
+	}{
+		{"fixed price ignores usage", true, 100, "", "flex", 0.5, 500},
+		{"fixed price replaces tier", true, 100, "express", "express", 1.5, 1500},
+		{"no usage reverts to base", false, 0, "default", "default", 1, 1000},
+		{"missing tier keeps snapshot", false, 100, "", "flex", 0.5, 75},
+		{"same tier keeps snapshot", false, 100, "FLEX", "flex", 0.5, 75},
+		{"token repricing replaces tier", false, 100, "express", "express", 1.5, 225},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncate(t)
+			seedUser(t, 1, 10000)
+			seedToken(t, 1, 1, "task-tier", 5000)
+			seedChannel(t, 1)
+			task := makeTask(1, 1, 500, 1, BillingSourceWallet, 0)
+			task.Status = model.TaskStatusSuccess
+			task.Properties.UpstreamModelName = "mapped-model"
+			bc := task.PrivateData.BillingContext
+			bc.PerCallBilling = tc.perCall
+			bc.OtherRatios = map[string]float64{"video_input": 0.75}
+			bc.ServiceTier = &model.TaskServiceTier{ChannelType: constant.ChannelTypeDoubaoVideo, Name: "flex", Ratio: 0.5, BaseQuota: 1000}
+			require.NoError(t, model.DB.Create(task).Error)
+			settleTaskBillingOnComplete(t.Context(), &mockAdaptor{}, task, &relaycommon.TaskInfo{TotalTokens: tc.tokens, ServiceTier: tc.reported})
+
+			var settled model.Task
+			require.NoError(t, model.DB.First(&settled, task.ID).Error)
+			require.Equal(t, tc.wantQuota, settled.Quota)
+			require.Equal(t, tc.wantTier, settled.PrivateData.BillingContext.ServiceTier.Name)
+			require.Equal(t, tc.wantRatio, settled.PrivateData.BillingContext.ServiceTier.Ratio)
+			delta := tc.wantQuota - 500
+			require.Equal(t, 10000-delta, getUserQuota(t, 1))
+			require.Equal(t, 5000-delta, getTokenRemainQuota(t, 1))
+			if delta == 0 {
+				require.Zero(t, countLogs(t))
+				return
+			}
+			require.EqualValues(t, 1, countLogs(t))
+			var other map[string]any
+			require.NoError(t, common.UnmarshalJsonStr(getLastLog(t).Other, &other))
+			require.Equal(t, tc.wantTier, other["service_tier"])
+			if tc.wantRatio != 1 {
+				require.Equal(t, tc.wantRatio, other["service_tier_ratio"])
+			}
+			require.Equal(t, 0.75, other["video_input"])
+		})
+	}
+}
+
+func TestTaskServiceTierFailureRefund(t *testing.T) {
+	truncate(t)
+	seedUser(t, 1, 10000)
+	seedToken(t, 1, 1, "refund-tier", 5000)
+	seedChannel(t, 1)
+	task := makeTask(1, 1, 500, 1, BillingSourceWallet, 0)
+	tier := &model.TaskServiceTier{ChannelType: constant.ChannelTypeVolcEngine, Name: "flex", Ratio: 0.5, BaseQuota: 1000}
+	task.PrivateData.BillingContext.ServiceTier = tier
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+	info := &relaycommon.RelayInfo{UserId: 1, TokenId: 1, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 1}, TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+	info.PriceData.Quota = task.Quota
+	LogTaskConsumption(c, info, tier)
+	consume := getLastLog(t)
+	task.Data = []byte(`{"status":"failed","service_tier":"default"}`)
+	RefundTaskQuota(t.Context(), task, "failed")
+	refund := getLastLog(t)
+	require.Equal(t, 10500, getUserQuota(t, 1))
+	require.Equal(t, 5500, getTokenRemainQuota(t, 1))
+	require.Equal(t, model.LogTypeConsume, consume.Type)
+	require.Equal(t, model.LogTypeRefund, refund.Type)
+	for _, log := range []*model.Log{consume, refund} {
+		require.Equal(t, 500, log.Quota)
+		var other map[string]any
+		require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
+		require.Equal(t, "flex", other["service_tier"])
+		require.Equal(t, 0.5, other["service_tier_ratio"])
+	}
+}
 
 func TestSettle_PerCallBilling_SkipsAdaptorAdjust(t *testing.T) {
 	truncate(t)

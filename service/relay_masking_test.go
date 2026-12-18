@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/QuantumNous/new-api/pkg/trafficcapture"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/stretchr/testify/require"
 )
@@ -16,6 +17,35 @@ func initTestMaskingRoot(t *testing.T) {
 	require.NoError(t, err)
 	SetDataMaskingRootForTest(root)
 	t.Cleanup(func() { SetDataMaskingRootForTest(nil) })
+}
+
+func TestMaskDeepSeekToolCaptureFailsClosed(t *testing.T) {
+	initTestMaskingRoot(t)
+	for _, tc := range []struct {
+		name    string
+		tokenID int
+		body    trafficcapture.CapturedBody
+	}{
+		{"no token", 0, trafficcapture.CapturedBody{Encoding: trafficcapture.EncodingText, Data: `{"query":"private"}`}},
+		{"truncated", 7, trafficcapture.CapturedBody{Encoding: trafficcapture.EncodingText, Data: `{"query":"private"}`, Truncated: true}},
+		{"non-JSON", 7, trafficcapture.CapturedBody{Encoding: trafficcapture.EncodingText, Data: "private"}},
+		{"binary", 7, trafficcapture.CapturedBody{Encoding: trafficcapture.EncodingBase64, Data: "cHJpdmF0ZQ=="}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exchange := trafficcapture.Exchange{RequestBody: tc.body, ResponseBody: tc.body}
+			record := trafficcapture.Record{
+				TokenId:  tc.tokenID,
+				Client:   exchange,
+				Upstream: []trafficcapture.UpstreamAttempt{{Exchange: exchange, Error: "private"}},
+			}
+			MaskDeepSeekToolCapture(&record, 1024)
+			require.Empty(t, record.Client.RequestBody.Data)
+			require.Empty(t, record.Client.ResponseBody.Data)
+			require.Empty(t, record.Upstream[0].RequestBody.Data)
+			require.Empty(t, record.Upstream[0].ResponseBody.Data)
+			require.Empty(t, record.Upstream[0].Error)
+		})
+	}
 }
 
 func TestRelayMasking_AllProtocolsRoundTrip(t *testing.T) {

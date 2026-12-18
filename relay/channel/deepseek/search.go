@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/pkg/trafficcapture"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
 )
@@ -28,6 +29,7 @@ func readToolResponse(resp *http.Response) ([]byte, error) {
 
 func FetchError(resp *http.Response) *types.NewAPIError {
 	// NOTE: Upstream error bodies can echo private URLs, so avoid logging even a preview.
+	trafficcapture.CaptureUnreadBody(resp.Body)
 	service.CloseResponseBodyGracefully(resp)
 	var opts []types.NewAPIErrorOptions
 	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound {

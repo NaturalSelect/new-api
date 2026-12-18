@@ -45,7 +45,10 @@ func ResolveTokenDataMasking(c *gin.Context, relayFormat types.RelayFormat, rela
 	if !SupportsDataMasking(relayFormat, relayMode, path) {
 		return false, nil
 	}
+	return ResolveDataMaskingSetting(c)
+}
 
+func ResolveDataMaskingSetting(c *gin.Context) (bool, *types.NewAPIError) {
 	playground := isPlaygroundToken(c)
 	if !playground && !common.RedisEnabled {
 		return common.GetContextKeyBool(c, constant.ContextKeyTokenDataMaskingEnabled), nil

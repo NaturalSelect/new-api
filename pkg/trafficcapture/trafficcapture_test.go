@@ -36,6 +36,21 @@ func TestBoundedBufferTruncatesButKeepsCountingSize(t *testing.T) {
 	require.Equal(t, EncodingText, body.Encoding)
 }
 
+func TestCaptureUnreadBodyOnlyReadsUntilTruncationWhenEnabled(t *testing.T) {
+	source := strings.NewReader("abcdefghij")
+	body := io.NopCloser(source)
+	CaptureUnreadBody(body)
+	require.Equal(t, 10, source.Len())
+
+	buf := NewBoundedBuffer(time.Now(), 4)
+	defer buf.Release()
+	CaptureUnreadBody(TeeReadCloser(body, buf))
+	require.Equal(t, 5, source.Len())
+	captured := buf.Snapshot()
+	require.Equal(t, "abcd", captured.Data)
+	require.True(t, captured.Truncated)
+}
+
 func TestBoundedBufferUntruncatedKeepsEverything(t *testing.T) {
 	buf := NewBoundedBuffer(time.Now(), 1024)
 	defer buf.Release()

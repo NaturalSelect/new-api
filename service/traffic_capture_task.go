@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -67,6 +69,46 @@ func NewTrafficCaptureRecordMeta(c *gin.Context, failed bool) trafficcapture.Rec
 		Group:     common.GetContextKeyString(c, constant.ContextKeyUsingGroup),
 		ClientIp:  c.ClientIP(),
 		Failed:    failed,
+	}
+}
+
+var toolCaptureURL = regexp.MustCompile(`(?i)https?://[^\s<>"']+`)
+
+func MaskDeepSeekToolCapture(record *trafficcapture.Record, limit int64) {
+	masker, initErr := NewTokenMasker(record.TokenId)
+	maskText := func(text string) (string, bool, error) {
+		original := text
+		// NOTE: An upstream error can embed the requested URL in a longer message.
+		if strings.Contains(text, "://") {
+			text = toolCaptureURL.ReplaceAllStringFunc(text, trafficcapture.MaskRawURL)
+		}
+		masked, changed, err := masker.MaskText(text)
+		return masked, changed || original != text, err
+	}
+	maskBody := func(body *trafficcapture.CapturedBody) {
+		raw := body.Data
+		body.Data = ""
+		// NOTE: Incomplete JSON may cut through a sensitive value, so keep only its metadata.
+		if initErr != nil || body.Truncated || body.Encoding != trafficcapture.EncodingText || len(raw) > maxMaskingBodyBytes {
+			return
+		}
+		masked, _, maskErr := transformJSONStrings([]byte(raw), maskText)
+		if maskErr != nil {
+			return
+		}
+		if int64(len(masked)) > limit {
+			body.Truncated = true
+			return
+		}
+		body.Data = string(masked)
+	}
+	maskBody(&record.Client.RequestBody)
+	maskBody(&record.Client.ResponseBody)
+	for i := range record.Upstream {
+		attempt := &record.Upstream[i]
+		attempt.Error = ""
+		maskBody(&attempt.RequestBody)
+		maskBody(&attempt.ResponseBody)
 	}
 }
 

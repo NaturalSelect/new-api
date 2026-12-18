@@ -184,6 +184,71 @@ func TestTrafficCaptureKeepsMaskedBodiesBeforeClientRestoration(t *testing.T) {
 	require.Equal(t, reply, rec.Upstream[0].ResponseBody.Data)
 }
 
+func TestTrafficCaptureDeepSeekTools(t *testing.T) {
+	previous := common.RedisEnabled
+	common.RedisEnabled = false
+	t.Cleanup(func() { common.RedisEnabled = previous })
+	useTrafficCaptureSetting(t, func(s *traffic_capture_setting.TrafficCaptureSetting) { s.CaptureUpstream = true })
+	service.SetDataMaskingRootForTest(make([]byte, 32))
+	t.Cleanup(func() { service.SetDataMaskingRootForTest(nil) })
+	const phone = "138" + "00138000"
+	for _, tc := range []struct {
+		model, request, response string
+	}{
+		{constant.DeepSeekFetchModel, `{"url":"https://example.test/` + phone + `?key=secret"}`, `{"title":"page","content":"` + phone + `"}`},
+		{constant.DeepSeekSearchModel, `{"query":"find ` + phone + `","need_content":false}`, `{"results":[{"title":"` + phone + `"}]}`},
+	} {
+		for _, masked := range []bool{false, true} {
+			name := tc.model
+			if masked {
+				name += " masked"
+			}
+			t.Run(name, func(t *testing.T) {
+				path := constant.DeepSeekToolPath(tc.model)
+				records := observeEnqueuedTrafficCapture(t)
+				engine := gin.New()
+				engine.POST(path, RequestId(), BodyStorageCleanup(), TrafficCapture(), func(c *gin.Context) {
+					c.Set("original_model", tc.model)
+					c.Set("token_id", 7)
+					common.SetContextKey(c, constant.ContextKeyTokenDataMaskingEnabled, masked)
+					session, _ := common.GetContextKeyType[*trafficcapture.Session](c, constant.ContextKeyTrafficCapture)
+					failed := session.BeginUpstreamExchange(http.MethodPost, path, nil, 0, 1, constant.ChannelTypeDeepSeek)
+					failed.SetStatus(http.StatusTooManyRequests)
+					failed.WriteResponse([]byte(`{"error":{"message":"failed for https://example.test/?key=secret"}}`))
+					attempt := session.BeginUpstreamExchange(http.MethodPost, path, nil, 1, 1, constant.ChannelTypeDeepSeek)
+					attempt.WriteRequest([]byte(tc.request))
+					attempt.WriteResponse([]byte(tc.response))
+					c.Data(http.StatusOK, gin.MIMEJSON, []byte(tc.response))
+				})
+				req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(tc.request))
+				rec := httptest.NewRecorder()
+				engine.ServeHTTP(rec, req)
+				require.Equal(t, tc.response, rec.Body.String())
+				require.Len(t, *records, 1)
+				record := (*records)[0]
+				require.Equal(t, rec.Header().Get(common.RequestIdKey), record.RequestId)
+				require.Equal(t, tc.model, record.ModelName)
+				require.Len(t, record.Upstream, 2)
+				require.Equal(t, record.Client.RequestBody.Data, record.Upstream[1].RequestBody.Data)
+				require.Equal(t, record.Client.ResponseBody.Data, record.Upstream[1].ResponseBody.Data)
+				if !masked {
+					require.Equal(t, tc.request, record.Client.RequestBody.Data)
+					require.Equal(t, tc.response, record.Client.ResponseBody.Data)
+					return
+				}
+				require.Contains(t, record.Upstream[0].ResponseBody.Data, "failed for")
+				require.NotContains(t, record.Upstream[0].ResponseBody.Data, "secret")
+				for _, body := range []trafficcapture.CapturedBody{record.Client.RequestBody, record.Client.ResponseBody} {
+					require.True(t, gjson.Valid(body.Data))
+					require.Contains(t, body.Data, "[~1P")
+					require.NotContains(t, body.Data, phone)
+					require.NotContains(t, body.Data, "secret")
+				}
+			})
+		}
+	}
+}
+
 func TestTrafficCaptureBeforeMaskingKeepsOnlyMetadata(t *testing.T) {
 	useTrafficCaptureSetting(t, func(s *traffic_capture_setting.TrafficCaptureSetting) {
 		s.RecordMode = traffic_capture_setting.RecordModeFailed

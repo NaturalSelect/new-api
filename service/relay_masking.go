@@ -161,7 +161,7 @@ func (rm *RelayMasking) transformJSONStringAt(doc []byte, path string, mask bool
 	raw := res.String()
 	trimmed := strings.TrimSpace(raw)
 	if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') && gjson.Valid(raw) {
-		transformed, changed, err := rm.transformJSONValueBytes([]byte(raw), mask, 0)
+		transformed, changed, err := rm.transformJSONValueBytes([]byte(raw), mask)
 		if err != nil {
 			return nil, false, err
 		}
@@ -182,7 +182,7 @@ func (rm *RelayMasking) transformJSONValueAt(doc []byte, path string, mask bool)
 	if !res.Exists() || res.Type == gjson.Null {
 		return doc, false, nil
 	}
-	transformed, changed, err := rm.transformJSONValueBytes([]byte(res.Raw), mask, 0)
+	transformed, changed, err := rm.transformJSONValueBytes([]byte(res.Raw), mask)
 	if err != nil || !changed {
 		return doc, false, err
 	}
@@ -193,15 +193,18 @@ func (rm *RelayMasking) transformJSONValueAt(doc []byte, path string, mask bool)
 	return next, true, nil
 }
 
-func (rm *RelayMasking) transformJSONValueBytes(raw []byte, mask bool, depth int) ([]byte, bool, error) {
-	if depth > maxMaskingJSONDepth {
-		return nil, false, fmt.Errorf("JSON nesting depth exceeds limit (%d)", maxMaskingJSONDepth)
-	}
+func (rm *RelayMasking) transformJSONValueBytes(raw []byte, mask bool) ([]byte, bool, error) {
+	return transformJSONStrings(raw, func(s string) (string, bool, error) {
+		return rm.transformText(s, mask)
+	})
+}
+
+func transformJSONStrings(raw []byte, transform func(string) (string, bool, error)) ([]byte, bool, error) {
 	var val any
 	if err := common.Unmarshal(raw, &val); err != nil {
 		return nil, false, err
 	}
-	nextVal, changed, err := rm.transformAnyValue(val, mask, depth)
+	nextVal, changed, err := transformAnyValue(val, transform, 0)
 	if err != nil || !changed {
 		return raw, false, err
 	}
@@ -212,13 +215,13 @@ func (rm *RelayMasking) transformJSONValueBytes(raw []byte, mask bool, depth int
 	return encoded, true, nil
 }
 
-func (rm *RelayMasking) transformAnyValue(val any, mask bool, depth int) (any, bool, error) {
+func transformAnyValue(val any, transform func(string) (string, bool, error), depth int) (any, bool, error) {
 	if depth > maxMaskingJSONDepth {
 		return nil, false, fmt.Errorf("JSON nesting depth exceeds limit (%d)", maxMaskingJSONDepth)
 	}
 	switch v := val.(type) {
 	case string:
-		out, changed, err := rm.transformText(v, mask)
+		out, changed, err := transform(v)
 		if err != nil || !changed {
 			return v, false, err
 		}
@@ -226,7 +229,7 @@ func (rm *RelayMasking) transformAnyValue(val any, mask bool, depth int) (any, b
 	case []any:
 		changed := false
 		for i, item := range v {
-			nv, c, err := rm.transformAnyValue(item, mask, depth+1)
+			nv, c, err := transformAnyValue(item, transform, depth+1)
 			if err != nil {
 				return nil, false, err
 			}
@@ -239,7 +242,7 @@ func (rm *RelayMasking) transformAnyValue(val any, mask bool, depth int) (any, b
 	case map[string]any:
 		changed := false
 		for k, item := range v {
-			nv, c, err := rm.transformAnyValue(item, mask, depth+1)
+			nv, c, err := transformAnyValue(item, transform, depth+1)
 			if err != nil {
 				return nil, false, err
 			}

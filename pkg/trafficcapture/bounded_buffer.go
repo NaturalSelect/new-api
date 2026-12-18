@@ -176,6 +176,17 @@ func TeeReadCloser(rc io.ReadCloser, buf *BoundedBuffer) io.ReadCloser {
 	return &teeReadCloser{rc: rc, buf: buf}
 }
 
+func CaptureUnreadBody(body io.ReadCloser) {
+	if tee, ok := body.(*teeReadCloser); ok {
+		tee.buf.copyBody(tee.rc)
+	}
+}
+
+func (b *BoundedBuffer) copyBody(r io.Reader) {
+	// NOTE: One extra byte detects truncation without draining an unbounded response.
+	_, _ = io.Copy(b, io.LimitReader(r, max(b.limit, 0)+1))
+}
+
 func (t *teeReadCloser) Read(p []byte) (int, error) {
 	n, err := t.rc.Read(p)
 	if n > 0 {

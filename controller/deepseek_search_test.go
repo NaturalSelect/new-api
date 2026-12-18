@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/trafficcapture"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -73,6 +74,7 @@ func TestDeepSeekSearchRelay(t *testing.T) {
 	const searchRequest = `{ "query":"private-query", "count":50, "need_content":false, "ori_question":null, "future":0 }`
 	const hit = `{ "results":[{"title":"private-result"}], "extra":true }`
 	const empty = `{"results":[]}`
+	const upstreamError = `{"error":{"message":"invalid private-query https://private-host.test"}}`
 	for _, tc := range []struct {
 		name           string
 		fetch          bool
@@ -178,7 +180,7 @@ func TestDeepSeekSearchRelay(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				if attempt == 1 && tc.upstreamStatus != 0 {
 					w.WriteHeader(tc.upstreamStatus)
-					_, _ = io.WriteString(w, `{"error":{"message":"invalid private-query https://private-host.test"}}`)
+					_, _ = io.WriteString(w, upstreamError)
 					return
 				}
 				w.Header().Set("X-Request-Id", "search-id")
@@ -204,7 +206,22 @@ func TestDeepSeekSearchRelay(t *testing.T) {
 			c.Set("channel_setting", dto.ChannelSettings{RetryOn429: 1})
 			c.Set("base_url", server.URL+"/")
 			c.Set("original_model", modelName)
+			capture := trafficcapture.NewSession(4096, true)
+			common.SetContextKey(c, constant.ContextKeyTrafficCapture, capture)
 			Relay(c, format)
+			record := capture.BuildRecord(trafficcapture.RecordMeta{}, trafficcapture.ClientInput{})
+			require.Len(t, record.Upstream, int(tc.calls))
+			for i, attempt := range record.Upstream {
+				require.Equal(t, server.URL+path, attempt.Url)
+				require.Equal(t, request, attempt.RequestBody.Data)
+				if i == 0 && tc.upstreamStatus != 0 {
+					require.Equal(t, tc.upstreamStatus, attempt.Status)
+					require.Equal(t, upstreamError, attempt.ResponseBody.Data)
+				} else {
+					require.Equal(t, http.StatusOK, attempt.Status)
+					require.Equal(t, tc.response, attempt.ResponseBody.Data)
+				}
+			}
 			require.Equal(t, tc.wantStatus, recorder.Code, recorder.Body.String())
 			require.Equal(t, tc.calls, calls.Load())
 			walletCharge := tc.quota

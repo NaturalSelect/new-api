@@ -95,7 +95,18 @@ func TrafficCapture() gin.HandlerFunc {
 			session.Discard()
 			return
 		}
-		enqueueTrafficCapture(session.BuildRecord(meta, newClientInput(c, session, metadataOnly)))
+		// NOTE: Mask the capture only. Substituting placeholders in a tool URL or query changes its result.
+		maskToolBodies := false
+		if path := constant.DeepSeekToolPath(meta.ModelName); path != "" && path == c.FullPath() {
+			enabled, err := service.ResolveDataMaskingSetting(c)
+			metadataOnly = err != nil
+			maskToolBodies = !metadataOnly && (protected || enabled)
+		}
+		record := session.BuildRecord(meta, newClientInput(c, session, metadataOnly))
+		if maskToolBodies {
+			service.MaskDeepSeekToolCapture(&record, session.MaxBodyBytes())
+		}
+		enqueueTrafficCapture(record)
 	}
 }
 

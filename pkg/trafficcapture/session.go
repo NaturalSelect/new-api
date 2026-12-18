@@ -102,7 +102,6 @@ func (s *Session) BeginClientSocket(u *url.URL, header http.Header, frame []byte
 
 func (s *Session) newUpstreamRecorder(method, maskedURL string, reqHeaders http.Header, retryIndex, channelId, channelType int) *UpstreamRecorder {
 	recorder := &UpstreamRecorder{
-		session:     s,
 		retryIndex:  retryIndex,
 		channelId:   channelId,
 		channelType: channelType,
@@ -187,7 +186,6 @@ func (s *Session) Discard() {
 
 // UpstreamRecorder captures one attempt against an upstream provider.
 type UpstreamRecorder struct {
-	session     *Session
 	retryIndex  int
 	channelId   int
 	channelType int
@@ -248,12 +246,7 @@ func (u *UpstreamRecorder) CopyResponseBody(r io.Reader) {
 	if u == nil || r == nil {
 		return
 	}
-	limit := u.session.maxBodyBytes
-	if limit < 0 {
-		limit = 0
-	}
-	// NOTE: Reading one byte past the limit marks truncation without loading an unbounded body.
-	_, _ = io.Copy(u.respBody, io.LimitReader(r, limit+1))
+	u.respBody.copyBody(r)
 }
 
 func (u *UpstreamRecorder) SetStatus(status int) {

@@ -49,23 +49,83 @@ export class PlaygroundApiError extends Error {
   }
 }
 
-function buildPlaygroundHeaders(
+async function compressPlaygroundJson(
+  json: string,
+  signal?: AbortSignal
+): Promise<Uint8Array<ArrayBuffer> | null> {
+  signal?.throwIfAborted()
+  let worker: Worker
+  try {
+    worker = new Worker(new URL('./lib/brotli.worker.ts', import.meta.url), {
+      type: 'module',
+    })
+  } catch {
+    return null
+  }
+
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      worker.terminate()
+      signal?.removeEventListener('abort', abort)
+    }
+    const abort = () => {
+      cleanup()
+      reject(signal?.reason)
+    }
+    signal?.addEventListener('abort', abort)
+    const finish = (body: Uint8Array<ArrayBuffer> | null) => {
+      cleanup()
+      resolve(body)
+    }
+    worker.onmessage = (event) => finish(event.data)
+    worker.onerror = () => finish(null)
+    worker.postMessage(json)
+  })
+}
+
+async function postPlaygroundRequest(
+  url: string,
+  payload:
+    | ChatCompletionRequestWire
+    | ImageGenerationRequestWire
+    | ImageEditJsonRequestWire
+    | FormData,
   group: string,
-  includeJsonContentType = true
-): Record<string, string> {
+  signal?: AbortSignal,
+  accept?: string
+): Promise<Response> {
   const base = getCommonHeaders()
   const headers: Record<string, string> = {}
-
-  if (includeJsonContentType) {
-    headers['Content-Type'] = 'application/json'
-  }
   if (base['New-Api-User']) {
     headers['New-Api-User'] = base['New-Api-User']
   }
   if (group) {
     headers['New-Api-Group'] = group
   }
-  return headers
+  if (accept) {
+    headers.Accept = accept
+  }
+
+  let body: BodyInit
+  if (payload instanceof FormData) {
+    // NOTE: Let the browser supply the multipart boundary.
+    body = payload
+  } else {
+    const json = JSON.stringify(payload)
+    const compressed = await compressPlaygroundJson(json, signal)
+    headers['Content-Type'] = 'application/json'
+    if (compressed) {
+      headers['Content-Encoding'] = 'br'
+    }
+    body = compressed ?? json
+  }
+  return fetch(url, {
+    method: 'POST',
+    credentials: 'include',
+    headers,
+    body,
+    signal,
+  })
 }
 
 function extractApiError(
@@ -148,13 +208,12 @@ export async function sendChatCompletion(
   group: string,
   signal?: AbortSignal
 ): Promise<ChatCompletionResponseWire> {
-  const res = await fetch(API_ENDPOINTS.CHAT_COMPLETIONS, {
-    method: 'POST',
-    credentials: 'include',
-    headers: buildPlaygroundHeaders(group, true),
-    body: JSON.stringify(payload),
-    signal,
-  })
+  const res = await postPlaygroundRequest(
+    API_ENDPOINTS.CHAT_COMPLETIONS,
+    payload,
+    group,
+    signal
+  )
 
   const rawText = await res.text()
   if (!res.ok) {
@@ -178,16 +237,13 @@ export async function streamChatCompletion(
   onChunk: (chunk: ChatCompletionChunkWire) => void,
   signal?: AbortSignal
 ): Promise<void> {
-  const res = await fetch(API_ENDPOINTS.CHAT_COMPLETIONS, {
-    method: 'POST',
-    credentials: 'include',
-    headers: {
-      ...buildPlaygroundHeaders(group, true),
-      Accept: 'text/event-stream',
-    },
-    body: JSON.stringify(payload),
+  const res = await postPlaygroundRequest(
+    API_ENDPOINTS.CHAT_COMPLETIONS,
+    payload,
+    group,
     signal,
-  })
+    'text/event-stream'
+  )
 
   if (!res.ok) {
     const rawText = await res.text()
@@ -529,13 +585,12 @@ export async function generateImages(
   signal?: AbortSignal,
   onProgress?: (images: GeneratedImageItem[]) => void
 ): Promise<GeneratedImageItem[]> {
-  const res = await fetch(API_ENDPOINTS.IMAGES_GENERATIONS, {
-    method: 'POST',
-    credentials: 'include',
-    headers: buildPlaygroundHeaders(group, true),
-    body: JSON.stringify(payload),
-    signal,
-  })
+  const res = await postPlaygroundRequest(
+    API_ENDPOINTS.IMAGES_GENERATIONS,
+    payload,
+    group,
+    signal
+  )
 
   if (!res.ok) {
     const rawText = await res.text()
@@ -552,15 +607,12 @@ export async function editImages(
   signal?: AbortSignal,
   onProgress?: (images: GeneratedImageItem[]) => void
 ): Promise<GeneratedImageItem[]> {
-  const isFormData = payload instanceof FormData
-  // NOTE: Omit Content-Type for FormData so the browser generates the multipart boundary automatically.
-  const res = await fetch(API_ENDPOINTS.IMAGES_EDITS, {
-    method: 'POST',
-    credentials: 'include',
-    headers: buildPlaygroundHeaders(group, !isFormData),
-    body: isFormData ? payload : JSON.stringify(payload),
-    signal,
-  })
+  const res = await postPlaygroundRequest(
+    API_ENDPOINTS.IMAGES_EDITS,
+    payload,
+    group,
+    signal
+  )
 
   if (!res.ok) {
     const rawText = await res.text()

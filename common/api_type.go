@@ -2,6 +2,10 @@ package common
 
 import "github.com/QuantumNous/new-api/constant"
 
+func APISupportsResponsesCompact(apiType int) bool {
+	return apiType == constant.APITypeOpenAI || apiType == constant.APITypeCodex
+}
+
 func ChannelType2APIType(channelType int) (int, bool) {
 	apiType := -1
 	switch channelType {

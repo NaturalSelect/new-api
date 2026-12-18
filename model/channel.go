@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"slices"
 	"strings"
 	"sync"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/pkg/requestcompression"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/samber/lo"
@@ -343,6 +345,26 @@ func (channel *Channel) GetModels() []string {
 	return strings.Split(strings.Trim(channel.Models, ","), ",")
 }
 
+func (channel *Channel) AllowsResponsesCompact() bool {
+	apiType, _ := common.ChannelType2APIType(channel.Type)
+	if !common.APISupportsResponsesCompact(apiType) || channel.Setting == nil {
+		return false
+	}
+	// NOTE: GetSetting may write back invalid settings while abilities are being rebuilt.
+	var settings dto.ChannelSettings
+	return common.UnmarshalJsonStr(*channel.Setting, &settings) == nil && settings.ResponsesCompactEnabled
+}
+
+func (channel *Channel) GetRoutableModels() []string {
+	models := channel.GetModels()
+	if !strings.Contains(channel.Models, ratio_setting.CompactModelSuffix) || channel.AllowsResponsesCompact() {
+		return models
+	}
+	return slices.DeleteFunc(models, func(name string) bool {
+		return strings.HasSuffix(strings.TrimSpace(name), ratio_setting.CompactModelSuffix)
+	})
+}
+
 func (channel *Channel) GetGroups() []string {
 	if channel.Group == "" {
 		return []string{}
@@ -649,14 +671,15 @@ func (channel *Channel) Update() error {
 			}
 		}
 	}
-	var err error
-	err = DB.Model(channel).Updates(channel).Error
-	if err != nil {
-		return err
-	}
-	DB.Model(channel).First(channel, "id = ?", channel.Id)
-	err = channel.UpdateAbilities(nil)
-	return err
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(channel).Updates(channel).Error; err != nil {
+			return err
+		}
+		if err := tx.First(channel, "id = ?", channel.Id).Error; err != nil {
+			return err
+		}
+		return channel.UpdateAbilities(tx)
+	})
 }
 
 func (channel *Channel) UpdateResponseTime(responseTime int64) {

@@ -58,6 +58,7 @@ type ChannelBatchEditParams struct {
 	PassThroughBodyEnabled *bool
 	ForceFormat            *bool
 
+	ResponsesCompactEnabled          *bool
 	ResponsesWebSocketEnabled        *bool
 	ResponsesPreviousResponseEnabled *bool
 	MessageThreadsEnabled            *bool
@@ -81,7 +82,7 @@ func (p *ChannelBatchEditParams) hasSettingChanges() bool {
 	return p.Proxy != nil || p.SystemPrompt != nil || p.SystemPromptOverride != nil ||
 		p.RetryOn429 != nil || p.ThinkingToContent != nil || p.PassThroughBodyEnabled != nil ||
 		p.ForceFormat != nil || p.ResponsesWebSocketEnabled != nil || p.ResponsesPreviousResponseEnabled != nil ||
-		p.MessageThreadsEnabled != nil || p.RequestCompressionAlgorithm != nil
+		p.ResponsesCompactEnabled != nil || p.MessageThreadsEnabled != nil || p.RequestCompressionAlgorithm != nil
 }
 
 func (p *ChannelBatchEditParams) hasOtherSettingsChanges() bool {
@@ -209,6 +210,9 @@ func applySettingPatch(obj map[string]any, p *ChannelBatchEditParams) {
 	}
 	if p.ForceFormat != nil {
 		obj["force_format"] = *p.ForceFormat
+	}
+	if p.ResponsesCompactEnabled != nil {
+		obj["responses_compact_enabled"] = *p.ResponsesCompactEnabled
 	}
 	if p.ResponsesWebSocketEnabled != nil {
 		obj["responses_websocket_enabled"] = *p.ResponsesWebSocketEnabled
@@ -345,7 +349,7 @@ func BatchEditChannels(ids []int, params ChannelBatchEditParams) (int, error) {
 	if params.StatusCodeMapping != nil {
 		baseUpdates["status_code_mapping"] = *params.StatusCodeMapping
 	}
-	needAbilities := params.ModelsMode != "" || params.Group != nil || params.Priority != nil || params.Weight != nil
+	needAbilities := params.ModelsMode != "" || params.Group != nil || params.Priority != nil || params.Weight != nil || params.ResponsesCompactEnabled != nil
 	restricted := params.restrictedFields()
 
 	tx := DB.Begin()
@@ -394,6 +398,7 @@ func BatchEditChannels(ids []int, params ChannelBatchEditParams) (int, error) {
 					return 0, err
 				}
 				updates["setting"] = encoded
+				channel.Setting = &encoded
 			}
 			if params.hasOtherSettingsChanges() {
 				obj := loadJSONObject(channel.OtherSettings)

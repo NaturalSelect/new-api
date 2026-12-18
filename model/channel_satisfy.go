@@ -1,9 +1,18 @@
 package model
 
 import (
+	"strings"
+
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 )
+
+func normalizedRoutingModelName(modelName string) string {
+	if base, compact := strings.CutSuffix(modelName, ratio_setting.CompactModelSuffix); compact {
+		return ratio_setting.WithCompactModelSuffix(ratio_setting.FormatMatchingModelName(base))
+	}
+	return ratio_setting.FormatMatchingModelName(modelName)
+}
 
 func IsChannelEnabledForGroupModel(group string, modelName string, channelID int) bool {
 	if group == "" || modelName == "" || channelID <= 0 {
@@ -23,7 +32,7 @@ func IsChannelEnabledForGroupModel(group string, modelName string, channelID int
 	if isChannelIDInList(group2model2channels[group][modelName], channelID) {
 		return true
 	}
-	normalized := ratio_setting.FormatMatchingModelName(modelName)
+	normalized := normalizedRoutingModelName(modelName)
 	if normalized != "" && normalized != modelName {
 		return isChannelIDInList(group2model2channels[group][normalized], channelID)
 	}
@@ -50,7 +59,7 @@ func isChannelEnabledForGroupModelDB(group string, modelName string, channelID i
 	if err == nil && count > 0 {
 		return true
 	}
-	normalized := ratio_setting.FormatMatchingModelName(modelName)
+	normalized := normalizedRoutingModelName(modelName)
 	if normalized == "" || normalized == modelName {
 		return false
 	}

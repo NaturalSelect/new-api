@@ -16,6 +16,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestCompactChannelTestModel(t *testing.T) {
+	const compact = "gpt-5-openai-compact"
+	channel := &model.Channel{Models: compact + ",gpt-5"}
+	require.Equal(t, compact, defaultChannelTestModel(channel, false))
+	require.Equal(t, "gpt-5", defaultChannelTestModel(channel, true))
+	channel.TestModel = common.GetPointer(compact)
+	require.Empty(t, defaultChannelTestModel(channel, true))
+	require.Equal(t, compact, defaultChannelTestModel(channel, false))
+	require.False(t, channel.AllowsResponsesCompact())
+	channel.TestModel = nil
+	channel.Models = compact
+	require.Empty(t, defaultChannelTestModel(channel, true))
+	channel.SetSetting(dto.ChannelSettings{ResponsesCompactEnabled: true})
+	require.Equal(t, compact, defaultChannelTestModel(channel, true))
+}
+
 func TestSettleTestQuotaUsesTieredBilling(t *testing.T) {
 	info := &relaycommon.RelayInfo{
 		TieredBillingSnapshot: &billingexpr.BillingSnapshot{

@@ -63,6 +63,13 @@ func Distribute() func(c *gin.Context) {
 				abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorChannelDisabled))
 				return
 			}
+			if relayconstant.Path2RelayMode(c.Request.URL.Path) == relayconstant.RelayModeResponsesCompact {
+				group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+				if _, eligible := selectGroupForChannel(c, id, modelRequest.Model, group); !eligible || !channel.AllowsResponsesCompact() {
+					abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorCompactUnavailable))
+					return
+				}
+			}
 		} else {
 			// Select a channel for the user
 			// check token model mapping

@@ -26,13 +26,19 @@ import (
 func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
 	if info.RelayMode == relayconstant.RelayModeResponsesCompact {
-		switch info.ApiType {
-		case appconstant.APITypeOpenAI, appconstant.APITypeCodex:
-		default:
+		if !common.APISupportsResponsesCompact(info.ApiType) {
 			return types.NewErrorWithStatusCode(
 				fmt.Errorf("unsupported endpoint %q for api type %d", "/v1/responses/compact", info.ApiType),
 				types.ErrorCodeInvalidRequest,
 				http.StatusBadRequest,
+				types.ErrOptionWithSkipRetry(),
+			)
+		}
+		if !info.ChannelSetting.ResponsesCompactEnabled {
+			return types.NewErrorWithStatusCode(
+				fmt.Errorf("responses compact is not enabled for channel #%d", info.ChannelId),
+				types.ErrorCodeResponsesCompactDisabled,
+				http.StatusForbidden,
 				types.ErrOptionWithSkipRetry(),
 			)
 		}

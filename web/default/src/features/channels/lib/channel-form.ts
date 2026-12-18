@@ -194,6 +194,7 @@ export const channelFormSchema = z
     disable_chat_completions: z.boolean().optional(),
     system_one_noul_jev_form: z.boolean().optional(),
     responses_websocket_enabled: z.boolean().optional(),
+    responses_compact_enabled: z.boolean().optional(),
     message_threads_enabled: z.boolean().optional(),
     responses_previous_response_enabled: z.boolean().optional(),
     request_compression_algorithm: z
@@ -340,6 +341,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   disable_chat_completions: false,
   system_one_noul_jev_form: true,
   responses_websocket_enabled: false,
+  responses_compact_enabled: false,
   message_threads_enabled: false,
   responses_previous_response_enabled: false,
   request_compression_algorithm: '',
@@ -387,6 +389,7 @@ export function transformChannelToFormDefaults(
     disable_chat_completions: false,
     system_one_noul_jev_form: true,
     responses_websocket_enabled: false,
+    responses_compact_enabled: false,
     message_threads_enabled: false,
     responses_previous_response_enabled: false,
   }
@@ -408,6 +411,7 @@ export function transformChannelToFormDefaults(
         system_one_noul_jev_form: parsed.system_one_noul_jev_form !== false,
         responses_websocket_enabled:
           parsed.responses_websocket_enabled || false,
+        responses_compact_enabled: parsed.responses_compact_enabled === true,
         message_threads_enabled: parsed.message_threads_enabled || false,
         responses_previous_response_enabled:
           parsed.responses_previous_response_enabled || false,
@@ -554,6 +558,7 @@ function buildSettingJSON(formData: ChannelFormValues): string {
     disable_chat_completions: formData.disable_chat_completions || false,
     system_one_noul_jev_form: formData.system_one_noul_jev_form ?? true,
     responses_websocket_enabled: formData.responses_websocket_enabled || false,
+    responses_compact_enabled: formData.responses_compact_enabled ?? false,
     message_threads_enabled:
       ([14, 59].includes(formData.type) && formData.message_threads_enabled) ||
       false,

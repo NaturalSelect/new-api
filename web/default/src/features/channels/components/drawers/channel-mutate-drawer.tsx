@@ -232,6 +232,7 @@ function hasAdvancedSettingsValues(values: ChannelFormValues): boolean {
     values.disable_chat_completions ||
     values.system_one_noul_jev_form === false ||
     values.responses_websocket_enabled ||
+    values.responses_compact_enabled ||
     values.message_threads_enabled ||
     values.responses_previous_response_enabled ||
     values.claude_beta_query ||
@@ -3455,6 +3456,31 @@ export function ChannelMutateDrawer({
                                 <FormDescription>
                                   {t(
                                     'Use an upstream WebSocket for /v1/responses WebSocket sessions. When off, requests go over HTTP and generate=false warmups are rejected (OpenAI-compatible and Codex channels only)'
+                                  )}
+                                </FormDescription>
+                              </div>
+                              <FormControl>
+                                <Switch
+                                  checked={field.value}
+                                  onCheckedChange={field.onChange}
+                                />
+                              </FormControl>
+                            </FormItem>
+                          )}
+                        />
+
+                        <FormField
+                          control={form.control}
+                          name='responses_compact_enabled'
+                          render={({ field }) => (
+                            <FormItem className='flex items-center justify-between px-4 py-3'>
+                              <div className='flex flex-col gap-0.5'>
+                                <FormLabel>
+                                  {t('Enable Responses Compact')}
+                                </FormLabel>
+                                <FormDescription>
+                                  {t(
+                                    'Enable only if the upstream supports /v1/responses/compact. You still need to configure the corresponding model with the -openai-compact suffix.'
                                   )}
                                 </FormDescription>
                               </div>

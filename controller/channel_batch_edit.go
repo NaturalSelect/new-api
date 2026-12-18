@@ -41,6 +41,7 @@ type ChannelBatchEdit struct {
 	PassThroughBodyEnabled *bool   `json:"pass_through_body_enabled"`
 	ForceFormat            *bool   `json:"force_format"`
 
+	ResponsesCompactEnabled          *bool `json:"responses_compact_enabled"`
 	ResponsesWebSocketEnabled        *bool `json:"responses_websocket_enabled"`
 	ResponsesPreviousResponseEnabled *bool `json:"responses_previous_response_enabled"`
 	MessageThreadsEnabled            *bool `json:"message_threads_enabled"`
@@ -157,6 +158,7 @@ func buildChannelBatchEditParams(req *ChannelBatchEdit) (model.ChannelBatchEditP
 		ThinkingToContent:         req.ThinkingToContent,
 		PassThroughBodyEnabled:    req.PassThroughBodyEnabled,
 		ForceFormat:               req.ForceFormat,
+		ResponsesCompactEnabled:   req.ResponsesCompactEnabled,
 		ResponsesWebSocketEnabled: req.ResponsesWebSocketEnabled,
 		CodexDisguise:             req.CodexDisguise,
 		ClaudeCodeDisguiseMode:    req.ClaudeCodeDisguiseMode,

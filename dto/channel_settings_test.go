@@ -37,6 +37,18 @@ func TestIsSystemOneNoulJevForm(t *testing.T) {
 	})
 }
 
+func TestResponsesCompactEnabledDefaultsToOff(t *testing.T) {
+	for raw, enabled := range map[string]bool{
+		`{}`:                                  false,
+		`{"responses_compact_enabled":false}`: false,
+		`{"responses_compact_enabled":true}`:  true,
+	} {
+		var settings ChannelSettings
+		assert.NoError(t, common.UnmarshalJsonStr(raw, &settings))
+		assert.Equal(t, enabled, settings.ResponsesCompactEnabled)
+	}
+}
+
 func TestResponsesWebSocketEnabledDefaultsToOff(t *testing.T) {
 	t.Run("absent in JSON is off", func(t *testing.T) {
 		var s ChannelSettings

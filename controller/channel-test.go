@@ -90,6 +90,29 @@ func resolveChannelTestUserID(c *gin.Context) (int, error) {
 	return rootUser.Id, nil
 }
 
+func defaultChannelTestModel(channel *model.Channel, automatic bool) string {
+	if channel.TestModel != nil && *channel.TestModel != "" {
+		name := strings.TrimSpace(*channel.TestModel)
+		if automatic && strings.HasSuffix(name, ratio_setting.CompactModelSuffix) && !channel.AllowsResponsesCompact() {
+			return ""
+		}
+		return name
+	}
+	if channel.Models == "" {
+		return "gpt-4o-mini"
+	}
+	var models []string
+	if automatic {
+		models = channel.GetRoutableModels()
+	} else {
+		models = channel.GetModels()
+	}
+	if len(models) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(models[0])
+}
+
 func testChannel(channel *model.Channel, testUserID int, testModel string, endpointType string, isStream bool) testResult {
 	tik := time.Now()
 	var unsupportedTestChannelTypes = []int{
@@ -112,17 +135,7 @@ func testChannel(channel *model.Channel, testUserID int, testModel string, endpo
 
 	testModel = strings.TrimSpace(testModel)
 	if testModel == "" {
-		if channel.TestModel != nil && *channel.TestModel != "" {
-			testModel = strings.TrimSpace(*channel.TestModel)
-		} else {
-			models := channel.GetModels()
-			if len(models) > 0 {
-				testModel = strings.TrimSpace(models[0])
-			}
-			if testModel == "" {
-				testModel = "gpt-4o-mini"
-			}
-		}
+		testModel = defaultChannelTestModel(channel, false)
 	}
 
 	endpointType = normalizeChannelTestEndpoint(channel, testModel, endpointType)
@@ -171,6 +184,7 @@ func testChannel(channel *model.Channel, testUserID int, testModel string, endpo
 		requestPath = strings.Replace(requestPath, ":generateContent", ":streamGenerateContent", 1)
 	}
 	if strings.HasPrefix(requestPath, "/v1/responses/compact") {
+		isStream = false
 		testModel = ratio_setting.WithCompactModelSuffix(testModel)
 	}
 
@@ -299,9 +313,7 @@ func testChannel(channel *model.Channel, testUserID int, testModel string, endpo
 	request.SetModelName(testModel)
 
 	apiType, _ := common.ChannelType2APIType(channel.Type)
-	if info.RelayMode == relayconstant.RelayModeResponsesCompact &&
-		apiType != constant.APITypeOpenAI &&
-		apiType != constant.APITypeCodex {
+	if info.RelayMode == relayconstant.RelayModeResponsesCompact && !common.APISupportsResponsesCompact(apiType) {
 		return testResult{
 			context:     c,
 			localErr:    fmt.Errorf("responses compaction test only supports openai/codex channels, got api type %d", apiType),
@@ -1041,8 +1053,12 @@ func testAllChannels(notify bool, isAutomatic bool) error {
 				continue
 			}
 
+			testModel := defaultChannelTestModel(channel, isAutomatic)
+			if testModel == "" {
+				continue
+			}
 			tik := time.Now()
-			result := testChannel(channel, testUserID, "", "", shouldUseStreamForAutomaticChannelTest(channel))
+			result := testChannel(channel, testUserID, testModel, "", shouldUseStreamForAutomaticChannelTest(channel))
 			tok := time.Now()
 			milliseconds := tok.Sub(tik).Milliseconds()
 

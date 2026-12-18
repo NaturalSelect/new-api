@@ -321,7 +321,7 @@ func migrateDB() error {
 			return err
 		}
 	}
-	return nil
+	return migrateResponsesCompactAbilities()
 }
 
 func migrateDBFast() error {

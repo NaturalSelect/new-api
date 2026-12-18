@@ -97,6 +97,7 @@ const TAB_FIELDS: Record<TabKey, BatchEditFieldKey[]> = {
     'thinkingToContent',
     'passThroughBody',
     'responsesWebSocket',
+    'responsesCompact',
     'responsesPreviousResponse',
     'requestCompression',
   ],
@@ -172,6 +173,7 @@ function FieldRow(props: FieldRowProps) {
 }
 
 function SwitchValue(props: {
+  ariaLabel?: string
   checked: boolean
   onChange: (checked: boolean) => void
   disabled: boolean
@@ -180,6 +182,7 @@ function SwitchValue(props: {
   return (
     <div className='flex items-center gap-2'>
       <Switch
+        aria-label={props.ariaLabel}
         checked={props.checked}
         onCheckedChange={props.onChange}
         disabled={props.disabled}
@@ -598,6 +601,23 @@ export function BatchEditChannelsDialog({
                 {hint(
                   t(
                     'Use an upstream WebSocket for /v1/responses WebSocket sessions. When off, requests go over HTTP and generate=false warmups are rejected (OpenAI-compatible and Codex channels only)'
+                  )
+                )}
+              </>
+            )}
+            {row(
+              'responsesCompact',
+              t('Enable Responses Compact'),
+              <>
+                <SwitchValue
+                  ariaLabel={t('Enable Responses Compact')}
+                  checked={values.responsesCompactEnabled}
+                  onChange={(v) => setValue('responsesCompactEnabled', v)}
+                  disabled={isSaving}
+                />
+                {hint(
+                  t(
+                    'Enable only if the upstream supports /v1/responses/compact. You still need to configure the corresponding model with the -openai-compact suffix.'
                   )
                 )}
               </>

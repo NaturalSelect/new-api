@@ -77,6 +77,7 @@ export type BatchEditValues = {
   thinkingToContent: boolean
   passThroughBody: boolean
   responsesWebSocketEnabled: boolean
+  responsesCompactEnabled: boolean
   responsesPreviousResponseEnabled: boolean
   requestCompressionAlgorithm: RequestCompressionAlgorithm | ''
   requestCompressionLevel?: number
@@ -113,6 +114,7 @@ export const DEFAULT_BATCH_EDIT_VALUES: BatchEditValues = {
   thinkingToContent: false,
   passThroughBody: false,
   responsesWebSocketEnabled: false,
+  responsesCompactEnabled: false,
   responsesPreviousResponseEnabled: false,
   requestCompressionAlgorithm: '',
   requestCompressionLevel: undefined,
@@ -150,6 +152,7 @@ export const ALL_BATCH_FIELDS_OFF: BatchEditEnabled = {
   thinkingToContent: false,
   passThroughBody: false,
   responsesWebSocket: false,
+  responsesCompact: false,
   responsesPreviousResponse: false,
   requestCompression: false,
   forceFormat: false,
@@ -305,6 +308,9 @@ export function buildBatchEditParams(
   }
   if (on('responsesWebSocket')) {
     params.responses_websocket_enabled = values.responsesWebSocketEnabled
+  }
+  if (on('responsesCompact')) {
+    params.responses_compact_enabled = values.responsesCompactEnabled
   }
   if (on('responsesPreviousResponse')) {
     params.responses_previous_response_enabled =

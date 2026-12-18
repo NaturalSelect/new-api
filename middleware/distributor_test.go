@@ -5,16 +5,21 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/model"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestIsEasterEggEligiblePath(t *testing.T) {
@@ -76,6 +81,75 @@ func newTypeSafeModelContext(t *testing.T, path, contentType string, body []byte
 	c.Request = httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
 	c.Request.Header.Set("Content-Type", contentType)
 	return c
+}
+
+func TestDistributeResponsesCompact(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	defer sqlDB.Close()
+	previousDB, previousCache := model.DB, common.MemoryCacheEnabled
+	t.Cleanup(func() { model.DB, common.MemoryCacheEnabled = previousDB, previousCache })
+	model.DB, common.MemoryCacheEnabled = db, false
+	model.InitCol()
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}))
+	channel := &model.Channel{Type: constant.ChannelTypeOpenAI, Key: "test", Status: common.ChannelStatusEnabled, Group: "default", Models: "gpt,gpt-openai-compact"}
+	require.NoError(t, channel.Insert())
+	affinity := operation_setting.GetChannelAffinitySetting()
+	original := *affinity
+	affinity.Enabled = true
+	affinity.Rules = []operation_setting.ChannelAffinityRule{{
+		Name: t.Name(), IncludeRuleName: true, ModelRegex: []string{"^gpt-openai-compact$"},
+		KeySources: []operation_setting.ChannelAffinityKeySource{{Type: "request_header", Key: "X-Session"}},
+	}}
+	t.Cleanup(func() {
+		_, _ = service.ClearChannelAffinityCacheByRuleName(t.Name())
+		*affinity = original
+	})
+	distribute := func(path string, force bool) *gin.Context {
+		c := newTypeSafeModelContext(t, path, "application/json", []byte(`{"model":"gpt"}`))
+		defer common.CleanupBodyStorage(c)
+		c.Request.Header.Set("X-Session", "compact-test")
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+		if force {
+			common.SetContextKey(c, constant.ContextKeyTokenSpecificChannelId, strconv.Itoa(channel.Id))
+		}
+		Distribute()(c)
+		return c
+	}
+	const compact = "/v1/responses/compact"
+	require.Equal(t, http.StatusForbidden, distribute(compact, true).Writer.Status())
+	require.Equal(t, http.StatusServiceUnavailable, distribute(compact, false).Writer.Status())
+	require.Equal(t, channel.Id, common.GetContextKeyInt(distribute("/v1/responses", false), constant.ContextKeyChannelId))
+	_, err = model.BatchEditChannels([]int{channel.Id}, model.ChannelBatchEditParams{ResponsesCompactEnabled: common.GetPointer(true)})
+	require.NoError(t, err)
+	for _, force := range []bool{false, true} {
+		c := distribute(compact, force)
+		require.Equal(t, channel.Id, common.GetContextKeyInt(c, constant.ContextKeyChannelId))
+		require.Equal(t, "gpt-openai-compact", common.GetContextKeyString(c, constant.ContextKeyOriginalModel))
+	}
+	fallback := &model.Channel{Type: channel.Type, Key: "fallback", Status: channel.Status, Group: channel.Group, Models: channel.Models}
+	require.NoError(t, fallback.Insert())
+	_, err = model.BatchEditChannels([]int{fallback.Id}, model.ChannelBatchEditParams{ResponsesCompactEnabled: common.GetPointer(true)})
+	require.NoError(t, err)
+	_, err = model.BatchEditChannels([]int{channel.Id}, model.ChannelBatchEditParams{ResponsesCompactEnabled: common.GetPointer(false)})
+	require.NoError(t, err)
+	ctx := newTypeSafeModelContext(t, compact, "application/json", nil)
+	ctx.Request.Header.Set("X-Session", "compact-test")
+	preferred, found := service.GetPreferredChannelByAffinity(ctx, "gpt-openai-compact", "default")
+	require.True(t, found)
+	require.Equal(t, channel.Id, preferred)
+	require.Equal(t, fallback.Id, common.GetContextKeyInt(distribute(compact, false), constant.ContextKeyChannelId))
+	common.SetContextKey(ctx, constant.ContextKeyUserGroup, "default")
+	selected, group, err := service.CacheGetRandomSatisfiedChannel(&service.RetryParam{
+		Ctx: ctx, ModelName: "gpt-openai-compact", TokenGroup: "auto", Retry: common.GetPointer(1),
+	})
+	require.NoError(t, err)
+	require.Equal(t, "default", group)
+	require.NotNil(t, selected)
+	require.Equal(t, fallback.Id, selected.Id)
 }
 
 func TestDeepSeekFetchModelRouting(t *testing.T) {

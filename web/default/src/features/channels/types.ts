@@ -92,6 +92,7 @@ export interface ChannelSettings {
   disable_chat_completions?: boolean
   system_one_noul_jev_form?: boolean
   responses_websocket_enabled?: boolean
+  responses_compact_enabled?: boolean
   message_threads_enabled?: boolean
   responses_previous_response_enabled?: boolean
   request_compression_algorithm?: string
@@ -354,6 +355,7 @@ export interface BatchEditChannelsParams {
   thinking_to_content?: boolean
   pass_through_body_enabled?: boolean
   responses_websocket_enabled?: boolean
+  responses_compact_enabled?: boolean
   responses_previous_response_enabled?: boolean
   message_threads_enabled?: boolean
   request_compression_algorithm?: string
@@ -389,6 +391,7 @@ export type BatchEditFieldKey =
   | 'thinkingToContent'
   | 'passThroughBody'
   | 'responsesWebSocket'
+  | 'responsesCompact'
   | 'responsesPreviousResponse'
   | 'requestCompression'
   | 'forceFormat'

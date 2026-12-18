@@ -103,6 +103,31 @@ func runResponsesHelperForInfo(t *testing.T, userID int, channelType int, upstre
 	return info, ResponsesHelper(c, info)
 }
 
+func TestResponsesCompactRequiresChannelOptIn(t *testing.T) {
+	service.InitHttpClient()
+	upstream, url := startResponsesUpstream(t, http.StatusBadRequest)
+	c := newResponsesRequest(1, responsesFirstBody)
+	c.Request.URL.Path = "/v1/responses/compact"
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, url)
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "gpt-openai-compact")
+	info := relaycommon.GenRelayInfoResponsesCompaction(c, &dto.OpenAIResponsesCompactionRequest{Model: "gpt"})
+	apiErr := ResponsesHelper(c, info)
+	require.NotNil(t, apiErr)
+	require.Equal(t, types.ErrorCodeResponsesCompactDisabled, apiErr.GetErrorCode())
+	require.Equal(t, http.StatusForbidden, apiErr.StatusCode)
+	require.True(t, types.IsSkipRetryError(apiErr))
+	require.False(t, types.IsChannelError(apiErr))
+	require.Empty(t, upstream.bodies)
+
+	common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{ResponsesCompactEnabled: true})
+	apiErr = ResponsesHelper(c, info)
+	require.NotNil(t, apiErr)
+	require.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+	require.Len(t, upstream.bodies, 1)
+	require.Equal(t, "gpt", gjson.Get(upstream.bodies[0], "model").String())
+}
+
 func TestResponsesHelperSendsOnlyNewInputToTheChannelHoldingTheResponse(t *testing.T) {
 	const userID = 7461
 	completeResponseOnChannel(t, userID, 12, "sk-a")

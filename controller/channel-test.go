@@ -567,8 +567,15 @@ func testChannel(channel *model.Channel, testUserID int, testModel string, endpo
 	}
 	info.SetEstimatePromptTokens(usage.PromptTokens)
 
-	priceData.ModelRatio = info.EffectiveModelRatio()
-	quota, tieredResult := settleTestQuota(info, priceData, usage)
+	pricing := info.TokenPricing()
+	priceData = pricing.Effective(priceData)
+	var quota int
+	var tieredResult *billingexpr.TieredResult
+	if pricing.Tier.Uniform() {
+		quota, tieredResult = settleTestQuota(info, priceData, usage)
+	} else {
+		quota = service.CalculateTextQuota(c, info, usage)
+	}
 	tok := time.Now()
 	milliseconds := tok.Sub(tik).Milliseconds()
 	consumedTime := float64(milliseconds) / 1000.0

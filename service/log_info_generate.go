@@ -45,17 +45,19 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	other["model_price"] = modelPrice
 	other["user_group_ratio"] = userGroupRatio
 	other["frt"] = float64(relayInfo.FirstResponseTime.UnixMilli() - relayInfo.StartTime.UnixMilli())
-	speedRatio, tierRatio := relayInfo.TokenPriceRatios()
+	pricing := relayInfo.TokenPricing()
 	if relayInfo.UpstreamSpeed != "" {
 		other["speed"] = relayInfo.UpstreamSpeed
-		if speedRatio != 1 {
-			other["speed_ratio"] = speedRatio
+		if pricing.Speed != 1 {
+			other["speed_ratio"] = pricing.Speed
 		}
 	}
 	if relayInfo.UpstreamServiceTier != "" {
 		other["service_tier"] = relayInfo.UpstreamServiceTier
-		if tierRatio != 1 {
-			other["service_tier_ratio"] = tierRatio
+		if !pricing.Tier.Uniform() {
+			other["service_tier_ratios"] = pricing.Tier
+		} else if pricing.Tier.Input != 1 {
+			other["service_tier_ratio"] = pricing.Tier.Input
 		}
 	}
 	if relayInfo.ReasoningEffort != "" {
@@ -260,12 +262,26 @@ func appendFinalRequestFormat(relayInfo *relaycommon.RelayInfo, other map[string
 	}
 }
 
+func appendAudioInputs(other map[string]any, relayInfo *relaycommon.RelayInfo, in dto.InputTokenDetails) {
+	if _, split := other["service_tier_ratios"]; split {
+		price := relayInfo.TokenPricing().Effective(relayInfo.PriceData)
+		in = splitAudioInputs(in)
+		other["cache_tokens"] = in.CachedTokens
+		other["cache_ratio"] = price.CacheRatio
+		if in.CachedCreationTokens > 0 {
+			other["cache_creation_tokens"] = in.CachedCreationTokens
+			other["cache_creation_ratio"] = price.CacheCreationRatio
+		}
+	}
+	other["audio_input"] = in.AudioTokens
+	other["text_input"] = in.TextTokens
+}
+
 func GenerateWssOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.RealtimeUsage, modelRatio, groupRatio, completionRatio, audioRatio, audioCompletionRatio, modelPrice, userGroupRatio float64) map[string]interface{} {
 	info := GenerateTextOtherInfo(ctx, relayInfo, modelRatio, groupRatio, completionRatio, 0, 0.0, modelPrice, userGroupRatio)
 	info["ws"] = true
-	info["audio_input"] = usage.InputTokenDetails.AudioTokens
+	appendAudioInputs(info, relayInfo, usage.InputTokenDetails)
 	info["audio_output"] = usage.OutputTokenDetails.AudioTokens
-	info["text_input"] = usage.InputTokenDetails.TextTokens
 	info["text_output"] = usage.OutputTokenDetails.TextTokens
 	info["audio_ratio"] = audioRatio
 	info["audio_completion_ratio"] = audioCompletionRatio
@@ -275,9 +291,8 @@ func GenerateWssOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 func GenerateAudioOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, modelRatio, groupRatio, completionRatio, audioRatio, audioCompletionRatio, modelPrice, userGroupRatio float64) map[string]interface{} {
 	info := GenerateTextOtherInfo(ctx, relayInfo, modelRatio, groupRatio, completionRatio, 0, 0.0, modelPrice, userGroupRatio)
 	info["audio"] = true
-	info["audio_input"] = usage.PromptTokensDetails.AudioTokens
+	appendAudioInputs(info, relayInfo, usage.PromptTokensDetails)
 	info["audio_output"] = usage.CompletionTokenDetails.AudioTokens
-	info["text_input"] = usage.PromptTokensDetails.TextTokens
 	info["text_output"] = usage.CompletionTokenDetails.TextTokens
 	info["audio_ratio"] = audioRatio
 	info["audio_completion_ratio"] = audioCompletionRatio

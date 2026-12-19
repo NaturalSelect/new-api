@@ -136,7 +136,7 @@ func GetOptions(c *gin.Context) {
 			strings.HasSuffix(k, "Key") ||
 			strings.HasSuffix(k, "secret") ||
 			strings.HasSuffix(k, "api_key")
-		if isSensitiveKey {
+		if isSensitiveKey || k == ratio_setting.ServiceTierSyncOption {
 			continue
 		}
 		options = append(options, &model.Option{
@@ -293,6 +293,9 @@ func UpdateOption(c *gin.Context) {
 			})
 			return
 		}
+	case ratio_setting.ServiceTierSyncOption:
+		common.ApiErrorMsg(c, "请通过上游价格同步修改服务档位同步设置")
+		return
 	case "ServiceTierRatio":
 		_, err = ratio_setting.ParseServiceTierRates(option.Value.(string))
 		if err != nil {

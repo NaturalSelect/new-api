@@ -29,6 +29,14 @@ import {
   serviceTierRatioSchema,
   validateServiceTierInput,
 } from './system-settings/models/service-tier-ratio'
+import {
+  hasTierChange,
+  parseTierModels,
+  tierSource,
+  tierSyncUpdate,
+  type TierPreviewRequest,
+  type TierRow,
+} from './system-settings/models/service-tier-sync-helpers'
 import { formatServiceTiers } from './usage-logs/lib/format'
 
 describe('ServiceTierRatio', () => {
@@ -48,6 +56,37 @@ describe('ServiceTierRatio', () => {
     )
     assert.equal(serviceTierRatioSchema.parse('{}'), '{}')
     assert.equal(serviceTierRatioSchema.parse([]), '{}')
+  })
+
+  test('preserves numeric and component rules when switching editors', () => {
+    const config = {
+      '*': { flex: 0.5, standard: { input: 1 } },
+      'gpt-5*': {
+        priority: { input: 2, output: 3, cache_read: 0.25, cache_write: 4 },
+      },
+    }
+    const result = validateServiceTierInput(JSON.stringify(config))
+    assert.ok('rows' in result)
+    assert.deepEqual(
+      JSON.parse(serviceTierRatioSchema.parse(result.rows)),
+      config
+    )
+    result.rows[2].output = ''
+    result.rows[2].cache_read = '0.5'
+    assert.deepEqual(
+      JSON.parse(serviceTierRatioSchema.parse(result.rows))['gpt-5*'].priority,
+      {
+        input: 2,
+        cache_read: 0.5,
+        cache_write: 4,
+      }
+    )
+    for (const field of ['output', 'cache_read', 'cache_write']) {
+      const invalid = validateServiceTierInput([
+        { ...result.rows[2], [field]: '0' },
+      ])
+      assert.ok('error' in invalid && invalid.field === field)
+    }
   })
 
   test('rejects invalid maps, wildcard tiers and nonpositive or nonnumeric ratios', () => {
@@ -75,6 +114,13 @@ describe('ServiceTierRatio', () => {
       '{"*":{"a":0}}',
       '{"*":{"a":-1}}',
       '{"*":{"a":1e400}}',
+      '{"*":{"a":{"output":1}}}',
+      '{"*":{"a":{"input":0}}}',
+      '{"*":{"a":{"input":"2"}}}',
+      '{"*":{"a":{"input":1,"output":null}}}',
+      '{"*":{"a":{"input":1,"cache_read":-1}}}',
+      '{"*":{"a":{"input":1,"cache_write":1e400}}}',
+      '{"*":{"a":{"input":1,"unknown":2}}}',
     ]) {
       assert.equal(
         serviceTierRatioSchema.safeParse(value).success,
@@ -99,6 +145,86 @@ describe('ServiceTierRatio', () => {
         false
       )
     }
+  })
+})
+
+describe('service tier sync', () => {
+  const row: TierRow = {
+    model: 'gpt-5',
+    tier: 'flex',
+    manual: false,
+    local: null,
+    upstream: 0.5,
+  }
+  const preview: TierPreviewRequest = {
+    source: 'newapi',
+    channel_id: 7,
+    models: [row.model],
+  }
+
+  test('accepts up to 50 distinct exact names and only includes positive New API channel IDs', () => {
+    assert.deepEqual(parseTierModels(' a/b, c\r\na/b, '), ['a/b', 'c'])
+    const many = Array.from({ length: 50 }, (_, i) => `model-${i}`)
+    assert.deepEqual(parseTierModels(many.join(',')), many)
+    for (const text of [
+      ',\n ',
+      'x*',
+      '*',
+      'a,b?',
+      [...many, 'more'].join(','),
+    ]) {
+      assert.equal(parseTierModels(text), null)
+    }
+    assert.deepEqual(tierSource('openai', 7), { source: 'openai' })
+    assert.deepEqual(tierSource('openrouter', 7), { source: 'openrouter' })
+    assert.deepEqual(tierSource('newapi', 7), {
+      source: 'newapi',
+      channel_id: 7,
+    })
+    for (const id of [undefined, 0, -1, 1.5])
+      assert.equal(tierSource('newapi', id), null)
+  })
+
+  test('compares effective values, including the input fallback', () => {
+    assert.ok(hasTierChange(row))
+    assert.equal(
+      hasTierChange({ ...row, local: { input: 0.5, output: 0.5 } }),
+      false
+    )
+    assert.ok(hasTierChange({ ...row, local: { input: 0.5, cache_write: 1 } }))
+  })
+
+  test('only applies checked upstream rates and leaves schedules unchanged by default', () => {
+    const manual = { ...row, manual: true, tier: 'scale' }
+    const priority = {
+      ...row,
+      tier: 'priority',
+      upstream: { input: 2, output: 3 },
+    }
+    const selected = [row, manual, priority]
+    const rates = { 'gpt-5': { flex: 0.5, priority: priority.upstream } }
+    assert.equal(tierSyncUpdate(preview, [manual], 24), null)
+    assert.equal(tierSyncUpdate(preview, [{ ...row, upstream: 0 }], null), null)
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(tierSyncUpdate(preview, selected, null))),
+      { rates }
+    )
+    for (const interval_hours of [1, 168]) {
+      assert.deepEqual(
+        tierSyncUpdate(preview, selected, interval_hours)?.schedule,
+        {
+          source: 'newapi',
+          channel_id: 7,
+          interval_hours,
+          pairs: [
+            { model: 'gpt-5', tier: 'flex' },
+            { model: 'gpt-5', tier: 'priority' },
+          ],
+        }
+      )
+    }
+    for (const hours of [NaN, 0, 1.25, 169])
+      assert.equal(tierSyncUpdate(preview, selected, hours), null)
   })
 })
 
@@ -188,6 +314,33 @@ describe('usage log tier badges', () => {
       'custom'
     )
     assert.deepEqual(formatServiceTiers(null, t), [])
+  })
+  test('shows four component rates instead of a scalar and honors requested and mixed tiers', () => {
+    const log = {
+      requested_service_tier: 'fast',
+      service_tier: 'default',
+      service_tier_ratio: 9,
+      service_tier_ratios: {
+        input: 2,
+        output: 3,
+        cache_read: 0.25,
+        cache_write: 4,
+      },
+    }
+    const [badge] = formatServiceTiers(log, t)
+    assert.equal(
+      badge.label,
+      'Request: Fast · Billing: Standard · Input 2× · Output 3× · Cache Read 0.25× · Cache Write 4×'
+    )
+    assert.ok(
+      formatServiceTiers({ ...log, requested_service_tier: 'default' }, t)[0]
+        .showInTable
+    )
+    const [mixed] = formatServiceTiers({ ...log, service_tier_mixed: true }, t)
+    assert.equal(
+      mixed.label,
+      'Request: Fast · Billing: Multiple tiers (Realtime)'
+    )
   })
   test('does not imply one rate for a mixed Realtime session', () => {
     const [custom] = formatServiceTiers(

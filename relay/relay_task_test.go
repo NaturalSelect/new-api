@@ -40,7 +40,7 @@ func TestDoubaoTaskServiceTierSubmit(t *testing.T) {
 	service.InitHttpClient()
 	// NOTE: The video input discount reduces 2300 to 1400 before service tier pricing.
 	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"doubao-seedance-2-0-260128":0.0046}`))
-	rates, err := ratio_setting.ParseServiceTierRates(`{"mapped-model":{"flex":0.58,"express":1.5}}`)
+	rates, err := ratio_setting.ParseServiceTierRates(`{"mapped-model":{"flex":0.58,"express":1.5,"burst":{"input":2,"output":3}}}`)
 	require.NoError(t, err)
 	for i, tc := range []struct {
 		name     string
@@ -52,6 +52,7 @@ func TestDoubaoTaskServiceTierSubmit(t *testing.T) {
 		{"preserve request", constant.ChannelTypeDoubaoVideo, `{"id":"up"}`, "flex", 812},
 		{"replace request", constant.ChannelTypeVolcEngine, `{"id":"up","service_tier":"express"}`, "express", 2100},
 		{"unconfigured tier", constant.ChannelTypeDoubaoVideo, `{"id":"up","service_tier":"default"}`, "default", 1400},
+		{"single base uses input", constant.ChannelTypeDoubaoVideo, `{"id":"up","service_tier":"burst"}`, "burst", 2800},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -63,6 +63,21 @@ func TestModelPriceHelperOpenAIServiceTier(t *testing.T) {
 	}
 }
 
+func TestServiceTierSplitPreconsume(t *testing.T) {
+	saved := ratio_setting.ModelRatio2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(saved)) })
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"split":0.5}`))
+	rates, err := ratio_setting.ParseServiceTierRates(`{"split":{"burst":{"input":2,"output":5}}}`)
+	require.NoError(t, err)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	common.SetContextKey(ctx, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{AllowServiceTier: true})
+	info := &relaycommon.RelayInfo{OriginModelName: "split", UsingGroup: "default", Request: &dto.OpenAIResponsesRequest{ServiceTier: "burst"}, ServiceTierRates: rates}
+	price, err := ModelPriceHelper(ctx, info, 10, &types.TokenCountMeta{MaxTokens: 100})
+	require.NoError(t, err)
+	require.Equal(t, max(10, common.PreConsumedQuota)+250, price.QuotaToPreConsume)
+	require.Equal(t, 0.5, info.PriceData.ModelRatio)
+}
+
 func TestServiceTierPricingPreview(t *testing.T) {
 	saved := ratio_setting.ServiceTierRatio2JSONString()
 	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateServiceTierRatioByJSONString(saved)) })

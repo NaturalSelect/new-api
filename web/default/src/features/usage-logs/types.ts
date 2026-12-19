@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 /**
  * Type definitions for usage logs
  */
+import type { ServiceTierComponents } from '@/features/pricing/lib/service-tier'
 import type { UsageLog } from './data/schema'
 
 // ============================================================================
@@ -150,6 +151,7 @@ export interface LogOtherData {
   service_tier?: string
   service_tier_mixed?: boolean
   service_tier_ratio?: number
+  service_tier_ratios?: ServiceTierComponents
   speed?: 'fast' | 'standard'
   speed_ratio?: number
   reasoning_effort?: string

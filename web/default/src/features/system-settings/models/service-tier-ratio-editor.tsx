@@ -35,7 +35,8 @@ import {
   validateServiceTierInput,
 } from './service-tier-ratio'
 
-const example = '{"gpt-5*":{"flex":0.5},"*":{"scale":2}}'
+const example =
+  '{"gpt-5*":{"flex":0.5,"priority":{"input":2,"output":1.5,"cache_read":1,"cache_write":2}}}'
 
 type EditorProps = {
   visual: boolean
@@ -55,7 +56,10 @@ export function ServiceTierRatioEditor({ inputRef, ...props }: EditorProps) {
   const fields = [
     { key: 'model', label: t('Model pattern'), placeholder: 'gpt-5*' },
     { key: 'tier', label: t('Service tier'), placeholder: 'flex' },
-    { key: 'ratio', label: t('Multiplier'), placeholder: '0.5' },
+    { key: 'ratio', label: t('Input'), placeholder: '0.5' },
+    { key: 'output', label: t('Output') },
+    { key: 'cache_read', label: t('Cache Read') },
+    { key: 'cache_write', label: t('Cache Write') },
   ] as const
 
   return (
@@ -66,7 +70,10 @@ export function ServiceTierRatioEditor({ inputRef, ...props }: EditorProps) {
           'Model matching order: exact name, longest prefix ending in *, then *. Service tiers must match exactly.'
         )}{' '}
         {t(
-          'With {}, OpenAI and Codex keep their built-in prices. Other channels require an explicit rule.'
+          'Manual rules take precedence over synced ratios, then built-in prices.'
+        )}{' '}
+        {t(
+          'A number applies to all components. For separate multipliers, input is required and blank fields use its value.'
         )}{' '}
         {t(
           'These multipliers apply to token pricing and Doubao video tasks, including fixed-price videos. They do not apply to fixed-price text or audio, tool fees, or billing expressions. Claude speed is independent.'
@@ -77,8 +84,13 @@ export function ServiceTierRatioEditor({ inputRef, ...props }: EditorProps) {
       {props.visual && rows ? (
         <FieldGroup>
           {rows.map((row, index) => (
-            <FieldGroup key={index} className='gap-3 sm:flex-row sm:items-end'>
-              {fields.map(({ key, label, placeholder }) => {
+            <FieldGroup
+              key={index}
+              className='grid grid-cols-2 items-end gap-3 md:grid-cols-3 xl:grid-cols-[2fr_1fr_1fr_1fr_1fr_1fr_auto]'
+            >
+              {fields.map((field) => {
+                const { key, label } = field
+                const numeric = key !== 'model' && key !== 'tier'
                 const inputId = `${id}-${index}-${key}`
                 const invalid = error?.index === index && error.field === key
                 return (
@@ -87,10 +99,12 @@ export function ServiceTierRatioEditor({ inputRef, ...props }: EditorProps) {
                     <Input
                       id={inputId}
                       ref={invalid ? inputRef : undefined}
-                      type={key === 'ratio' ? 'number' : 'text'}
-                      step={key === 'ratio' ? 'any' : undefined}
-                      placeholder={placeholder}
-                      value={row[key]}
+                      type={numeric ? 'number' : 'text'}
+                      step={numeric ? 'any' : undefined}
+                      placeholder={
+                        'placeholder' in field ? field.placeholder : row.ratio
+                      }
+                      value={row[key] ?? ''}
                       aria-invalid={invalid}
                       aria-describedby={invalid ? `${id}-error` : undefined}
                       onChange={(event) => {

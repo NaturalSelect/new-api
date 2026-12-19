@@ -48,13 +48,7 @@ func (b *RealtimeBilling) Consume(info *relaycommon.RelayInfo, usage *dto.Realti
 		return nil
 	}
 
-	quota := calculateAudioQuota(QuotaInfo{
-		InputDetails:  TokenDetails{TextTokens: tier.InputTokenDetails.TextTokens, AudioTokens: tier.InputTokenDetails.AudioTokens},
-		OutputDetails: TokenDetails{TextTokens: tier.OutputTokenDetails.TextTokens, AudioTokens: tier.OutputTokenDetails.AudioTokens},
-		ModelName:     info.UpstreamModelName,
-		ModelRatio:    info.EffectiveModelRatio(),
-		GroupRatio:    info.PriceData.GroupRatioInfo.GroupRatio,
-	})
+	quota := calculateAudioQuota(audioPrices(info, info.UpstreamModelName), info.TokenPricing(), tier.InputTokenDetails, tier.OutputTokenDetails)
 	b.quota += quota - tier.quota
 	tier.quota = quota
 
@@ -118,6 +112,7 @@ func (b *RealtimeBilling) applyLogTier(other map[string]any) {
 		other["service_tier"] = "mixed"
 		other["service_tier_mixed"] = true
 		delete(other, "service_tier_ratio")
+		delete(other, "service_tier_ratios")
 		delete(other, "model_ratio")
 	}
 }

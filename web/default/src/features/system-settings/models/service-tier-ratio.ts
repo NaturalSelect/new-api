@@ -17,11 +17,18 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import * as z from 'zod'
+import {
+  serviceTierRateSchema,
+  type ServiceTierRates,
+} from '@/features/pricing/lib/service-tier'
 
-const ruleSchema = z.object({
+const ruleSchema = z.strictObject({
   model: z.string(),
   tier: z.string(),
   ratio: z.string(),
+  output: z.string().optional(),
+  cache_read: z.string().optional(),
+  cache_write: z.string().optional(),
 })
 
 type Rule = z.infer<typeof ruleSchema>
@@ -60,13 +67,32 @@ export function validateServiceTierInput(
       if (!isMap(tiers) || !Object.keys(tiers).length)
         return { error: invalidMap }
       for (const [tier, ratio] of Object.entries(tiers)) {
-        if (typeof ratio !== 'number') return { error: invalidRatio }
-        rows.push({ model, tier, ratio: String(ratio) })
+        const parsed = serviceTierRateSchema.safeParse(ratio)
+        if (!parsed.success) {
+          return {
+            error: isMap(ratio)
+              ? 'Use a positive input multiplier and only positive output, cache_read or cache_write overrides.'
+              : invalidRatio,
+          }
+        }
+        const rate = parsed.data
+        if (typeof rate === 'number') {
+          rows.push({ model, tier, ratio: String(rate) })
+        } else {
+          rows.push({
+            model,
+            tier,
+            ratio: String(rate.input),
+            output: String(rate.output ?? ''),
+            cache_read: String(rate.cache_read ?? ''),
+            cache_write: String(rate.cache_write ?? ''),
+          })
+        }
       }
     }
   }
 
-  const rates: Record<string, Record<string, number>> = Object.create(null)
+  const rates: ServiceTierRates = Object.create(null)
   for (const [index, row] of rows.entries()) {
     const model = row.model.trim().toLowerCase()
     const tier = row.tier.trim().toLowerCase()
@@ -97,7 +123,21 @@ export function validateServiceTierInput(
         error: 'Each model and service tier pair must be unique.',
       }
     }
-    tiers[tier] = ratio
+    const overrides: Partial<
+      Record<'output' | 'cache_read' | 'cache_write', number>
+    > = {}
+    for (const field of ['output', 'cache_read', 'cache_write'] as const) {
+      if (!row[field]?.trim()) continue
+      const value = Number(row[field])
+      if (!Number.isFinite(value) || value <= 0) {
+        return { index, field, error: invalidRatio }
+      }
+      overrides[field] = value
+    }
+    tiers[tier] =
+      row.output == null && row.cache_read == null && row.cache_write == null
+        ? ratio
+        : { input: ratio, ...overrides }
   }
   return { rows, json: JSON.stringify(rates, null, 2) }
 }

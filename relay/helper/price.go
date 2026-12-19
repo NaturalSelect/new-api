@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 )
 
 func modelPriceNotConfiguredError(modelName string, userId int) error {
@@ -104,10 +105,7 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 	var audioCompletionRatio float64
 	var freeModel bool
 	if !usePrice {
-		preConsumedTokens := common.Max(promptTokens, common.PreConsumedQuota)
-		if meta.MaxTokens != 0 {
-			preConsumedTokens += meta.MaxTokens
-		}
+		inputEstimate := common.Max(promptTokens, common.PreConsumedQuota)
 		var success bool
 		var matchName string
 		modelRatio, success, matchName = ratio_setting.GetModelRatio(info.OriginModelName)
@@ -129,14 +127,21 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 		imageRatio, _ = ratio_setting.GetImageRatio(info.OriginModelName)
 		audioRatio = ratio_setting.GetAudioRatio(info.OriginModelName)
 		audioCompletionRatio = ratio_setting.GetAudioCompletionRatio(info.OriginModelName)
-		effectiveRatio := modelRatio
+		pricing := relaycommon.TokenPricing{Speed: 1, Tier: ratio_setting.UniformServiceTierRate(1)}
 		if info.NeedsPricingPreview(c) {
 			preview := pricingPreview(c, info)
 			preview.PriceData = types.PriceData{ModelRatio: modelRatio}
-			effectiveRatio = preview.EffectiveModelRatio()
+			pricing = preview.TokenPricing()
 		}
-		ratio := effectiveRatio * groupRatioInfo.GroupRatio
-		preConsumedQuota = int(float64(preConsumedTokens) * ratio)
+		if pricing.Tier.Uniform() {
+			effectiveRatio := pricing.Effective(types.PriceData{ModelRatio: modelRatio}).ModelRatio
+			preConsumedQuota = int(float64(inputEstimate+meta.MaxTokens) * (effectiveRatio * groupRatioInfo.GroupRatio))
+		} else {
+			input := decimal.NewFromInt(int64(inputEstimate))
+			output := decimal.NewFromInt(int64(meta.MaxTokens))
+			quota := pricing.TokenQuota(modelRatio, input, output, decimal.Zero, decimal.Zero)
+			preConsumedQuota = int(quota.Mul(decimal.NewFromFloat(groupRatioInfo.GroupRatio)).IntPart())
+		}
 	} else {
 		if meta.ImagePriceRatio != 0 {
 			modelPrice = modelPrice * meta.ImagePriceRatio

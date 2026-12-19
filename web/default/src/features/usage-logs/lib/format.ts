@@ -23,6 +23,7 @@ import {
   parseTiersFromExpr,
   type ParsedTier,
 } from '@/features/pricing/lib/billing-expr'
+import { formatServiceTierRate } from '@/features/pricing/lib/service-tier'
 import type { UsageLog } from '../data/schema'
 import type { LogOtherData } from '../types'
 
@@ -209,8 +210,16 @@ export function formatServiceTiers(
     const tier = value.trim()
     const ratio = other?.[`${field}_ratio`]
     const mixed = field === 'service_tier' && other?.service_tier_mixed
+    const components =
+      field === 'service_tier' && !mixed
+        ? other?.service_tier_ratios
+        : undefined
     const hasRatio =
-      !mixed && ratio != null && Number.isFinite(ratio) && ratio > 0
+      !mixed &&
+      !components &&
+      ratio != null &&
+      Number.isFinite(ratio) &&
+      ratio > 0
     const standard = ['auto', 'standard', 'default'].includes(tier)
     let variant: TierBadge['variant'] = 'neutral'
     if (tier === 'ultrafast') variant = 'purple'
@@ -218,7 +227,9 @@ export function formatServiceTiers(
     if (hasRatio && ratio < 1) variant = 'success'
 
     let label = mixed ? t('Multiple tiers (Realtime)') : tierName(tier, t)
-    if (hasRatio) {
+    if (components) {
+      label += ` · ${formatServiceTierRate(components, t)}`
+    } else if (hasRatio) {
       const multiplier =
         ratio < 0.0001 ? String(ratio) : formatRatioCompact(ratio)
       label += ` · ${multiplier}×`
@@ -232,7 +243,11 @@ export function formatServiceTiers(
       title: field === 'speed' ? t('Inference speed') : t('Service tier'),
       label,
       variant,
-      showInTable: !standard || (hasRatio && ratio !== 1) || !!differentTier,
+      showInTable:
+        !standard ||
+        !!components ||
+        (hasRatio && ratio !== 1) ||
+        !!differentTier,
     })
   }
   return badges

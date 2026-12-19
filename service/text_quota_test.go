@@ -39,6 +39,35 @@ func TestServiceTierRatesFrozenAndLoggedSeparately(t *testing.T) {
 	require.Equal(t, 2.0, info.EffectiveModelRatio())
 }
 
+func TestServiceTierSplitChargesAndLogs(t *testing.T) {
+	ctx := newLogInfoContext(nil)
+	rates, err := ratio_setting.ParseServiceTierRates(`{"*":{"burst":{"input":3,"output":4,"cache_read":2,"cache_write":5}}}`)
+	require.NoError(t, err)
+	info := &relaycommon.RelayInfo{OriginModelName: "claude-opus-5", ServiceTierRates: rates,
+		ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeAnthropic, UpstreamServiceTier: "burst", UpstreamSpeed: "fast"},
+		PriceData:   types.PriceData{ModelRatio: 2, CompletionRatio: 5, CacheRatio: 0.1, CacheCreationRatio: 1.25, CacheCreation5mRatio: 1.25, CacheCreation1hRatio: 2, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 0.5}}}
+	usage := &dto.Usage{UsageSemantic: "anthropic", PromptTokens: 100, CompletionTokens: 10, PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 200, CachedCreationTokens: 16}, ClaudeCacheCreation5mTokens: 8, ClaudeCacheCreation1hTokens: 4}
+	s := calculateTextQuotaSummary(ctx, info, usage)
+	require.Equal(t, (100*3+50*4+20*2+(5+10+8)*5)*2, s.Quota)
+	require.Equal(t, 12.0, s.ModelRatio)
+	require.InDelta(t, 20.0/3, s.CompletionRatio, 1e-12)
+	require.InDelta(t, 0.2/3, s.CacheRatio, 1e-12)
+	require.InDelta(t, 10.0/3, s.CacheCreationRatio1h, 1e-12)
+	require.Equal(t, 5.0, info.PriceData.CompletionRatio)
+	log := func() map[string]any {
+		return GenerateTextOtherInfo(ctx, info, s.ModelRatio, s.GroupRatio, s.CompletionRatio, s.CacheTokens, s.CacheRatio, 0, -1)
+	}
+	other := log()
+	require.Equal(t, 2.0, other["speed_ratio"])
+	require.NotContains(t, other, "service_tier_ratio")
+	require.Equal(t, ratio_setting.ServiceTierRate{Input: 3, Output: 4, CacheRead: 2, CacheWrite: 5}, other["service_tier_ratios"])
+	info.PriceData.UsePrice = true
+	require.NotContains(t, log(), "service_tier_ratios")
+	info.PriceData.UsePrice = false
+	info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{}
+	require.NotContains(t, log(), "service_tier_ratios")
+}
+
 func TestOpenAIServiceTierRoundsAfterScaling(t *testing.T) {
 	info := &relaycommon.RelayInfo{
 		OriginModelName: "gpt-6.2-sol",

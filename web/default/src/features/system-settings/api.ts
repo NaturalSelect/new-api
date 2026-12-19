@@ -18,6 +18,12 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
 import type {
+  TierPreview,
+  TierPreviewRequest,
+  TierSyncState,
+  TierSyncUpdate,
+} from './models/service-tier-sync-helpers'
+import type {
   ConfirmPaymentComplianceResponse,
   DeleteLogsResponse,
   FetchUpstreamRatiosRequest,
@@ -78,6 +84,36 @@ export async function getUpstreamChannels() {
     '/api/ratio_sync/channels'
   )
   return res.data
+}
+
+const tierSyncPath = '/api/ratio_sync/service_tier'
+
+type TierResponse<T> = { success: boolean; message: string; data: T }
+
+function tierData<T>({ success, message, data }: TierResponse<T>) {
+  if (!success) throw new Error(message)
+  return data
+}
+
+export async function getServiceTierSync() {
+  const res = await api.get<TierResponse<TierSyncState>>(tierSyncPath)
+  return tierData(res.data)
+}
+
+export async function previewServiceTierSync(request: TierPreviewRequest) {
+  const res = await api.post<TierResponse<TierPreview>>(
+    `${tierSyncPath}/preview`,
+    request
+  )
+  return tierData(res.data)
+}
+
+export async function applyServiceTierSync(request: TierSyncUpdate) {
+  const res = await api.post<TierResponse<TierSyncState>>(
+    `${tierSyncPath}/apply`,
+    request
+  )
+  return tierData(res.data)
 }
 
 export async function fetchUpstreamRatios(request: FetchUpstreamRatiosRequest) {

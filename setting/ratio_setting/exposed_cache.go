@@ -29,6 +29,7 @@ func cloneGinH(src gin.H) gin.H {
 	for k, v := range src {
 		dst[k] = v
 	}
+	dst["service_tier_ratio"] = CurrentServiceTierRates().exposedRules()
 	return dst
 }
 

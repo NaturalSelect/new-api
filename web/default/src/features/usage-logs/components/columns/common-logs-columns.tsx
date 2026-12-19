@@ -543,12 +543,12 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
             {tiers.map((tier) => (
               <StatusBadge
                 key={tier.field}
-                label={
-                  tiers.length > 1 ? `${tier.title}: ${tier.label}` : tier.label
-                }
                 variant={tier.variant}
                 copyable={false}
-              />
+                className='h-auto min-h-5 max-w-72 whitespace-normal'
+              >
+                {tiers.length > 1 ? `${tier.title}: ${tier.label}` : tier.label}
+              </StatusBadge>
             ))}
           </div>
         )

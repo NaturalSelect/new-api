@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 	"github.com/tidwall/gjson"
@@ -151,33 +152,69 @@ func scaleModelRatio(base, multiplier float64) float64 {
 }
 
 func (info *RelayInfo) ServiceTierRatio() float64 {
+	return info.serviceTierRate().Input
+}
+
+func (info *RelayInfo) serviceTierRate() ratio_setting.ServiceTierRate {
 	if info.ChannelMeta == nil || info.UpstreamServiceTier == "" {
-		return 1
+		return ratio_setting.UniformServiceTierRate(1)
 	}
 	rates := info.ServiceTierRates
 	if rates == nil {
 		rates = ratio_setting.CurrentServiceTierRates()
 	}
 	model := cmp.Or(info.serviceTierModel, info.UpstreamModelName, info.OriginModelName)
-	return rates.Ratio(info.ChannelType, model, info.UpstreamServiceTier, info.StartTime)
+	return rates.Rate(info.ChannelType, model, info.UpstreamServiceTier, info.StartTime)
 }
 
-func (info *RelayInfo) TokenPriceRatios() (speed, tier float64) {
+type TokenPricing struct {
+	Speed float64
+	Tier  ratio_setting.ServiceTierRate
+}
+
+func (info *RelayInfo) TokenPricing() TokenPricing {
 	if info.ChannelMeta == nil || info.PriceData.UsePrice || info.TieredBillingSnapshot != nil {
-		return 1, 1
+		return TokenPricing{Speed: 1, Tier: ratio_setting.UniformServiceTierRate(1)}
 	}
-	speed = 1
+	speed := 1.0
 	if info.usesClaudeSpeed() {
 		model := cmp.Or(info.UpstreamModelName, info.OriginModelName)
 		speed = ratio_setting.GetClaudeSpeedRatio(model, info.UpstreamSpeed)
 	}
-	return speed, info.ServiceTierRatio()
+	return TokenPricing{Speed: speed, Tier: info.serviceTierRate()}
 }
 
 func (info *RelayInfo) TokenPriceMultiplier() float64 {
-	speed, tier := info.TokenPriceRatios()
-	if speed == 1 {
-		return tier
+	p := info.TokenPricing()
+	return scaleModelRatio(p.Tier.Input, p.Speed)
+}
+
+// NOTE: Logs express output and cache prices relative to the effective input price.
+func (p TokenPricing) Effective(price types.PriceData) types.PriceData {
+	t := p.Tier
+	price.ModelRatio = scaleModelRatio(price.ModelRatio, scaleModelRatio(t.Input, p.Speed))
+	if !t.Uniform() {
+		relative := func(base, rate float64) float64 {
+			return decimal.NewFromFloat(base).Mul(decimal.NewFromFloat(rate)).Div(decimal.NewFromFloat(t.Input)).InexactFloat64()
+		}
+		price.CompletionRatio = relative(price.CompletionRatio, t.Output)
+		price.AudioCompletionRatio = relative(price.AudioCompletionRatio, t.Output)
+		price.CacheRatio = relative(price.CacheRatio, t.CacheRead)
+		price.CacheCreationRatio = relative(price.CacheCreationRatio, t.CacheWrite)
+		price.CacheCreation5mRatio = relative(price.CacheCreation5mRatio, t.CacheWrite)
+		price.CacheCreation1hRatio = relative(price.CacheCreation1hRatio, t.CacheWrite)
 	}
-	return scaleModelRatio(speed, tier)
+	return price
+}
+
+// NOTE: Charge absolute components before rounding, never the rounded relative ratios used for display.
+func (p TokenPricing) TokenQuota(modelRatio float64, input, output, read, write decimal.Decimal) decimal.Decimal {
+	t := p.Tier
+	if t.Uniform() {
+		ratio := scaleModelRatio(modelRatio, scaleModelRatio(t.Input, p.Speed))
+		return input.Add(output).Add(read).Add(write).Mul(decimal.NewFromFloat(ratio))
+	}
+	return input.Mul(decimal.NewFromFloat(t.Input)).Add(output.Mul(decimal.NewFromFloat(t.Output))).
+		Add(read.Mul(decimal.NewFromFloat(t.CacheRead))).Add(write.Mul(decimal.NewFromFloat(t.CacheWrite))).
+		Mul(decimal.NewFromFloat(modelRatio)).Mul(decimal.NewFromFloat(p.Speed))
 }

@@ -129,6 +129,7 @@ func main() {
 	// cutoff etc. for the pricing page and /v1/models; runs on every node since it
 	// maintains a per-process in-memory cache)
 	service.StartOpenRouterCatalogSyncTask()
+	service.StartServiceTierSyncTask()
 
 	// CPA auth-file usage sync task (fetches usage snapshots from the
 	// configured CPA service; runs on every node since it maintains a

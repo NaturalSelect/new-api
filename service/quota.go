@@ -22,19 +22,12 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-type TokenDetails struct {
-	TextTokens  int
-	AudioTokens int
-}
-
-type QuotaInfo struct {
-	InputDetails  TokenDetails
-	OutputDetails TokenDetails
-	ModelName     string
-	UsePrice      bool
-	ModelPrice    float64
-	ModelRatio    float64
-	GroupRatio    float64
+func audioPrices(info *relaycommon.RelayInfo, model string) types.PriceData {
+	price := info.PriceData
+	price.CompletionRatio = ratio_setting.GetCompletionRatio(model)
+	price.AudioRatio = ratio_setting.GetAudioRatio(model)
+	price.AudioCompletionRatio = ratio_setting.GetAudioCompletionRatio(model)
+	return price
 }
 
 func hasCustomModelRatio(modelName string, currentRatio float64) bool {
@@ -45,39 +38,34 @@ func hasCustomModelRatio(modelName string, currentRatio float64) bool {
 	return currentRatio != defaultRatio
 }
 
-func calculateAudioQuota(info QuotaInfo) int {
-	if info.UsePrice {
-		modelPrice := decimal.NewFromFloat(info.ModelPrice)
-		quotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
-		groupRatio := decimal.NewFromFloat(info.GroupRatio)
+func splitAudioInputs(in dto.InputTokenDetails) dto.InputTokenDetails {
+	// NOTE: Aggregate cache counts are included in the input totals, not extra tokens.
+	in.CachedTokens = min(in.CachedTokens, in.TextTokens+in.AudioTokens)
+	in.CachedCreationTokens = min(in.CachedCreationTokens, in.TextTokens+in.AudioTokens-in.CachedTokens)
+	cached := in.CachedTokens + in.CachedCreationTokens
+	in.AudioTokens -= max(0, cached-in.TextTokens)
+	in.TextTokens = max(0, in.TextTokens-cached)
+	return in
+}
 
-		quota := modelPrice.Mul(quotaPerUnit).Mul(groupRatio)
-		return int(quota.IntPart())
+func calculateAudioQuota(price types.PriceData, pricing relaycommon.TokenPricing, in dto.InputTokenDetails, out dto.OutputTokenDetails) int {
+	group := decimal.NewFromFloat(price.GroupRatioInfo.GroupRatio)
+	if price.UsePrice {
+		return int(decimal.NewFromFloat(price.ModelPrice).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).Mul(group).IntPart())
 	}
-
-	completionRatio := decimal.NewFromFloat(ratio_setting.GetCompletionRatio(info.ModelName))
-	audioRatio := decimal.NewFromFloat(ratio_setting.GetAudioRatio(info.ModelName))
-	audioCompletionRatio := decimal.NewFromFloat(ratio_setting.GetAudioCompletionRatio(info.ModelName))
-
-	groupRatio := decimal.NewFromFloat(info.GroupRatio)
-	modelRatio := decimal.NewFromFloat(info.ModelRatio)
-	ratio := groupRatio.Mul(modelRatio)
-
-	inputTextTokens := decimal.NewFromInt(int64(info.InputDetails.TextTokens))
-	outputTextTokens := decimal.NewFromInt(int64(info.OutputDetails.TextTokens))
-	inputAudioTokens := decimal.NewFromInt(int64(info.InputDetails.AudioTokens))
-	outputAudioTokens := decimal.NewFromInt(int64(info.OutputDetails.AudioTokens))
-
-	quota := decimal.Zero
-	quota = quota.Add(inputTextTokens)
-	quota = quota.Add(outputTextTokens.Mul(completionRatio))
-	quota = quota.Add(inputAudioTokens.Mul(audioRatio))
-	quota = quota.Add(outputAudioTokens.Mul(audioRatio).Mul(audioCompletionRatio))
-
-	quota = quota.Mul(ratio)
-
-	// If ratio is not zero and quota is less than or equal to zero, set quota to 1
-	if !ratio.IsZero() && quota.LessThanOrEqual(decimal.Zero) {
+	tokens := func(n int) decimal.Decimal { return decimal.NewFromInt(int64(n)) }
+	var read, write decimal.Decimal
+	if !pricing.Tier.Uniform() {
+		in = splitAudioInputs(in)
+		read = tokens(in.CachedTokens).Mul(decimal.NewFromFloat(price.CacheRatio))
+		write = tokens(in.CachedCreationTokens).Mul(decimal.NewFromFloat(price.CacheCreationRatio))
+	}
+	audio := decimal.NewFromFloat(price.AudioRatio)
+	input := tokens(in.TextTokens).Add(tokens(in.AudioTokens).Mul(audio))
+	output := tokens(out.TextTokens).Mul(decimal.NewFromFloat(price.CompletionRatio)).
+		Add(tokens(out.AudioTokens).Mul(audio).Mul(decimal.NewFromFloat(price.AudioCompletionRatio)))
+	quota := pricing.TokenQuota(price.ModelRatio, input, output, read, write).Mul(group)
+	if price.ModelRatio != 0 && !group.IsZero() && quota.LessThanOrEqual(decimal.Zero) {
 		quota = decimal.NewFromInt(1)
 	}
 
@@ -135,11 +123,8 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 	useTimeSeconds := time.Now().Unix() - relayInfo.StartTime.Unix()
 
 	tokenName := ctx.GetString("token_name")
-	completionRatio := decimal.NewFromFloat(ratio_setting.GetCompletionRatio(modelName))
-	audioRatio := decimal.NewFromFloat(ratio_setting.GetAudioRatio(modelName))
-	audioCompletionRatio := decimal.NewFromFloat(ratio_setting.GetAudioCompletionRatio(modelName))
-
-	modelRatio := relayInfo.EffectiveModelRatio()
+	price := relayInfo.TokenPricing().Effective(audioPrices(relayInfo, relayInfo.UpstreamModelName))
+	modelRatio := price.ModelRatio
 	groupRatio := relayInfo.PriceData.GroupRatioInfo.GroupRatio
 	modelPrice := relayInfo.PriceData.ModelPrice
 	usePrice := relayInfo.PriceData.UsePrice
@@ -150,7 +135,7 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		logContent = fmt.Sprintf("多服务档位，分组倍率 %.2f", groupRatio)
 	} else if !usePrice {
 		logContent = fmt.Sprintf("模型倍率 %.2f，补全倍率 %.2f，音频倍率 %.2f，音频补全倍率 %.2f，分组倍率 %.2f",
-			modelRatio, completionRatio.InexactFloat64(), audioRatio.InexactFloat64(), audioCompletionRatio.InexactFloat64(), groupRatio)
+			modelRatio, price.CompletionRatio, price.AudioRatio, price.AudioCompletionRatio, groupRatio)
 	} else {
 		logContent = fmt.Sprintf("模型价格 %.2f，分组倍率 %.2f", modelPrice, groupRatio)
 	}
@@ -177,7 +162,7 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		logContent += ", " + extraContent
 	}
 	other := GenerateWssOtherInfo(ctx, relayInfo, usage, modelRatio, groupRatio,
-		completionRatio.InexactFloat64(), audioRatio.InexactFloat64(), audioCompletionRatio.InexactFloat64(), modelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
+		price.CompletionRatio, price.AudioRatio, price.AudioCompletionRatio, modelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
 	billing.applyLogTier(other)
 	if tieredResult != nil {
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
@@ -232,38 +217,16 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 	}
 
 	useTimeSeconds := time.Now().Unix() - relayInfo.StartTime.Unix()
-	textInputTokens := usage.PromptTokensDetails.TextTokens
-	textOutTokens := usage.CompletionTokenDetails.TextTokens
-
-	audioInputTokens := usage.PromptTokensDetails.AudioTokens
-	audioOutTokens := usage.CompletionTokenDetails.AudioTokens
-
 	tokenName := ctx.GetString("token_name")
-	completionRatio := decimal.NewFromFloat(ratio_setting.GetCompletionRatio(relayInfo.OriginModelName))
-	audioRatio := decimal.NewFromFloat(ratio_setting.GetAudioRatio(relayInfo.OriginModelName))
-	audioCompletionRatio := decimal.NewFromFloat(ratio_setting.GetAudioCompletionRatio(relayInfo.OriginModelName))
-
-	modelRatio := relayInfo.EffectiveModelRatio()
+	base := audioPrices(relayInfo, relayInfo.OriginModelName)
+	pricing := relayInfo.TokenPricing()
+	price := pricing.Effective(base)
+	modelRatio := price.ModelRatio
 	groupRatio := relayInfo.PriceData.GroupRatioInfo.GroupRatio
 	modelPrice := relayInfo.PriceData.ModelPrice
 	usePrice := relayInfo.PriceData.UsePrice
 
-	quotaInfo := QuotaInfo{
-		InputDetails: TokenDetails{
-			TextTokens:  textInputTokens,
-			AudioTokens: audioInputTokens,
-		},
-		OutputDetails: TokenDetails{
-			TextTokens:  textOutTokens,
-			AudioTokens: audioOutTokens,
-		},
-		ModelName:  relayInfo.OriginModelName,
-		UsePrice:   usePrice,
-		ModelRatio: modelRatio,
-		GroupRatio: groupRatio,
-	}
-
-	quota := calculateAudioQuota(quotaInfo)
+	quota := calculateAudioQuota(base, pricing, usage.PromptTokensDetails, usage.CompletionTokenDetails)
 	if tieredOk {
 		quota = tieredQuota
 	}
@@ -272,7 +235,7 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 	var logContent string
 	if !usePrice {
 		logContent = fmt.Sprintf("模型倍率 %.2f，补全倍率 %.2f，音频倍率 %.2f，音频补全倍率 %.2f，分组倍率 %.2f",
-			modelRatio, completionRatio.InexactFloat64(), audioRatio.InexactFloat64(), audioCompletionRatio.InexactFloat64(), groupRatio)
+			modelRatio, price.CompletionRatio, price.AudioRatio, price.AudioCompletionRatio, groupRatio)
 	} else {
 		logContent = fmt.Sprintf("模型价格 %.2f，分组倍率 %.2f", modelPrice, groupRatio)
 	}
@@ -299,7 +262,7 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		logContent += ", " + extraContent
 	}
 	other := GenerateAudioOtherInfo(ctx, relayInfo, usage, modelRatio, groupRatio,
-		completionRatio.InexactFloat64(), audioRatio.InexactFloat64(), audioCompletionRatio.InexactFloat64(), modelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
+		price.CompletionRatio, price.AudioRatio, price.AudioCompletionRatio, modelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
 	if tieredResult != nil {
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
 	}

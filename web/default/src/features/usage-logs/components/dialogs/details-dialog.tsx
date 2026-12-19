@@ -216,7 +216,11 @@ function BillingBreakdown(props: {
     })
   }
 
-  if (!isTieredExpr && isClaude && hasAnyCacheTokens(other)) {
+  if (
+    !isTieredExpr &&
+    (isClaude || other.service_tier_ratios) &&
+    hasAnyCacheTokens(other)
+  ) {
     if (other.cache_ratio != null && other.cache_ratio !== 1) {
       rows.push({
         label: t('Cache Read'),
@@ -252,21 +256,22 @@ function BillingBreakdown(props: {
     }
   }
 
-  if (!isTieredExpr) {
+  if (!isTieredExpr && !other.service_tier_mixed) {
+    const audioInputUSD = baseInputUSD * (other.audio_ratio ?? 1)
     if (other.audio_ratio != null && other.audio_ratio !== 1) {
       rows.push({
         label: t('Audio input'),
-        value: `${fmtPrice(baseInputUSD * other.audio_ratio)}/M`,
+        value: `${fmtPrice(audioInputUSD)}/M`,
       })
     }
 
     if (
       other.audio_completion_ratio != null &&
-      other.audio_completion_ratio !== 1
+      (other.audio_completion_ratio !== 1 || audioInputUSD !== baseInputUSD)
     ) {
       rows.push({
         label: t('Audio output'),
-        value: `${fmtPrice(baseInputUSD * other.audio_completion_ratio)}/M`,
+        value: `${fmtPrice(audioInputUSD * other.audio_completion_ratio)}/M`,
       })
     }
 
@@ -825,10 +830,12 @@ export function DetailsDialog(props: DetailsDialogProps) {
                 label={tier.title}
                 value={
                   <StatusBadge
-                    label={tier.label}
                     variant={tier.variant}
                     copyable={false}
-                  />
+                    className='h-auto min-h-5 whitespace-normal'
+                  >
+                    {tier.label}
+                  </StatusBadge>
                 }
               />
             ))}

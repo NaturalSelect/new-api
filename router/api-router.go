@@ -241,6 +241,9 @@ func SetApiRouter(router *gin.Engine) {
 		{
 			ratioSyncRoute.GET("/channels", controller.GetSyncableChannels)
 			ratioSyncRoute.POST("/fetch", controller.FetchUpstreamRatios)
+			ratioSyncRoute.GET("/service_tier", controller.GetServiceTierSync)
+			ratioSyncRoute.POST("/service_tier/preview", controller.PreviewServiceTierSync)
+			ratioSyncRoute.POST("/service_tier/apply", controller.ApplyServiceTierSync)
 		}
 		channelRoute := apiRouter.Group("/channel")
 		channelRoute.Use(middleware.AdminAuth())

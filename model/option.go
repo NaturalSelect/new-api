@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 	"time"
@@ -209,6 +210,25 @@ func SyncOptions(frequency int) {
 		common.SysLog("syncing options from database")
 		loadOptionsFromDatabase()
 	}
+}
+
+// NOTE: A scheduler or another node may have replaced the option during a network fetch.
+func SaveServiceTierSync(previous, value string) error {
+	option := Option{Key: ratio_setting.ServiceTierSyncOption, Value: value}
+	if previous == "" {
+		if err := DB.Create(&option).Error; err != nil {
+			return err
+		}
+	} else {
+		result := DB.Model(&option).Where(&Option{Value: previous}).Update("value", value)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return errors.New("service tier sync changed, please refresh and retry")
+		}
+	}
+	return updateOptionMap(option.Key, value)
 }
 
 func UpdateOption(key string, value string) error {
@@ -551,6 +571,8 @@ func updateOptionMap(key string, value string) (err error) {
 		err = ratio_setting.UpdateModelRatioByJSONString(value)
 	case "ServiceTierRatio":
 		err = ratio_setting.UpdateServiceTierRatioByJSONString(value)
+	case ratio_setting.ServiceTierSyncOption:
+		err = ratio_setting.UpdateServiceTierSyncByJSONString(value)
 	case "GroupRatio":
 		err = ratio_setting.UpdateGroupRatioByJSONString(value)
 	case "GroupGroupRatio":

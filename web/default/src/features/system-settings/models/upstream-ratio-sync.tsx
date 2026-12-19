@@ -22,6 +22,7 @@ import { CheckSquare, RefreshCcw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   fetchUpstreamRatios,
   getUpstreamChannels,
@@ -49,6 +50,7 @@ import {
   OPENROUTER_PRESET_ID,
   OPENROUTER_SIMPLE_PRESET_ID,
 } from './constants'
+import { ServiceTierSync } from './service-tier-sync'
 import {
   NUMERIC_SYNC_FIELDS,
   RATIO_SYNC_FIELDS,
@@ -142,7 +144,25 @@ function deleteResolutionField(
 // Component
 // ---------------------------------------------------------------------------
 
-export function UpstreamRatioSync({ modelRatios }: UpstreamRatioSyncProps) {
+export function UpstreamRatioSync(props: UpstreamRatioSyncProps) {
+  const { t } = useTranslation()
+  return (
+    <Tabs defaultValue='prices' className='gap-4'>
+      <TabsList variant='line'>
+        <TabsTrigger value='prices'>{t('Model prices')}</TabsTrigger>
+        <TabsTrigger value='tiers'>{t('Service tier ratios')}</TabsTrigger>
+      </TabsList>
+      <TabsContent value='prices' keepMounted>
+        <ModelPriceSync {...props} />
+      </TabsContent>
+      <TabsContent value='tiers'>
+        <ServiceTierSync />
+      </TabsContent>
+    </Tabs>
+  )
+}
+
+function ModelPriceSync({ modelRatios }: UpstreamRatioSyncProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
 

@@ -165,7 +165,11 @@ export function ServiceTierSync() {
           <Textarea
             id={`${id}-models`}
             rows={2}
-            placeholder='gpt-5, gpt-5-mini'
+            placeholder={
+              source === 'openrouter'
+                ? 'gpt-5, claude-opus-5-5, anthropic/claude-fable-5.2'
+                : 'gpt-5, gpt-5-mini'
+            }
             value={text}
             disabled={busy}
             aria-invalid={!!text && !models}

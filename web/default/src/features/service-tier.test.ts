@@ -185,6 +185,22 @@ describe('service tier sync', () => {
       assert.equal(tierSource('newapi', id), null)
   })
 
+  test('keeps Claude names and selected tiers in the OpenRouter schedule', () => {
+    const models = ['claude-opus-5-5', 'anthropic/claude-fable-5.2']
+    assert.deepEqual(parseTierModels(models.join(', ')), models)
+    const update = tierSyncUpdate(
+      { source: 'openrouter', models },
+      models.map((model) => ({ ...row, model, tier: 'priority', upstream: 2 })),
+      24
+    )
+    assert.deepEqual(update?.schedule, {
+      source: 'openrouter',
+      interval_hours: 24,
+      pairs: models.map((model) => ({ model, tier: 'priority' })),
+    })
+    assert.deepEqual(Object.keys(update?.rates ?? {}), models)
+  })
+
   test('compares effective values, including the input fallback', () => {
     assert.ok(hasTierChange(row))
     assert.equal(

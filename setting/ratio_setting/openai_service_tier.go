@@ -214,19 +214,42 @@ func baseTierModel(model string) string {
 func (rates *ServiceTierRates) matchingRules(model string) iter.Seq2[map[string]ServiceTierRate, bool] {
 	model = strings.ToLower(strings.TrimSpace(model))
 	base := baseTierModel(model)
+	names := []string{model}
+	if base != model {
+		names = append(names, base)
+	}
+	// NOTE: OpenRouter routes by full ID, but its price sync also accepts Claude's local dash spelling.
+	if strings.HasPrefix(base, "anthropic/claude-") || strings.HasPrefix(base, "claude-") {
+		if local, ok := modelcatalog.SimplifyOpenRouterID(base); ok {
+			slug := strings.TrimPrefix(base, "anthropic/")
+			if slug != base {
+				names = append(names, slug)
+			}
+			if local != slug {
+				names = append(names, local)
+			}
+		}
+	}
 	return func(yield func(map[string]ServiceTierRate, bool) bool) {
-		if !yield(rates.models[model], true) || !yield(rates.models[base], true) {
-			return
+		for _, name := range names {
+			if !yield(rates.models[name], true) {
+				return
+			}
 		}
 		for _, prefix := range rates.prefixes {
-			if strings.HasPrefix(model, prefix) || strings.HasPrefix(base, prefix) {
-				if !yield(rates.models[prefix+"*"], true) {
-					return
+			for _, name := range names {
+				if strings.HasPrefix(name, prefix) {
+					if !yield(rates.models[prefix+"*"], true) {
+						return
+					}
+					break
 				}
 			}
 		}
-		if yield(rates.synced[model], false) {
-			yield(rates.synced[base], false)
+		for _, name := range names {
+			if !yield(rates.synced[name], false) {
+				return
+			}
 		}
 	}
 }

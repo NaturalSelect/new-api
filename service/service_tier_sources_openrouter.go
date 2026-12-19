@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/pkg/modelcatalog"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"golang.org/x/sync/errgroup"
 )
@@ -27,6 +28,13 @@ func openRouterTierIndex(ctx context.Context, client *http.Client) (map[string]s
 		return nil, err
 	}
 	index := make(map[string]string)
+	add := func(alias, id string) {
+		if previous, seen := index[alias]; seen && previous != id {
+			index[alias] = ""
+			return
+		}
+		index[alias] = id
+	}
 	for _, entry := range list.Data {
 		id := strings.ToLower(entry.ID)
 		_, slug, ok := strings.Cut(id, "/")
@@ -34,10 +42,12 @@ func openRouterTierIndex(ctx context.Context, client *http.Client) (map[string]s
 			continue
 		}
 		// NOTE: Only exact routable IDs count; canonical_slug can be shared by several variants.
-		if previous, seen := index[slug]; seen && previous != id {
-			id = ""
+		add(slug, id)
+		if strings.HasPrefix(id, "anthropic/claude-") {
+			if local, ok := modelcatalog.SimplifyOpenRouterID(id); ok && local != slug {
+				add(local, id)
+			}
 		}
-		index[slug] = id
 	}
 	if len(index) == 0 {
 		return nil, fmt.Errorf("empty OpenRouter model index")
@@ -135,10 +145,11 @@ type openRouterTierEndpoint struct {
 	Quantization string `json:"quantization"`
 	Tier         string `json:"service_tier"`
 	Pricing      struct {
-		Input  string `json:"prompt"`
-		Output string `json:"completion"`
-		Read   string `json:"input_cache_read"`
-		Write  string `json:"input_cache_write"`
+		Input   string `json:"prompt"`
+		Output  string `json:"completion"`
+		Read    string `json:"input_cache_read"`
+		Write   string `json:"input_cache_write"`
+		Write1h string `json:"input_cache_write_1h"`
 	} `json:"pricing"`
 }
 
@@ -192,7 +203,7 @@ func parseOpenRouterTierPrices(id string, data []byte) ([]publicTierTable, error
 		price := endpoint.Pricing
 		groups[key].add(tier, publicTierPrices{
 			input: tierPrice(price.Input), output: tierPrice(price.Output),
-			read: tierPrice(price.Read), write: tierPrice(price.Write),
+			read: tierPrice(price.Read), write: tierPrice(price.Write), longWrite: tierPrice(price.Write1h),
 		})
 	}
 	return slices.Collect(maps.Values(groups)), nil

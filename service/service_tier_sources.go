@@ -31,7 +31,7 @@ var publicTierModel = regexp.MustCompile(`^([a-z0-9][a-z0-9_.-]*/)?[a-z0-9][a-z0
 type publicTierRates = map[string]ratio_setting.ServiceTierRate
 
 type publicTierPrices struct {
-	input, output, read, write, write12h float64
+	input, output, read, write, longWrite float64
 }
 
 type publicTierTable map[string]publicTierPrices
@@ -138,12 +138,12 @@ func (p publicTierPrices) relativeTo(base publicTierPrices) ratio_setting.Servic
 		}
 		return tierPriceRatio(price, standard)
 	}
-	if p.write12h < 0 || base.write12h < 0 {
+	if p.longWrite < 0 || base.longWrite < 0 {
 		return ratio_setting.ServiceTierRate{}
 	}
 	write := cache(p.write, base.write)
-	if p.write12h != 0 && base.write12h != 0 {
-		longWrite := cache(p.write12h, base.write12h)
+	if p.longWrite != 0 && base.longWrite != 0 {
+		longWrite := cache(p.longWrite, base.longWrite)
 		if p.write != 0 && base.write != 0 && longWrite != write {
 			return ratio_setting.ServiceTierRate{}
 		}

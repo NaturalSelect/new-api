@@ -120,7 +120,7 @@ func parseOpenAITierPrices(markdown string) map[string]publicTierTable {
 		}
 		tables[model].add(tier, publicTierPrices{
 			input: price("input"), output: price("output"), read: price("cached input"),
-			write: price("30m write"), write12h: price("12h write"),
+			write: price("30m write"), longWrite: price("12h write"),
 		})
 	}
 	return tables

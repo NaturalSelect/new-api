@@ -165,6 +165,43 @@ func TestPublicTierOpenRouter(t *testing.T) {
 	require.Equal(t, rates["gpt-5.5"], rates["openai/gpt-5.5"])
 }
 
+const claudeTierIndex = `{"data":[{"id":"anthropic/claude-opus-5.5"},{"id":"anthropic/claude-opus-5.5:batch"}]}`
+const claudeTierEndpoints = `{"data":{"id":"anthropic/claude-opus-5.5","endpoints":[
+{"name":"Anthropic | anthropic/claude-opus-5.5-20260921","model_id":"anthropic/claude-opus-5.5","provider_name":"Anthropic","tag":"anthropic","service_tier":null,"pricing":{"prompt":"0.000004","completion":"0.00002","input_cache_read":"0.0000002","input_cache_write":"0.000005","input_cache_write_1h":"0.000008"}},
+{"name":"Anthropic | anthropic/claude-opus-5.5-20260921","model_id":"anthropic/claude-opus-5.5","provider_name":"Anthropic","tag":"anthropic/fast","service_tier":"priority","pricing":{"prompt":"0.000008","completion":"0.00004","input_cache_read":"0.0000004","input_cache_write":"0.00001","input_cache_write_1h":"0.000016"}},
+{"name":"Amazon Bedrock | anthropic/claude-opus-5.5-20260921","provider_name":"Amazon Bedrock","tag":"amazon-bedrock","pricing":{"prompt":"0.000003","completion":"0.00001"}}
+]}}`
+
+func TestPublicTierOpenRouterClaudeAliases(t *testing.T) {
+	client := publicTierFixture(t, map[string]string{
+		openRouterTierModelsURL: claudeTierIndex,
+		openRouterTierModelsURL + "/anthropic/claude-opus-5.5/endpoints": claudeTierEndpoints,
+	})
+	models := []string{"claude-opus-5-5", "claude-opus-5.5", "anthropic/claude-opus-5.5"}
+	rates, warnings, err := fetchPublicTierRates(t.Context(), client, "openrouter", models)
+	require.NoError(t, err)
+	require.Empty(t, warnings)
+	double := ratio_setting.UniformServiceTierRate(2)
+	for _, name := range models {
+		require.Equal(t, publicTierRates{"fast": double, "priority": double}, rates[name])
+	}
+	_, _, err = fetchPublicTierRates(t.Context(), client, "anthropic", models)
+	require.ErrorContains(t, err, "unsupported")
+}
+
+func TestPublicTierOpenRouterClaudeAmbiguousAndConflictingRates(t *testing.T) {
+	client := publicTierFixture(t, map[string]string{
+		openRouterTierModelsURL: `{"data":[{"id":"anthropic/claude-opus-5.5"},{"id":"other/claude-opus-5-5"}]}`,
+		openRouterTierModelsURL + "/anthropic/claude-opus-5.5/endpoints": strings.Replace(claudeTierEndpoints, "0.000016", "0.000024", 1),
+	})
+	rates, warnings, err := fetchPublicTierRates(t.Context(), client, "openrouter", []string{"claude-opus-5-5", "anthropic/claude-opus-5.5"})
+	require.NoError(t, err)
+	require.Empty(t, rates)
+	require.Len(t, warnings, 2)
+	require.Contains(t, warnings[0], "conflicting prices")
+	require.Contains(t, warnings[1], "ambiguous")
+}
+
 func TestPublicTierOpenRouterDeploymentIsolation(t *testing.T) {
 	data := `{"data":{"id":"a/model","endpoints":[
 {"name":"A | v1","provider_name":"A","service_tier":null,"pricing":{"prompt":"2","completion":"4","input_cache_read":"0.5","input_cache_write":"3"}},

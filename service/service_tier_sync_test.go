@@ -9,8 +9,11 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -35,6 +38,51 @@ func setupServiceTierPeer(t *testing.T, handler http.HandlerFunc) {
 		require.NoError(t, err)
 		require.NoError(t, sqlDB.Close())
 	})
+}
+
+func TestServiceTierSyncOpenRouterClaude(t *testing.T) {
+	setupServiceTierPeer(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected channel request") })
+	previous := publicTierClient
+	t.Cleanup(func() { publicTierClient = previous })
+	publicTierClient = publicTierFixture(t, map[string]string{
+		openRouterTierModelsURL: claudeTierIndex,
+		openRouterTierModelsURL + "/anthropic/claude-opus-5.5/endpoints": claudeTierEndpoints,
+	})
+	const fullID = "anthropic/claude-opus-5.5"
+	const local = "claude-opus-5-5"
+	require.NoError(t, ratio_setting.UpdateServiceTierRatioByJSONString(`{"claude-opus-*":{"fast":3}}`))
+	preview, err := PreviewServiceTierSync(t.Context(), ServiceTierPreviewRequest{ServiceTierSource: ServiceTierSource{Source: "openrouter"}, Models: []string{fullID, local}})
+	require.NoError(t, err)
+	require.Len(t, preview.Rows, 4)
+	for _, row := range preview.Rows {
+		require.Equal(t, row.Tier == "fast", row.Manual)
+		if row.Manual {
+			require.Equal(t, 3.0, row.Local.Input)
+		} else {
+			require.Nil(t, row.Local)
+		}
+	}
+	var update ServiceTierSyncUpdate
+	require.NoError(t, common.UnmarshalJsonStr(`{"rates":{"claude-opus-5-5":{"priority":1.5}},"schedule":{"source":"openrouter","interval_hours":1,"pairs":[{"model":"claude-opus-5-5","tier":"priority"}]}}`, &update))
+	_, err = ApplyServiceTierSync(update)
+	require.NoError(t, err)
+	info := &relaycommon.RelayInfo{
+		ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenRouter, UpstreamModelName: fullID, UpstreamServiceTier: "priority"},
+		PriceData:   types.PriceData{ModelRatio: 2}, ServiceTierRates: ratio_setting.CurrentServiceTierRates(),
+	}
+	require.NoError(t, runServiceTierSync(t.Context(), time.Now().Add(2*time.Hour)))
+	require.Equal(t, 3.0, info.EffectiveModelRatio())
+	info.ServiceTierRates = ratio_setting.CurrentServiceTierRates()
+	require.Equal(t, 4.0, info.EffectiveModelRatio())
+	info.RecordOpenAIServiceTier("fast")
+	require.Equal(t, 6.0, info.EffectiveModelRatio())
+	info.RecordOpenAIServiceTier("standard")
+	require.Equal(t, 2.0, info.EffectiveModelRatio())
+	state, err := GetServiceTierSync()
+	require.NoError(t, err)
+	require.Len(t, state.Rates, 1)
+	require.Len(t, state.Rates[local], 1)
+	require.Equal(t, 2.0, state.Rates[local]["priority"].Input)
 }
 
 func TestServiceTierSyncPeerAndSchedule(t *testing.T) {

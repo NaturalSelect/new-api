@@ -70,6 +70,52 @@ func TestRealtimeRequestTierFilter(t *testing.T) {
 	}
 }
 
+func TestRealtimeFastBeforeFinalTier(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		allow bool
+		final string
+		want  int
+	}{
+		{"provisional default", true, "", 20},
+		{"confirmed downgrade", true, "default", 10},
+		{"blocked fast", false, "", 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info, reservations := newTestRealtimeInfo(t)
+			info.UpstreamModelName = "gpt-6-astra"
+			info.ChannelOtherSettings.AllowServiceTier = tc.allow
+			state := newRealtimeState(info)
+			_, err := state.process([]byte(`{"type":"response.create","service_tier":"fast"}`), true)
+			require.NoError(t, err)
+			_, err = state.process([]byte(`{"type":"response.created","response":{"id":"r","service_tier":"default"}}`), false)
+			require.NoError(t, err)
+			_, err = state.process([]byte(`{"type":"response.done","response":{"id":"r","service_tier":"`+tc.final+`","usage":{"total_tokens":10,"input_tokens":10,"input_token_details":{"text_tokens":10}}}}`), false)
+			require.NoError(t, err)
+			require.Equal(t, []int{tc.want}, reservations.targets)
+		})
+	}
+}
+
+func TestRealtimeSessionFastAfterInitialStandard(t *testing.T) {
+	info, reservations := newTestRealtimeInfo(t)
+	info.UpstreamModelName = "gpt-6-astra"
+	info.ChannelOtherSettings.AllowServiceTier = true
+	state := newRealtimeState(info)
+	process := func(frame string, client bool) {
+		_, err := state.process([]byte(frame), client)
+		require.NoError(t, err)
+	}
+	const done = `{"type":"response.done","response":{"usage":{"total_tokens":10,"input_tokens":10,"input_token_details":{"text_tokens":10}}}}`
+	process(`{"type":"session.created","session":{"service_tier":"standard"}}`, false)
+	process(`{"type":"session.update","session":{"service_tier":"fast"}}`, true)
+	process(`{"type":"session.updated","session":{}}`, false)
+	process(done, false)
+	process(`{"type":"session.updated","session":{"service_tier":"standard"}}`, false)
+	process(done, false)
+	require.Equal(t, []int{20, 30}, reservations.targets)
+}
+
 func TestRealtimeFallbackByResponseID(t *testing.T) {
 	info, reservations := newTestRealtimeInfo(t)
 	info.ChannelOtherSettings.AllowServiceTier = true
@@ -116,7 +162,7 @@ func TestRealtimeLocalUsageKeepsConfirmedTier(t *testing.T) {
 	require.Equal(t, "premium", info.UpstreamServiceTier)
 	input()
 	upstream(`{"type":"session.updated","session":{"service_tier":"flex"}}`)
-	require.NoError(t, state.flushLocal(""))
+	require.NoError(t, state.flushLocal(realtimeTiers{}))
 	flex := (n + 1) / 2
 	require.Equal(t, []int{3, 3 + flex, 3 + flex + 3*n}, reservations.targets)
 	require.Equal(t, 1+2*n, state.billing.TotalTokens)

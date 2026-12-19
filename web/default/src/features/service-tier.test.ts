@@ -143,6 +143,21 @@ test('channel settings persist service_tier independently of Claude speed', () =
 
 describe('usage log tier badges', () => {
   const t = (key: string) => key
+  test('distinguishes a WebSocket Fast request from its billed tier', () => {
+    const request = { requested_service_tier: 'fast' }
+    const [downgrade] = formatServiceTiers(
+      { ...request, service_tier: 'default' },
+      t
+    )
+    assert.equal(downgrade.label, 'Request: Fast · Billing: Standard')
+    assert.ok(downgrade.showInTable)
+    assert.equal(formatServiceTiers(request, t)[0].label, 'Request: Fast')
+    const [fast] = formatServiceTiers(
+      { ...request, service_tier: 'fast', service_tier_ratio: 2 },
+      t
+    )
+    assert.equal(fast.label, 'Fast · 2×')
+  })
   test('keeps the service tier and speed multipliers separate', () => {
     const badges = formatServiceTiers(
       {

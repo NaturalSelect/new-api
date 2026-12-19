@@ -45,7 +45,7 @@ func TestRealtimeBillingCumulativeReserveAndSettlement(t *testing.T) {
 		info.RecordOpenAIServiceTier(tier)
 		require.NoError(t, bill.Consume(info, &dto.RealtimeUsage{
 			InputTokens: n, TotalTokens: n, InputTokenDetails: dto.InputTokenDetails{TextTokens: n},
-		}))
+		}, tier))
 	}
 	charge("flex", 1)
 	charge("premium", 3)
@@ -76,7 +76,7 @@ func TestRealtimeBillingSingleTierSurvivesIdleSwitch(t *testing.T) {
 		InputTokenDetails:  dto.InputTokenDetails{TextTokens: 10, AudioTokens: 2, CachedTokens: 4},
 		OutputTokenDetails: dto.OutputTokenDetails{TextTokens: 5, AudioTokens: 3},
 	}
-	require.NoError(t, bill.Consume(info, usage))
+	require.NoError(t, bill.Consume(info, usage, "fast"))
 	require.NoError(t, ratio_setting.UpdateServiceTierRatioByJSONString(`{}`))
 	info.RecordOpenAIServiceTier("premium")
 	quota, _ := bill.finalQuota(info)
@@ -88,6 +88,7 @@ func TestRealtimeBillingSingleTierSurvivesIdleSwitch(t *testing.T) {
 	require.Equal(t, *usage, bill.RealtimeUsage)
 	other := GenerateWssOtherInfo(newLogInfoContext(nil), info, &bill.RealtimeUsage, info.EffectiveModelRatio(), 0.5, 1, 1, 1, 0, -1)
 	bill.applyLogTier(other)
+	require.Equal(t, "fast", other["requested_service_tier"])
 	require.Equal(t, "flex", other["service_tier"])
 	require.Equal(t, 0.5, other["service_tier_ratio"])
 	require.Equal(t, 1.0, other["model_ratio"])
@@ -105,7 +106,7 @@ func TestRealtimeBillingExpressionUsesActualTiers(t *testing.T) {
 		info.RecordOpenAIServiceTier(name)
 		require.NoError(t, bill.Consume(info, &dto.RealtimeUsage{
 			InputTokens: 10, TotalTokens: 10, InputTokenDetails: dto.InputTokenDetails{TextTokens: 8, AudioTokens: 2},
-		}))
+		}, name))
 	}
 	quota, result := bill.finalQuota(info)
 	require.Equal(t, 8*4+2*6+10, quota)
@@ -132,7 +133,7 @@ func TestRealtimeBillingIndependentPricing(t *testing.T) {
 			var bill RealtimeBilling
 			for _, tier := range []string{"premium", "flex"} {
 				info.RecordOpenAIServiceTier(tier)
-				require.NoError(t, bill.Consume(info, &dto.RealtimeUsage{InputTokens: 10, OutputTokens: 2, TotalTokens: 12}))
+				require.NoError(t, bill.Consume(info, &dto.RealtimeUsage{InputTokens: 10, OutputTokens: 2, TotalTokens: 12}, tier))
 			}
 			quota, _ := bill.finalQuota(info)
 			require.Equal(t, want, quota)

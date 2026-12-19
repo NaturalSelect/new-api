@@ -8,11 +8,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	appconstant "github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
@@ -101,6 +103,80 @@ func TestChatViaResponsesRetainsOnlyAllowedServiceTier(t *testing.T) {
 		require.Nil(t, apiErr)
 		require.Equal(t, 1, adaptor.httpCalls)
 		require.Equal(t, tc.want, info.UpstreamServiceTier)
+	}
+}
+
+func TestResponsesSocketFastTierLog(t *testing.T) {
+	oldTimeout := appconstant.StreamingTimeout
+	appconstant.StreamingTimeout = 30
+	t.Cleanup(func() { appconstant.StreamingTimeout = oldTimeout })
+	for _, tc := range []struct {
+		name  string
+		allow bool
+		final string
+		want  string
+		ratio float64
+	}{
+		{"fast retained", true, "", "fast", 2},
+		{"upstream downgrade", true, "default", "default", 1},
+		{"fast filtered", false, "", "default", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const frame = `{"type":"response.create","model":"gpt-5.4","input":"hi","service_tier":"fast"}`
+			turn, body, err := relaycommon.ParseResponsesSocketCreate([]byte(frame), relaycommon.NewResponsesUpstreamSocket())
+			require.NoError(t, err)
+			defer turn.Upstream.Close()
+			c := newTransportTestContext(turn)
+			info := newTransportTestInfo(appconstant.APITypeOpenAI)
+			var req dto.OpenAIResponsesRequest
+			require.NoError(t, common.Unmarshal(body, &req))
+			info.Request = &req
+			info.RelayFormat = types.RelayFormatOpenAIResponses
+			info.ChannelType = appconstant.ChannelTypeOpenAI
+			info.UpstreamModelName = req.Model
+			info.ChannelOtherSettings.AllowServiceTier = tc.allow
+			body, err = relaycommon.RemoveDisabledFields(body, info.ChannelOtherSettings, false)
+			require.NoError(t, err)
+			info.CaptureUpstreamPricingTier(body)
+			sent := make(chan string, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				_, data, err := conn.ReadMessage()
+				var upstream dto.OpenAIResponsesRequest
+				if err != nil || common.Unmarshal(data, &upstream) != nil {
+					return
+				}
+				sent <- upstream.ServiceTier
+				_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"service_tier":"default"}}`))
+				_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"id":"resp_log","service_tier":"`+tc.final+`","usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}`))
+			}))
+			defer server.Close()
+			adaptor := &fakeTransportAdaptor{Adaptor: GetAdaptor(info.ApiType), url: server.URL}
+			resp, apiErr := sendResponsesRequest(c, info, adaptor, strings.NewReader(string(body)))
+			require.Nil(t, apiErr)
+			require.NotNil(t, resp)
+			_, apiErr = adaptor.DoResponse(c, resp, info)
+			require.Nil(t, apiErr)
+			if tc.allow {
+				require.Equal(t, "fast", <-sent)
+			} else {
+				require.Empty(t, <-sent)
+			}
+			other := service.GenerateTextOtherInfo(c, info, 1, 1, 1, 0, 0, 0, -1)
+			require.Equal(t, "client_and_upstream", other["responses_ws"])
+			require.Equal(t, "fast", other["requested_service_tier"])
+			require.Equal(t, tc.want, other["service_tier"])
+			require.Equal(t, tc.ratio, info.TokenPriceMultiplier())
+			if tc.ratio == 1 {
+				require.NotContains(t, other, "service_tier_ratio")
+			} else {
+				require.Equal(t, tc.ratio, other["service_tier_ratio"])
+			}
+		})
 	}
 }
 

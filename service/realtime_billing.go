@@ -12,8 +12,9 @@ import (
 // NOTE: Round accumulated usage once per tier, not once per turn.
 type RealtimeBilling struct {
 	dto.RealtimeUsage
-	tiers map[string]*realtimeTier
-	quota int
+	requestedTier string
+	tiers         map[string]*realtimeTier
+	quota         int
 }
 
 type realtimeTier struct {
@@ -21,9 +22,14 @@ type realtimeTier struct {
 	quota int
 }
 
-func (b *RealtimeBilling) Consume(info *relaycommon.RelayInfo, usage *dto.RealtimeUsage) error {
+func (b *RealtimeBilling) Consume(info *relaycommon.RelayInfo, usage *dto.RealtimeUsage, requestedTier string) error {
 	if usage.TotalTokens == 0 {
 		return nil
+	}
+	if b.TotalTokens == 0 {
+		b.requestedTier = requestedTier
+	} else if b.requestedTier != requestedTier {
+		b.requestedTier = ""
 	}
 	b.Add(usage)
 	if b.tiers == nil {
@@ -105,6 +111,9 @@ func (b *RealtimeBilling) finalQuota(info *relaycommon.RelayInfo) (int, *billing
 }
 
 func (b *RealtimeBilling) applyLogTier(other map[string]any) {
+	if b.requestedTier != "" {
+		other["requested_service_tier"] = b.requestedTier
+	}
 	if len(b.tiers) > 1 {
 		other["service_tier"] = "mixed"
 		other["service_tier_mixed"] = true

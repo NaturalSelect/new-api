@@ -381,7 +381,7 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 	_ = targetConn.Close()
 	_ = clientConn.Close()
 	readers.Wait()
-	if err := state.flushLocal(""); err != nil {
+	if err := state.flushLocal(realtimeTiers{}); err != nil {
 		logger.LogError(c, "realtime error: "+err.Error())
 	}
 	return nil, &state.billing

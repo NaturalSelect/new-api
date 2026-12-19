@@ -189,6 +189,20 @@ export function formatServiceTiers(
   t: (key: string) => string
 ): TierBadge[] {
   const badges: TierBadge[] = []
+  const requested = other?.requested_service_tier
+  const showRequest =
+    typeof requested === 'string' &&
+    !!requested &&
+    (requested !== other?.service_tier || other?.service_tier_mixed)
+  if (showRequest && !other?.service_tier) {
+    badges.push({
+      field: 'service_tier',
+      title: t('Service tier'),
+      label: `${t('Request')}: ${tierName(requested, t)}`,
+      variant: 'neutral',
+      showInTable: true,
+    })
+  }
   for (const field of ['service_tier', 'speed'] as const) {
     const value = other?.[field]
     if (typeof value !== 'string' || !value.trim()) continue
@@ -209,12 +223,16 @@ export function formatServiceTiers(
         ratio < 0.0001 ? String(ratio) : formatRatioCompact(ratio)
       label += ` · ${multiplier}×`
     }
+    const differentTier = field === 'service_tier' && showRequest
+    if (differentTier) {
+      label = `${t('Request')}: ${tierName(requested, t)} · ${t('Billing')}: ${label}`
+    }
     badges.push({
       field,
       title: field === 'speed' ? t('Inference speed') : t('Service tier'),
       label,
       variant,
-      showInTable: !standard || (hasRatio && ratio !== 1),
+      showInTable: !standard || (hasRatio && ratio !== 1) || !!differentTier,
     })
   }
   return badges

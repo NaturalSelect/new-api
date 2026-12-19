@@ -33,6 +33,15 @@ func TestOpenAIServiceTierFromUpstream(t *testing.T) {
 		{"responses stream", OaiResponsesStreamHandler, responsesStreamEvents(
 			`{"type":"response.created","response":{"service_tier":"default"}}`, completed,
 		), "ultrafast"},
+		{"provisional standard does not replace fast", OaiResponsesStreamHandler, responsesStreamEvents(
+			`{"type":"response.created","response":{"service_tier":"default"}}`,
+			`{"type":"response.in_progress","response":{"service_tier":"default"}}`,
+			`{"type":"response.completed","response":{"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}`,
+		), "fast"},
+		{"completed standard replaces fast", OaiResponsesStreamHandler, responsesStreamEvents(
+			`{"type":"response.created","response":{"service_tier":"fast"}}`,
+			`{"type":"response.completed","response":{"service_tier":"default","usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}`,
+		), "default"},
 		{"chat via responses", OaiResponsesToChatHandler, chatJSONResponse(response), "ultrafast"},
 		{"chat via responses stream", OaiResponsesToChatStreamHandler, responsesStreamEvents(completed), "ultrafast"},
 		{"responses via chat", OaiChatToResponsesHandler, chatJSONResponse(`{"service_tier":"economy","choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`), "economy"},

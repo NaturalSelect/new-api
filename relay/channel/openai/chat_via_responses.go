@@ -349,9 +349,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			return
 		}
 
-		if streamResp.Response != nil {
-			info.RecordOpenAIServiceTier(streamResp.Response.ServiceTier)
-		}
+		recordResponsesStreamTier(info, &streamResp)
 		switch streamResp.Type {
 		case "response.created":
 			if streamResp.Response != nil {

@@ -16,6 +16,10 @@ const (
 	RealtimeEventTypeSessionUpdated                 = "session.updated"
 	RealtimeEventTypeSessionCreated                 = "session.created"
 	RealtimeEventResponseAudioDelta                 = "response.audio.delta"
+	RealtimeEventResponseOutputAudioDelta           = "response.output_audio.delta"
+	RealtimeEventResponseOutputAudioTranscriptDelta = "response.output_audio_transcript.delta"
+	RealtimeEventResponseTextDelta                  = "response.text.delta"
+	RealtimeEventResponseOutputTextDelta            = "response.output_text.delta"
 	RealtimeEventResponseAudioTranscriptionDelta    = "response.audio_transcript.delta"
 	RealtimeEventResponseFunctionCallArgumentsDelta = "response.function_call_arguments.delta"
 	RealtimeEventResponseFunctionCallArgumentsDone  = "response.function_call_arguments.done"
@@ -23,8 +27,9 @@ const (
 )
 
 type RealtimeEvent struct {
-	EventId string `json:"event_id"`
-	Type    string `json:"type"`
+	EventId    string `json:"event_id"`
+	ResponseID string `json:"response_id,omitempty"`
+	Type       string `json:"type"`
 	//PreviousItemId string `json:"previous_item_id"`
 	ServiceTier string             `json:"service_tier,omitempty"`
 	Session     *RealtimeSession   `json:"session,omitempty"`
@@ -56,6 +61,13 @@ func (u *RealtimeUsage) Add(v *RealtimeUsage) {
 	u.InputTokenDetails.TextTokens += v.InputTokenDetails.TextTokens
 	u.InputTokenDetails.AudioTokens += v.InputTokenDetails.AudioTokens
 	u.InputTokenDetails.CachedTokens += v.InputTokenDetails.CachedTokens
+	if cached := v.InputTokenDetails.CachedTokensDetails; cached != nil {
+		if u.InputTokenDetails.CachedTokensDetails == nil {
+			u.InputTokenDetails.CachedTokensDetails = &CachedTokensDetails{}
+		}
+		u.InputTokenDetails.CachedTokensDetails.AudioTokens += cached.AudioTokens
+		u.InputTokenDetails.CachedTokensDetails.TextTokens += cached.TextTokens
+	}
 	u.InputTokenDetails.CachedCreationTokens += v.InputTokenDetails.CachedCreationTokens
 	u.InputTokenDetails.ImageTokens += v.InputTokenDetails.ImageTokens
 	u.OutputTokenDetails.TextTokens += v.OutputTokenDetails.TextTokens

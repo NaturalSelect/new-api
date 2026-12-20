@@ -187,7 +187,7 @@ func ApplyParamOverrideWithRelayInfo(jsonData []byte, info *RelayInfo) ([]byte, 
 		recorder = &paramOverrideAuditRecorder{}
 		overrideCtx[paramOverrideContextAuditRecorder] = recorder
 	}
-	result, err := ApplyParamOverride(jsonData, paramOverride, overrideCtx)
+	result, err := info.applyChannelOverrides(jsonData, overrideCtx)
 	if err != nil {
 		return nil, err
 	}

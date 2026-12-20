@@ -9,7 +9,6 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/tidwall/sjson"
 )
@@ -19,25 +18,30 @@ type realtimeTiers struct {
 	effective string
 }
 
+type realtimeTurn struct {
+	tiers realtimeTiers
+	local dto.RealtimeUsage
+}
+
 type realtimeState struct {
 	mu                 sync.Mutex
 	info               *relaycommon.RelayInfo
 	allowTier          bool
 	billing            service.RealtimeBilling
-	local              map[realtimeTiers]*dto.RealtimeUsage
 	requestedSession   string
 	initialSessionTier bool
-	pendingTiers       []realtimeTiers
-	responseTiers      map[string]realtimeTiers
+	unassigned         map[realtimeTiers]*dto.RealtimeUsage
+	pending            []*realtimeTurn
+	active             map[string]*realtimeTurn
 }
 
 func newRealtimeState(info *relaycommon.RelayInfo) *realtimeState {
 	return &realtimeState{
-		info: info,
-		allowTier: info.ChannelOtherSettings.AllowServiceTier || info.ChannelSetting.PassThroughBodyEnabled ||
-			model_setting.GetGlobalSettings().PassThroughRequestEnabled,
-		local:         make(map[realtimeTiers]*dto.RealtimeUsage),
-		responseTiers: make(map[string]realtimeTiers),
+		info:             info,
+		allowTier:        info.AllowsServiceTier(),
+		requestedSession: info.UpstreamServiceTier,
+		unassigned:       make(map[realtimeTiers]*dto.RealtimeUsage),
+		active:           make(map[string]*realtimeTurn),
 	}
 }
 
@@ -70,16 +74,24 @@ func (s *realtimeState) process(message []byte, fromClient bool) ([]byte, error)
 				info.RealtimeTools = event.Session.Tools
 			}
 			if tier := cmp.Or(event.Session.ServiceTier, event.ServiceTier); tier != "" {
-				s.requestedSession = ratio_setting.NormalizeServiceTier(tier)
+				next := ratio_setting.NormalizeServiceTier(tier)
+				if s.allowTier && next != s.requestedSession && !s.initialSessionTier {
+					info.UpstreamServiceTier = ""
+				}
+				s.requestedSession = next
 			}
 		}
 		if event.Type == dto.RealtimeEventTypeResponseCreate {
-			s.pendingTiers = append(s.pendingTiers, s.requestTiers(realtimeResponseTier(event)))
+			s.pending = append(s.pending, s.newTurn(realtimeResponseTier(event)))
 		}
-		return message, s.countLocal(event, true)
+		return message, s.countLocal(event, true, nil)
 	}
 
 	info.SetFirstResponseTime()
+	id := event.ResponseID
+	if event.Response != nil {
+		id = cmp.Or(event.Response.ID, id)
+	}
 	switch event.Type {
 	case dto.RealtimeEventTypeSessionCreated, dto.RealtimeEventTypeSessionUpdated:
 		if session := event.Session; session != nil {
@@ -90,46 +102,26 @@ func (s *realtimeState) process(message []byte, fromClient bool) ([]byte, error)
 			info.InputAudioFormat = common.GetStringIfEmpty(session.InputAudioFormat, info.InputAudioFormat)
 			info.OutputAudioFormat = common.GetStringIfEmpty(session.OutputAudioFormat, info.OutputAudioFormat)
 		}
-		return message, nil
 	case dto.RealtimeEventTypeError:
-		s.takePendingTier()
-		return message, nil
+		if len(s.pending) > 0 {
+			turn := s.takeTurn()
+			s.sessionUsage(turn.tiers).Add(&turn.local)
+		}
 	case dto.RealtimeEventTypeResponseCreated:
-		if event.Response != nil {
-			tiers := s.takePendingTier()
-			tiers.effective = provisionalResponseTier(realtimeResponseTier(event), tiers.effective)
-			s.responseTiers[event.Response.ID] = tiers
-		}
-		return message, nil
+		turn := s.responseTurn(id)
+		turn.tiers.effective = provisionalResponseTier(realtimeResponseTier(event), turn.tiers.effective)
 	case dto.RealtimeEventTypeResponseDone:
-		tiers := realtimeTiers{}
-		if response := event.Response; response != nil {
-			var ok bool
-			tiers, ok = s.responseTiers[response.ID]
-			if ok {
-				delete(s.responseTiers, response.ID)
-			} else if len(s.pendingTiers) > 0 || response.Usage != nil {
-				tiers = s.takePendingTier()
-			}
-			tiers.effective = cmp.Or(realtimeResponseTier(event), tiers.effective)
-			if response.Usage != nil {
-				clear(s.local)
-				sessionTier := info.UpstreamServiceTier
-				info.UpstreamServiceTier = ""
-				info.RecordOpenAIServiceTier(tiers.effective)
-				err := s.billing.Consume(info, response.Usage, tiers.requested)
-				info.UpstreamServiceTier = sessionTier
-				return message, err
-			}
+		return message, s.finishResponse(id, event)
+	case dto.RealtimeEventConversationItemCreated:
+		var turn *realtimeTurn
+		if len(s.pending) > 0 {
+			turn = s.pending[0]
 		}
-		if err := s.countLocal(event, true); err != nil {
-			return nil, err
-		}
-		info.IsFirstRequest = false
-		return message, s.flushLocal(tiers)
+		return message, s.countLocal(event, true, turn)
 	default:
-		return message, s.countLocal(event, false)
+		return message, s.countLocal(event, false, nil)
 	}
+	return message, nil
 }
 
 func (s *realtimeState) requestTiers(override string) realtimeTiers {
@@ -143,14 +135,68 @@ func (s *realtimeState) requestTiers(override string) realtimeTiers {
 	return tiers
 }
 
-// NOTE: The upstream assigns the response ID after response.create, before possibly out-of-order completions.
-func (s *realtimeState) takePendingTier() realtimeTiers {
-	if len(s.pendingTiers) == 0 {
-		return s.requestTiers("")
+func (s *realtimeState) sessionUsage(tiers realtimeTiers) *dto.RealtimeUsage {
+	if s.unassigned[tiers] == nil {
+		s.unassigned[tiers] = &dto.RealtimeUsage{}
 	}
-	tier := s.pendingTiers[0]
-	s.pendingTiers = s.pendingTiers[1:]
-	return tier
+	return s.unassigned[tiers]
+}
+
+func (s *realtimeState) newTurn(override string) *realtimeTurn {
+	turn := &realtimeTurn{tiers: s.requestTiers(override)}
+	for _, usage := range s.unassigned {
+		turn.local.Add(usage)
+	}
+	clear(s.unassigned)
+	return turn
+}
+
+// NOTE: Creation is ordered, but responses can finish out of order, even within one tier.
+func (s *realtimeState) takeTurn() *realtimeTurn {
+	if len(s.pending) == 0 {
+		return s.newTurn("")
+	}
+	turn := s.pending[0]
+	s.pending = s.pending[1:]
+	return turn
+}
+
+func (s *realtimeState) responseTurn(id string) *realtimeTurn {
+	if s.active[id] == nil {
+		s.active[id] = s.takeTurn()
+	}
+	return s.active[id]
+}
+
+func (s *realtimeState) onlyResponseID() string {
+	if len(s.active) == 1 {
+		for id := range s.active {
+			return id
+		}
+	}
+	return ""
+}
+
+func (s *realtimeState) finishResponse(id string, event dto.RealtimeEvent) error {
+	id = cmp.Or(id, s.onlyResponseID())
+	reported := realtimeResponseTier(event)
+	defer func() { s.info.IsFirstRequest = false }()
+	if s.active[id] == nil && len(s.pending) == 0 && reported == "" && (event.Response == nil || event.Response.Usage == nil) {
+		if err := s.countLocal(event, true, nil); err != nil {
+			return err
+		}
+		return s.flushUnassigned()
+	}
+	turn := s.responseTurn(id)
+	delete(s.active, id)
+	turn.tiers.effective = cmp.Or(reported, turn.tiers.effective)
+	if event.Response != nil && event.Response.Usage != nil {
+		return s.consume(turn.tiers, event.Response.Usage)
+	}
+	if err := s.countLocal(event, true, turn); err != nil {
+		return err
+	}
+	return s.consume(turn.tiers, &turn.local)
 }
 
 func realtimeResponseTier(event dto.RealtimeEvent) string {
@@ -161,16 +207,23 @@ func realtimeResponseTier(event dto.RealtimeEvent) string {
 	return ratio_setting.NormalizeServiceTier(tier)
 }
 
-func (s *realtimeState) countLocal(event dto.RealtimeEvent, input bool) error {
+func (s *realtimeState) countLocal(event dto.RealtimeEvent, input bool, turn *realtimeTurn) error {
 	text, audio, err := service.CountTokenRealtime(s.info, event, s.info.UpstreamModelName)
 	if err != nil || text+audio == 0 {
 		return err
 	}
-	tier := s.requestTiers("")
-	usage := s.local[tier]
-	if usage == nil {
-		usage = &dto.RealtimeUsage{}
-		s.local[tier] = usage
+	if !input {
+		if id := cmp.Or(event.ResponseID, s.onlyResponseID()); id != "" || s.active[""] != nil {
+			turn = s.responseTurn(id)
+		} else if len(s.pending) == 1 {
+			turn = s.pending[0]
+		}
+	}
+	var usage *dto.RealtimeUsage
+	if turn != nil {
+		usage = &turn.local
+	} else {
+		usage = s.sessionUsage(s.requestTiers(""))
 	}
 	usage.TotalTokens += text + audio
 	if input {
@@ -185,17 +238,32 @@ func (s *realtimeState) countLocal(event dto.RealtimeEvent, input bool) error {
 	return nil
 }
 
-// NOTE: A late session update must not reprice local estimates when upstream omits usage.
-func (s *realtimeState) flushLocal(responseTier realtimeTiers) error {
+func (s *realtimeState) consume(tiers realtimeTiers, usage *dto.RealtimeUsage) error {
 	sessionTier := s.info.UpstreamServiceTier
 	defer func() { s.info.UpstreamServiceTier = sessionTier }()
+	s.info.UpstreamServiceTier = tiers.effective
+	return s.billing.Consume(s.info, usage, tiers.requested)
+}
+
+func (s *realtimeState) flushUnassigned() error {
 	var err error
-	for tier, usage := range s.local {
-		delete(s.local, tier)
-		s.info.UpstreamServiceTier = tier.effective
-		s.info.RecordOpenAIServiceTier(responseTier.effective)
-		// NOTE: A failed reservation must not drop the remaining usage from settlement.
-		err = errors.Join(err, s.billing.Consume(s.info, usage, cmp.Or(responseTier.requested, tier.requested)))
+	for tiers, usage := range s.unassigned {
+		err = errors.Join(err, s.consume(tiers, usage))
 	}
+	clear(s.unassigned)
+	return err
+}
+
+func (s *realtimeState) flushLocal() error {
+	// NOTE: A failed reservation must not drop the remaining usage from settlement.
+	err := s.flushUnassigned()
+	for _, turn := range s.pending {
+		err = errors.Join(err, s.consume(turn.tiers, &turn.local))
+	}
+	s.pending = nil
+	for _, turn := range s.active {
+		err = errors.Join(err, s.consume(turn.tiers, &turn.local))
+	}
+	clear(s.active)
 	return err
 }

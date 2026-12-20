@@ -1,7 +1,6 @@
 package service
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -26,7 +25,13 @@ func TaskServiceTierQuota(base, ratio float64) int {
 }
 
 func addTaskServiceTierLog(other map[string]any, tier *model.TaskServiceTier) {
-	if tier != nil && tier.Name != "" {
+	if tier == nil {
+		return
+	}
+	if tier.Requested != "" {
+		other["requested_service_tier"] = tier.Requested
+	}
+	if tier.Name != "" {
 		other["service_tier"] = tier.Name
 		if tier.Ratio != 1 {
 			other["service_tier_ratio"] = tier.Ratio
@@ -273,12 +278,11 @@ func settleTaskServiceTier(ctx context.Context, task *model.Task, result *relayc
 	reported := ratio_setting.NormalizeServiceTier(result.ServiceTier)
 	if reported != "" && reported != tier.Name {
 		tier.Name = reported
-		modelName := cmp.Or(task.Properties.UpstreamModelName, taskModelName(task))
-		tier.Ratio = ratio_setting.CurrentServiceTierRates().Ratio(tier.ChannelType, modelName, reported, time.Unix(task.SubmitTime, 0))
+		tier.Ratio = ratio_setting.CurrentServiceTierRates().RateForModels(tier.ChannelType, taskModelName(task),
+			task.Properties.UpstreamModelName, reported, time.Unix(task.SubmitTime, 0)).Input
 	}
-	if !bc.PerCallBilling && result.TotalTokens > 0 {
-		RecalculateTaskQuotaByTokens(ctx, task, result.TotalTokens)
-	} else if tier.Name != previousTier {
+	repriced := !bc.PerCallBilling && RecalculateTaskQuotaByTokens(ctx, task, result.TotalTokens)
+	if !repriced && tier.Name != previousTier {
 		RecalculateTaskQuota(ctx, task, TaskServiceTierQuota(float64(tier.BaseQuota), tier.Ratio), "service_tier 调整")
 	}
 	if task.ID != 0 && (task.Quota != previousQuota || tier.Name != previousTier) {
@@ -291,9 +295,9 @@ func settleTaskServiceTier(ctx context.Context, task *model.Task, result *relayc
 // RecalculateTaskQuotaByTokens 根据实际 token 消耗重新计费（异步差额结算）。
 // 当任务成功且返回了 totalTokens 时，根据模型倍率和分组倍率重新计算实际扣费额度，
 // 与预扣费的差额进行补扣或退还。支持钱包和订阅计费来源。
-func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTokens int) {
+func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTokens int) bool {
 	if totalTokens <= 0 {
-		return
+		return false
 	}
 
 	modelName := taskModelName(task)
@@ -302,7 +306,7 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 	modelRatio, hasRatioSetting, _ := ratio_setting.GetModelRatio(modelName)
 	// 只有配置了倍率(非固定价格)时才按 token 重新计费
 	if !hasRatioSetting || modelRatio <= 0 {
-		return
+		return false
 	}
 
 	// 获取用户和组的倍率信息
@@ -314,7 +318,7 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 		}
 	}
 	if group == "" {
-		return
+		return false
 	}
 
 	groupRatio := ratio_setting.GetGroupRatio(group)
@@ -346,4 +350,5 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 
 	reason := fmt.Sprintf("token重算：tokens=%d, modelRatio=%.2f, groupRatio=%.2f, otherMultiplier=%.4f", totalTokens, modelRatio, finalGroupRatio, otherMultiplier)
 	RecalculateTaskQuota(ctx, task, actualQuota, reason)
+	return true
 }

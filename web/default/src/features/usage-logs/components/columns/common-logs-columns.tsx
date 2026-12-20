@@ -42,7 +42,6 @@ import type { UsageLog } from '../../data/schema'
 import {
   formatModelName,
   formatRatioCompact,
-  formatServiceTiers,
   getFirstResponseTimeColor,
   getResponseTimeColor,
   getTieredBillingSummary,
@@ -530,27 +529,12 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
 
         const other = parseLogOther(log.other)
         const modelInfo = formatModelName(log, other)
-        const tiers = formatServiceTiers(other, t).filter(
-          (tier) => tier.showInTable
-        )
 
         return (
-          <div className='flex w-fit flex-col items-start gap-0.5'>
-            <ModelBadge
-              modelName={modelInfo.name}
-              actualModel={modelInfo.actualModel}
-            />
-            {tiers.map((tier) => (
-              <StatusBadge
-                key={tier.field}
-                variant={tier.variant}
-                copyable={false}
-                className='h-auto min-h-5 max-w-72 whitespace-normal'
-              >
-                {tiers.length > 1 ? `${tier.title}: ${tier.label}` : tier.label}
-              </StatusBadge>
-            ))}
-          </div>
+          <ModelBadge
+            modelName={modelInfo.name}
+            actualModel={modelInfo.actualModel}
+          />
         )
       },
       meta: { label: t('Model'), mobileTitle: true },

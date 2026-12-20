@@ -15,29 +15,57 @@ export type TierRow = TierPair & {
   upstream: ServiceTierRate
   manual: boolean
 }
-export type TierPreview = { rows: TierRow[]; warnings: string[] }
+export type TierPreview = { rows: TierRow[] | null; warnings: string[] | null }
+export type TierPreviewResult = {
+  rows: TierRow[]
+  warnings: string[]
+  failures: { models: string[]; message: string }[]
+}
 export type TierSyncState = {
   rates: ServiceTierRates
   schedule: (Source & { interval_hours: number; pairs: TierPair[] }) | null
 }
 export type TierSyncUpdate = Partial<TierSyncState> & { remove?: TierPair[] }
 
-export function parseTierModels(text: string) {
-  const models = [
-    ...new Set(
-      text
-        .split(/[,\r\n]/)
-        .map((name) => name.trim())
-        .filter(Boolean)
-    ),
-  ]
-  if (
-    !models.length ||
-    models.length > 50 ||
-    models.some((model) => /[*?]/.test(model))
-  )
-    return null
-  return models
+const previewBatchSize = 50
+
+export function exactTierModels(names: string[]): string[] {
+  const models = new Set<string>()
+  for (const name of names) {
+    const model = name.trim().toLowerCase()
+    if (model && !/[*?]/.test(model)) models.add(model)
+  }
+  return [...models]
+}
+
+export async function previewTierBatches(
+  request: TierPreviewRequest,
+  fetchBatch: (
+    batch: TierPreviewRequest,
+    signal: AbortSignal
+  ) => Promise<TierPreview>,
+  signal: AbortSignal,
+  onProgress: (processed: number) => void
+): Promise<TierPreviewResult> {
+  const result: TierPreviewResult = { rows: [], warnings: [], failures: [] }
+  const names = [...request.models].sort()
+  for (let start = 0; start < names.length; start += previewBatchSize) {
+    signal.throwIfAborted()
+    const models = names.slice(start, start + previewBatchSize)
+    try {
+      const batch = await fetchBatch({ ...request, models }, signal)
+      result.rows.push(...(batch.rows ?? []))
+      result.warnings.push(...(batch.warnings ?? []))
+    } catch (error) {
+      result.failures.push({
+        models,
+        message: error instanceof Error ? error.message : String(error),
+      })
+    }
+    signal.throwIfAborted()
+    onProgress(start + models.length)
+  }
+  return result
 }
 
 export function tierSource(
@@ -68,7 +96,7 @@ export function validTierInterval(hours: number) {
 
 export function tierSyncUpdate(
   request: TierPreviewRequest,
-  selected: TierRow[],
+  selected: Iterable<TierRow>,
   hours: number | null
 ): TierSyncUpdate | null {
   const rates: ServiceTierRates = Object.create(null)

@@ -89,6 +89,27 @@ func claudeHTTPSSEResponse(events ...string) *http.Response {
 	}
 }
 
+func TestClaudeServiceTierConvertedResponse(t *testing.T) {
+	const model = "claude-opus-5-5"
+	for _, format := range []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses} {
+		for _, stream := range []bool{true, false} {
+			c, rec := newClaudeResponsesTestCtx(t, model)
+			info := newClaudeResponsesTestInfo(model, nil)
+			info.RelayFormat, info.IsStream, info.ShouldIncludeUsage = format, stream, true
+			info.UpstreamServiceTier = "priority"
+			resp := claudeHTTPJSONResponse(`{"type":"message","usage":{"input_tokens":12,"output_tokens":2,"cache_creation_input_tokens":3,"service_tier":"standard"}}`)
+			if stream {
+				resp = claudeHTTPSSEResponse(`{"type":"message_start","message":{"id":"msg_1","usage":{"input_tokens":12,"cache_creation_input_tokens":3,"service_tier":"priority"}}}`, `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2,"service_tier":"standard"}}`, `{"type":"message_stop"}`)
+			}
+			_, apiErr := (&Adaptor{}).DoResponse(c, resp, info)
+			require.Nil(t, apiErr)
+			require.Equal(t, "standard", info.UpstreamServiceTier)
+			require.Contains(t, rec.Body.String(), `"service_tier":"standard"`)
+			require.Contains(t, rec.Body.String(), `"cached_creation_tokens":3`)
+		}
+	}
+}
+
 func TestClaudeSpeedFromUsage(t *testing.T) {
 	const model = "claude-opus-5-5"
 	const fastStart = `{"type":"message_start","message":{"id":"msg_1","model":"claude-opus-5-5","usage":{"speed":"fast","input_tokens":10}}}`

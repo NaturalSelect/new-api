@@ -571,10 +571,10 @@ func testChannel(channel *model.Channel, testUserID int, testModel string, endpo
 	priceData = pricing.Effective(priceData)
 	var quota int
 	var tieredResult *billingexpr.TieredResult
-	if pricing.Tier.Uniform() {
-		quota, tieredResult = settleTestQuota(info, priceData, usage)
-	} else {
+	if !priceData.UsePrice && info.TieredBillingSnapshot == nil && (info.UpstreamServiceTier != "" || info.UpstreamSpeed != "") {
 		quota = service.CalculateTextQuota(c, info, usage)
+	} else {
+		quota, tieredResult = settleTestQuota(info, priceData, usage)
 	}
 	tok := time.Now()
 	milliseconds := tok.Sub(tik).Milliseconds()

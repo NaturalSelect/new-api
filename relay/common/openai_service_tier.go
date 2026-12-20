@@ -20,24 +20,35 @@ func (meta *ChannelMeta) passesRequestBody() bool {
 	return meta.ChannelSetting.PassThroughBodyEnabled || model_setting.GetGlobalSettings().PassThroughRequestEnabled
 }
 
-func (info *RelayInfo) requestedServiceTier() string {
+func (meta *ChannelMeta) AllowsServiceTier() bool {
+	return meta.ChannelOtherSettings.AllowServiceTier || meta.passesRequestBody()
+}
+
+func (info *RelayInfo) RequestedServiceTier() string {
+	var tier string
 	switch req := info.Request.(type) {
 	case *dto.GeneralOpenAIRequest:
-		return common.JsonRawMessageToString(req.ServiceTier)
+		tier = gjson.ParseBytes(req.ServiceTier).Str
+		if tier == "" && info.ChannelMeta != nil && info.ChannelType == constant.ChannelTypePoeOpenAI {
+			tier = gjson.GetBytes(req.ExtraBody, "service_tier").Str
+		}
 	case *dto.OpenAIResponsesRequest:
-		return req.ServiceTier
+		tier = req.ServiceTier
 	case *dto.ClaudeRequest:
-		return req.ServiceTier
+		tier = req.ServiceTier
 	case *dto.OpenAIResponsesCompactionRequest:
 		if req.ServiceTier != nil {
-			return *req.ServiceTier
+			tier = *req.ServiceTier
 		}
 	}
-	return ""
+	return ratio_setting.NormalizeServiceTier(tier)
 }
 
 func (info *RelayInfo) NeedsPricingPreview(c *gin.Context) bool {
-	if info.requestedServiceTier() != "" || info.requestedClaudeSpeed() != "" {
+	if info.RequestedServiceTier() != "" || info.requestedClaudeSpeed() != "" {
+		return true
+	}
+	if req, ok := info.Request.(*dto.GeneralOpenAIRequest); ok && info.ChannelMeta == nil && len(req.ExtraBody) > 0 && common.GetContextKeyInt(c, constant.ContextKeyChannelType) == constant.ChannelTypePoeOpenAI {
 		return true
 	}
 	overrides := common.GetContextKeyStringMap(c, constant.ContextKeyChannelParamOverride)
@@ -46,7 +57,7 @@ func (info *RelayInfo) NeedsPricingPreview(c *gin.Context) bool {
 	}
 	for key := range overrides {
 		switch strings.ToLower(strings.TrimSpace(key)) {
-		case "operations", "service_tier", "speed":
+		case "operations", "service_tier", "extra_body", "extra_body.service_tier", "speed":
 			return true
 		}
 	}
@@ -69,7 +80,7 @@ func (info *RelayInfo) PricingPreview(c *gin.Context) *RelayInfo {
 	preview.UpstreamServiceTier, preview.UpstreamSpeed, preview.serviceTierModel = "", "", ""
 	passThrough := preview.passesRequestBody()
 	if preview.ChannelOtherSettings.AllowServiceTier || passThrough {
-		preview.RecordOpenAIServiceTier(info.requestedServiceTier())
+		preview.RecordOpenAIServiceTier(preview.RequestedServiceTier())
 	}
 	if preview.ChannelOtherSettings.AllowSpeed || passThrough {
 		preview.RecordClaudeSpeed(info.requestedClaudeSpeed())
@@ -83,7 +94,7 @@ func (info *RelayInfo) EstimatePricingOverride() {
 		return
 	}
 	switch info.Request.(type) {
-	case *dto.GeneralOpenAIRequest, *dto.OpenAIResponsesRequest, *dto.OpenAIResponsesCompactionRequest, *dto.ClaudeRequest:
+	case *dto.GeneralOpenAIRequest, *dto.OpenAIResponsesRequest, *dto.OpenAIResponsesCompactionRequest, *dto.ClaudeRequest, *dto.GeminiChatRequest:
 	default:
 		return
 	}
@@ -100,20 +111,62 @@ func (info *RelayInfo) EstimatePricingOverride() {
 		return
 	}
 	// NOTE: Only the actual relay can return override errors against the converted request.
-	body, err = ApplyParamOverride(body, info.ParamOverride, BuildParamOverrideContext(info))
+	body, err = info.applyChannelOverrides(body, BuildParamOverrideContext(info))
 	if err == nil {
 		info.CaptureUpstreamPricingTier(body)
 	}
+}
+
+func (info *RelayInfo) applyChannelOverrides(body []byte, ctx map[string]any) ([]byte, error) {
+	if info.ChannelType != constant.ChannelTypePoeOpenAI || !gjson.GetBytes(body, "messages").Exists() {
+		return ApplyParamOverride(body, info.ParamOverride, ctx)
+	}
+	// NOTE: Poe mirrors chat parameters in extra_body. An override on either copy must also replace or delete the other.
+	const top, nested = "service_tier", "extra_body.service_tier"
+	before, mirror := gjson.GetBytes(body, top), gjson.GetBytes(body, nested)
+	if before.Raw != mirror.Raw {
+		target := nested
+		if !before.Exists() {
+			before, target = mirror, top
+		}
+		var err error
+		body, err = sjson.SetRawBytes(body, target, []byte(before.Raw))
+		if err != nil {
+			return nil, err
+		}
+	}
+	result, err := ApplyParamOverride(body, info.ParamOverride, ctx)
+	if err != nil {
+		return nil, err
+	}
+	tier, extra := gjson.GetBytes(result, top), gjson.GetBytes(result, nested)
+	if tier.Raw == extra.Raw {
+		return result, nil
+	}
+	target := nested
+	if tier.Raw == before.Raw {
+		tier, target = extra, top
+	}
+	if !tier.Exists() {
+		return sjson.DeleteBytes(result, target)
+	}
+	return sjson.SetRawBytes(result, target, []byte(tier.Raw))
 }
 
 func (info *RelayInfo) CaptureUpstreamPricingTier(body []byte) {
 	info.serviceTierCaptured = true
 	info.UpstreamServiceTier = ""
 	if info.ChannelOtherSettings.AllowServiceTier || len(info.ParamOverride) > 0 || info.passesRequestBody() {
-		info.RecordOpenAIServiceTier(gjson.GetBytes(body, "service_tier").Str)
+		tier := gjson.GetBytes(body, "service_tier").Str
+		if tier == "" && info.ChannelType == constant.ChannelTypePoeOpenAI {
+			tier = gjson.GetBytes(body, "extra_body.service_tier").Str
+		}
+		info.RecordOpenAIServiceTier(tier)
 	}
+	// NOTE: Streaming adapters may replace UpstreamModelName with a response snapshot after dispatch.
+	info.serviceTierModel = info.UpstreamModelName
 	if len(info.ParamOverride) > 0 {
-		info.serviceTierModel = gjson.GetBytes(body, "model").Str
+		info.serviceTierModel = cmp.Or(gjson.GetBytes(body, "model").Str, info.serviceTierModel)
 	}
 	if info.usesClaudeSpeed() && (info.ChannelOtherSettings.AllowSpeed || len(info.ParamOverride) > 0) {
 		info.UpstreamSpeed = ""
@@ -163,8 +216,8 @@ func (info *RelayInfo) serviceTierRate() ratio_setting.ServiceTierRate {
 	if rates == nil {
 		rates = ratio_setting.CurrentServiceTierRates()
 	}
-	model := cmp.Or(info.serviceTierModel, info.UpstreamModelName, info.OriginModelName)
-	return rates.Rate(info.ChannelType, model, info.UpstreamServiceTier, info.StartTime)
+	upstream := cmp.Or(info.serviceTierModel, info.UpstreamModelName)
+	return rates.RateForModels(info.ChannelType, info.OriginModelName, upstream, info.UpstreamServiceTier, info.StartTime)
 }
 
 type TokenPricing struct {
@@ -178,7 +231,7 @@ func (info *RelayInfo) TokenPricing() TokenPricing {
 	}
 	speed := 1.0
 	if info.usesClaudeSpeed() {
-		model := cmp.Or(info.UpstreamModelName, info.OriginModelName)
+		model := cmp.Or(info.serviceTierModel, info.UpstreamModelName, info.OriginModelName)
 		speed = ratio_setting.GetClaudeSpeedRatio(model, info.UpstreamSpeed)
 	}
 	return TokenPricing{Speed: speed, Tier: info.serviceTierRate()}
@@ -211,8 +264,8 @@ func (p TokenPricing) Effective(price types.PriceData) types.PriceData {
 func (p TokenPricing) TokenQuota(modelRatio float64, input, output, read, write decimal.Decimal) decimal.Decimal {
 	t := p.Tier
 	if t.Uniform() {
-		ratio := scaleModelRatio(modelRatio, scaleModelRatio(t.Input, p.Speed))
-		return input.Add(output).Add(read).Add(write).Mul(decimal.NewFromFloat(ratio))
+		return input.Add(output).Add(read).Add(write).Mul(decimal.NewFromFloat(t.Input)).
+			Mul(decimal.NewFromFloat(modelRatio)).Mul(decimal.NewFromFloat(p.Speed))
 	}
 	return input.Mul(decimal.NewFromFloat(t.Input)).Add(output.Mul(decimal.NewFromFloat(t.Output))).
 		Add(read.Mul(decimal.NewFromFloat(t.CacheRead))).Add(write.Mul(decimal.NewFromFloat(t.CacheWrite))).

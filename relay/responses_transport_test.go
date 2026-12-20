@@ -106,6 +106,30 @@ func TestChatViaResponsesRetainsOnlyAllowedServiceTier(t *testing.T) {
 	}
 }
 
+func TestRealtimeServiceTierHandshakeAndRetry(t *testing.T) {
+	c := newTransportTestContext(nil)
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/realtime?model=local&service_tier=Fast&x=0", nil)
+	common.SetContextKey(c, appconstant.ContextKeyChannelType, appconstant.ChannelTypeOpenAI)
+	common.SetContextKey(c, appconstant.ContextKeyOriginalModel, "local")
+	c.Set("model_mapping", `{"local":"upstream"}`)
+	info := relaycommon.GenRelayInfoWs(c, nil)
+	frozen := info.ServiceTierRates
+	for _, allowed := range []bool{true, false} {
+		common.SetContextKey(c, appconstant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{AllowServiceTier: allowed})
+		require.NoError(t, prepareRealtimeRequest(c, info))
+		require.Same(t, frozen, info.ServiceTierRates)
+		require.Equal(t, "upstream", info.UpstreamModelName)
+		require.Contains(t, info.RequestURLPath, "model=upstream")
+		require.Contains(t, info.RequestURLPath, "x=0")
+		require.Equal(t, allowed, strings.Contains(info.RequestURLPath, "service_tier=Fast"))
+		require.Equal(t, allowed, info.UpstreamServiceTier == "fast")
+		info.RecordOpenAIServiceTier("premium")
+	}
+	require.Empty(t, info.UpstreamSpeed)
+	require.Equal(t, "local", c.Query("model"))
+	require.Equal(t, "Fast", c.Query("service_tier"))
+}
+
 func TestResponsesSocketFastTierLog(t *testing.T) {
 	oldTimeout := appconstant.StreamingTimeout
 	appconstant.StreamingTimeout = 30

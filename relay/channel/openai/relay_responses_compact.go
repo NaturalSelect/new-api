@@ -32,15 +32,5 @@ func OaiResponsesCompactionHandler(c *gin.Context, info *relaycommon.RelayInfo, 
 	info.RecordOpenAIServiceTier(compactResp.ServiceTier)
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 
-	usage := dto.Usage{}
-	if compactResp.Usage != nil {
-		usage.PromptTokens = compactResp.Usage.InputTokens
-		usage.CompletionTokens = compactResp.Usage.OutputTokens
-		usage.TotalTokens = compactResp.Usage.TotalTokens
-		if compactResp.Usage.InputTokensDetails != nil {
-			usage.PromptTokensDetails.CachedTokens = compactResp.Usage.InputTokensDetails.CachedTokens
-		}
-	}
-
-	return &usage, nil
+	return compactResp.Usage.ResponsesBillingUsage(), nil
 }

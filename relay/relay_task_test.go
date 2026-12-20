@@ -85,6 +85,7 @@ func TestDoubaoTaskServiceTierSubmit(t *testing.T) {
 			require.True(t, info.PriceData.UsePrice)
 			require.Equal(t, 812, info.Billing.GetPreConsumedQuota())
 			require.Equal(t, 1400, result.ServiceTier.BaseQuota)
+			require.Equal(t, "flex", result.ServiceTier.Requested)
 			require.Equal(t, tc.tier, result.ServiceTier.Name)
 			require.Equal(t, tc.quota, result.Quota)
 			require.Equal(t, result.Quota, info.PriceData.Quota)

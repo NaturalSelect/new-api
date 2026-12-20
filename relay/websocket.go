@@ -3,7 +3,9 @@ package relay
 import (
 	"fmt"
 
+	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
 
@@ -11,8 +13,33 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-func WssHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
+func prepareRealtimeRequest(c *gin.Context, info *relaycommon.RelayInfo) error {
 	info.InitChannelMeta(c)
+	if err := helper.ModelMappedHelper(c, info, nil); err != nil {
+		return err
+	}
+	if info.ChannelType == constant.ChannelTypeAzure || info.ChannelType == constant.ChannelTypeCustom {
+		return nil
+	}
+	upstream := *c.Request.URL
+	query := upstream.Query()
+	if info.IsModelMapped {
+		query.Set("model", info.UpstreamModelName)
+	}
+	if !info.AllowsServiceTier() {
+		query.Del("service_tier")
+	} else {
+		info.RecordOpenAIServiceTier(query.Get("service_tier"))
+	}
+	upstream.RawQuery = query.Encode()
+	info.RequestURLPath = upstream.RequestURI()
+	return nil
+}
+
+func WssHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
+	if err := prepareRealtimeRequest(c, info); err != nil {
+		return types.NewError(err, types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
+	}
 
 	adaptor := GetAdaptor(info.ApiType)
 	if adaptor == nil {
@@ -40,6 +67,6 @@ func WssHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.
 		service.ResetStatusCode(newAPIError, statusCodeMappingStr)
 		return newAPIError
 	}
-	service.PostWssConsumeQuota(c, info, info.UpstreamModelName, usage.(*service.RealtimeBilling), "")
+	service.PostWssConsumeQuota(c, info, info.OriginModelName, usage.(*service.RealtimeBilling), "")
 	return nil
 }

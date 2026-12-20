@@ -100,10 +100,14 @@ export async function getServiceTierSync() {
   return tierData(res.data)
 }
 
-export async function previewServiceTierSync(request: TierPreviewRequest) {
+export async function previewServiceTierSync(
+  request: TierPreviewRequest,
+  signal: AbortSignal
+) {
   const res = await api.post<TierResponse<TierPreview>>(
     `${tierSyncPath}/preview`,
-    request
+    request,
+    { signal, skipBusinessError: true, skipErrorHandler: true }
   )
   return tierData(res.data)
 }

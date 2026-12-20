@@ -133,6 +133,7 @@ func doAwsClientRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor,
 		if err != nil {
 			return nil, types.NewError(errors.Wrap(err, "marshal nova request"), types.ErrorCodeBadResponseBody)
 		}
+		info.CaptureUpstreamPricingTier(reqBody)
 		awsReq.Body = reqBody
 		a.AwsReq = awsReq
 		return nil, nil
@@ -187,9 +188,13 @@ func buildAwsRequestBody(c *gin.Context, info *relaycommon.RelayInfo, awsClaudeR
 		}
 		delete(data, "model")
 		delete(data, "stream")
-		return common.Marshal(data)
+		awsClaudeReq = data
 	}
-	return common.Marshal(awsClaudeReq)
+	body, err := common.Marshal(awsClaudeReq)
+	if err == nil {
+		info.CaptureUpstreamPricingTier(body)
+	}
+	return body, err
 }
 
 func getAwsRegionPrefix(awsRegionId string) string {

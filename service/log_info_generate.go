@@ -9,7 +9,6 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
@@ -51,6 +50,9 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 		if pricing.Speed != 1 {
 			other["speed_ratio"] = pricing.Speed
 		}
+	}
+	if requested := relayInfo.RequestedServiceTier(); requested != "" {
+		other["requested_service_tier"] = requested
 	}
 	if relayInfo.UpstreamServiceTier != "" {
 		other["service_tier"] = relayInfo.UpstreamServiceTier
@@ -105,11 +107,6 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 func appendResponsesWebSocketInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, other map[string]interface{}) {
 	if ctx == nil || ctx.Request == nil || relaycommon.GetResponsesSocketTurn(ctx.Request.Context()) == nil {
 		return
-	}
-	if req, ok := relayInfo.Request.(*dto.OpenAIResponsesRequest); ok {
-		if tier := ratio_setting.NormalizeServiceTier(req.ServiceTier); tier != "" {
-			other["requested_service_tier"] = tier
-		}
 	}
 	other["responses_ws"] = "client"
 	if relayInfo.UpstreamWebSocket {
@@ -263,7 +260,7 @@ func appendFinalRequestFormat(relayInfo *relaycommon.RelayInfo, other map[string
 }
 
 func appendAudioInputs(other map[string]any, relayInfo *relaycommon.RelayInfo, in dto.InputTokenDetails) {
-	if _, split := other["service_tier_ratios"]; split {
+	if !relayInfo.PriceData.UsePrice && relayInfo.TieredBillingSnapshot == nil && (in.CachedTokens > 0 || in.CachedCreationTokens > 0) {
 		price := relayInfo.TokenPricing().Effective(relayInfo.PriceData)
 		in = splitAudioInputs(in)
 		other["cache_tokens"] = in.CachedTokens

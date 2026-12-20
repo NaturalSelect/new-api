@@ -22,12 +22,16 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-func audioPrices(info *relaycommon.RelayInfo, model string) types.PriceData {
-	price := info.PriceData
-	price.CompletionRatio = ratio_setting.GetCompletionRatio(model)
-	price.AudioRatio = ratio_setting.GetAudioRatio(model)
-	price.AudioCompletionRatio = ratio_setting.GetAudioCompletionRatio(model)
-	return price
+func normalizeAudioDetails(input, output int, in *dto.InputTokenDetails, out *dto.OutputTokenDetails) {
+	in.TextTokens = max(in.TextTokens, input-in.AudioTokens-in.ImageTokens)
+	out.TextTokens = max(out.TextTokens, output-out.AudioTokens-out.ImageTokens)
+	if cached := in.CachedTokensDetails; cached != nil {
+		in.CachedTokens = max(in.CachedTokens, cached.TextTokens+cached.AudioTokens)
+	}
+	// NOTE: Allocate aggregate cache hits per response before summing different modalities across turns.
+	if in.CachedTokens > in.TextTokens && in.CachedTokensDetails == nil {
+		in.CachedTokensDetails = &dto.CachedTokensDetails{TextTokens: in.TextTokens, AudioTokens: min(in.AudioTokens, in.CachedTokens-in.TextTokens)}
+	}
 }
 
 func hasCustomModelRatio(modelName string, currentRatio float64) bool {
@@ -38,11 +42,20 @@ func hasCustomModelRatio(modelName string, currentRatio float64) bool {
 	return currentRatio != defaultRatio
 }
 
+func cachedAudioTokens(in dto.InputTokenDetails) int {
+	if in.CachedTokensDetails == nil {
+		return 0
+	}
+	return min(in.CachedTokens, in.AudioTokens, in.CachedTokensDetails.AudioTokens)
+}
+
 func splitAudioInputs(in dto.InputTokenDetails) dto.InputTokenDetails {
 	// NOTE: Aggregate cache counts are included in the input totals, not extra tokens.
+	cachedAudio := cachedAudioTokens(in)
 	in.CachedTokens = min(in.CachedTokens, in.TextTokens+in.AudioTokens)
 	in.CachedCreationTokens = min(in.CachedCreationTokens, in.TextTokens+in.AudioTokens-in.CachedTokens)
-	cached := in.CachedTokens + in.CachedCreationTokens
+	in.AudioTokens -= cachedAudio
+	cached := in.CachedTokens + in.CachedCreationTokens - cachedAudio
 	in.AudioTokens -= max(0, cached-in.TextTokens)
 	in.TextTokens = max(0, in.TextTokens-cached)
 	return in
@@ -54,15 +67,12 @@ func calculateAudioQuota(price types.PriceData, pricing relaycommon.TokenPricing
 		return int(decimal.NewFromFloat(price.ModelPrice).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).Mul(group).IntPart())
 	}
 	tokens := func(n int) decimal.Decimal { return decimal.NewFromInt(int64(n)) }
-	var read, write decimal.Decimal
-	if !pricing.Tier.Uniform() {
-		in = splitAudioInputs(in)
-		read = tokens(in.CachedTokens).Mul(decimal.NewFromFloat(price.CacheRatio))
-		write = tokens(in.CachedCreationTokens).Mul(decimal.NewFromFloat(price.CacheCreationRatio))
-	}
+	in = splitAudioInputs(in)
+	read := tokens(in.CachedTokens).Mul(decimal.NewFromFloat(price.CacheRatio))
+	write := tokens(in.CachedCreationTokens).Mul(decimal.NewFromFloat(price.CacheCreationRatio))
 	audio := decimal.NewFromFloat(price.AudioRatio)
-	input := tokens(in.TextTokens).Add(tokens(in.AudioTokens).Mul(audio))
-	output := tokens(out.TextTokens).Mul(decimal.NewFromFloat(price.CompletionRatio)).
+	input := tokens(in.TextTokens).Add(tokens(in.AudioTokens).Mul(audio)).Add(tokens(in.ImageTokens).Mul(decimal.NewFromFloat(price.ImageRatio)))
+	output := tokens(out.TextTokens + out.ImageTokens).Mul(decimal.NewFromFloat(price.CompletionRatio)).
 		Add(tokens(out.AudioTokens).Mul(audio).Mul(decimal.NewFromFloat(price.AudioCompletionRatio)))
 	quota := pricing.TokenQuota(price.ModelRatio, input, output, read, write).Mul(group)
 	if price.ModelRatio != 0 && !group.IsZero() && quota.LessThanOrEqual(decimal.Zero) {
@@ -123,7 +133,7 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 	useTimeSeconds := time.Now().Unix() - relayInfo.StartTime.Unix()
 
 	tokenName := ctx.GetString("token_name")
-	price := relayInfo.TokenPricing().Effective(audioPrices(relayInfo, relayInfo.UpstreamModelName))
+	price := relayInfo.TokenPricing().Effective(relayInfo.PriceData)
 	modelRatio := price.ModelRatio
 	groupRatio := relayInfo.PriceData.GroupRatioInfo.GroupRatio
 	modelPrice := relayInfo.PriceData.ModelPrice
@@ -205,6 +215,9 @@ func CalcOpenRouterCacheCreateTokens(usage dto.Usage, priceData types.PriceData)
 }
 
 func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent string) {
+	normalized := *usage
+	usage = &normalized
+	normalizeAudioDetails(usage.PromptTokens, usage.CompletionTokens, &usage.PromptTokensDetails, &usage.CompletionTokenDetails)
 
 	var tieredUsedVars map[string]bool
 	if snap := relayInfo.TieredBillingSnapshot; snap != nil {
@@ -218,7 +231,7 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 
 	useTimeSeconds := time.Now().Unix() - relayInfo.StartTime.Unix()
 	tokenName := ctx.GetString("token_name")
-	base := audioPrices(relayInfo, relayInfo.OriginModelName)
+	base := relayInfo.PriceData
 	pricing := relayInfo.TokenPricing()
 	price := pricing.Effective(base)
 	modelRatio := price.ModelRatio

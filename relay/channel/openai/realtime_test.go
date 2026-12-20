@@ -36,7 +36,7 @@ func newTestRealtimeInfo(t *testing.T) (*relaycommon.RelayInfo, *realtimeReserva
 	reservations := &realtimeReservations{}
 	return &relaycommon.RelayInfo{
 		ChannelMeta:      &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, UpstreamModelName: "realtime"},
-		PriceData:        types.PriceData{ModelRatio: 1, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}},
+		PriceData:        types.PriceData{ModelRatio: 1, CompletionRatio: ratio_setting.GetCompletionRatio("realtime"), GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}},
 		ServiceTierRates: rates, Billing: reservations, IsFirstRequest: true,
 	}, reservations
 }
@@ -113,7 +113,10 @@ func TestRealtimeSessionFastAfterInitialStandard(t *testing.T) {
 	process(done, false)
 	process(`{"type":"session.updated","session":{"service_tier":"standard"}}`, false)
 	process(done, false)
-	require.Equal(t, []int{20, 30}, reservations.targets)
+	process(`{"type":"session.update","session":{"service_tier":"premium"}}`, true)
+	process(`{"type":"session.updated","session":{}}`, false)
+	process(done, false)
+	require.Equal(t, []int{20, 30, 60}, reservations.targets)
 }
 
 func TestRealtimeFallbackByResponseID(t *testing.T) {
@@ -136,7 +139,55 @@ func TestRealtimeFallbackByResponseID(t *testing.T) {
 	process(`{"type":"response.create","service_tier":"flex"}`, true)
 	process(`{"type":"response.done","response":{`+usage+`}}`, false)
 	require.Equal(t, []int{30, 40, 45, 50}, reservations.targets)
-	require.Empty(t, state.responseTiers)
+	require.Empty(t, state.active)
+}
+
+func TestRealtimeConcurrentServiceTierUsage(t *testing.T) {
+	info, reservations := newTestRealtimeInfo(t)
+	info.ChannelOtherSettings.AllowServiceTier = true
+	state := newRealtimeState(info)
+	process := func(frame string, client bool) {
+		_, err := state.process([]byte(frame), client)
+		require.NoError(t, err)
+	}
+	process(`{"type":"response.create","response":{"service_tier":"flex"}}`, true)
+	process(`{"type":"response.created","response":{"id":"a"}}`, false)
+	process(`{"type":"response.create","response":{"service_tier":"premium"}}`, true)
+	process(`{"type":"response.created","response":{"id":"b"}}`, false)
+	process(`{"type":"response.audio_transcript.delta","response_id":"a","delta":"discard me"}`, false)
+	process(`{"type":"response.audio_transcript.delta","response_id":"b","delta":"keep me"}`, false)
+	process(`{"type":"response.done","response":{"id":"a","usage":{"total_tokens":10,"input_tokens":10,"input_token_details":{"text_tokens":10}}}}`, false)
+	process(`{"type":"response.done","response":{"id":"b"}}`, false)
+	n := service.CountTextToken("keep me", info.UpstreamModelName)
+	require.Positive(t, n)
+	require.Equal(t, 10+n, state.billing.TotalTokens)
+	require.Equal(t, []int{5, 5 + n*int(ratio_setting.GetCompletionRatio(info.UpstreamModelName))*3}, reservations.targets)
+}
+
+func TestRealtimeServiceTierLocalOnClose(t *testing.T) {
+	info, hold := newTestRealtimeInfo(t)
+	info.ChannelOtherSettings.AllowServiceTier = true
+	state := newRealtimeState(info)
+	process := func(frame string, client bool) {
+		_, err := state.process([]byte(frame), client)
+		require.NoError(t, err)
+	}
+	for _, id := range []string{"a", "b"} {
+		process(`{"type":"response.create","response":{"service_tier":"premium"}}`, true)
+		process(`{"type":"response.created","response":{"id":"`+id+`"}}`, false)
+		process(`{"type":"response.output_text.delta","response_id":"`+id+`","delta":"estimated"}`, false)
+	}
+	process(`{"type":"response.done","response":{"id":"b","usage":{"input_tokens":10,"total_tokens":10}}}`, false)
+	process(`{"type":"response.output_audio_transcript.delta","delta":"estimated"}`, false)
+	process(`{"type":"conversation.item.created","item":{"type":"message","content":[{"type":"input_text","text":"estimated"}]}}`, false)
+	process(`{"type":"response.create","response":{"service_tier":"premium"}}`, true)
+	process(`{"type":"session.update","session":{"instructions":"estimated"}}`, true)
+	require.NoError(t, state.flushLocal())
+	require.NoError(t, state.flushLocal())
+	n := service.CountTextToken("estimated", info.UpstreamModelName)
+	require.Equal(t, 10+2*n, state.billing.InputTokens)
+	require.Equal(t, 2*n, state.billing.OutputTokens)
+	require.Equal(t, 30+4*n+6*n*int(ratio_setting.GetCompletionRatio(info.UpstreamModelName)), hold.targets[len(hold.targets)-1])
 }
 
 func TestRealtimeLocalUsageKeepsConfirmedTier(t *testing.T) {
@@ -162,7 +213,7 @@ func TestRealtimeLocalUsageKeepsConfirmedTier(t *testing.T) {
 	require.Equal(t, "premium", info.UpstreamServiceTier)
 	input()
 	upstream(`{"type":"session.updated","session":{"service_tier":"flex"}}`)
-	require.NoError(t, state.flushLocal(realtimeTiers{}))
+	require.NoError(t, state.flushLocal())
 	flex := (n + 1) / 2
 	require.Equal(t, []int{3, 3 + flex, 3 + flex + 3*n}, reservations.targets)
 	require.Equal(t, 1+2*n, state.billing.TotalTokens)

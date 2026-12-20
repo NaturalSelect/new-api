@@ -158,11 +158,10 @@ export function formatRatioCompact(ratio: number | undefined): string {
 }
 
 type TierBadge = {
-  field: 'service_tier' | 'speed'
+  field: 'requested_service_tier' | 'service_tier' | 'speed'
   title: string
   label: string
   variant: StatusBadgeProps['variant']
-  showInTable: boolean
 }
 
 function tierName(tier: string, t: (key: string) => string): string {
@@ -195,13 +194,12 @@ export function formatServiceTiers(
     typeof requested === 'string' &&
     !!requested &&
     (requested !== other?.service_tier || other?.service_tier_mixed)
-  if (showRequest && !other?.service_tier) {
+  if (showRequest) {
     badges.push({
-      field: 'service_tier',
-      title: t('Service tier'),
-      label: `${t('Request')}: ${tierName(requested, t)}`,
+      field: 'requested_service_tier',
+      title: t('Requested service tier'),
+      label: tierName(requested, t),
       variant: 'neutral',
-      showInTable: true,
     })
   }
   for (const field of ['service_tier', 'speed'] as const) {
@@ -220,7 +218,6 @@ export function formatServiceTiers(
       ratio != null &&
       Number.isFinite(ratio) &&
       ratio > 0
-    const standard = ['auto', 'standard', 'default'].includes(tier)
     let variant: TierBadge['variant'] = 'neutral'
     if (tier === 'ultrafast') variant = 'purple'
     else if (tier === 'priority' || tier === 'fast') variant = 'info'
@@ -234,21 +231,10 @@ export function formatServiceTiers(
         ratio < 0.0001 ? String(ratio) : formatRatioCompact(ratio)
       label += ` · ${multiplier}×`
     }
-    const differentTier = field === 'service_tier' && showRequest
-    if (differentTier) {
-      label = `${t('Request')}: ${tierName(requested, t)} · ${t('Billing')}: ${label}`
-    }
-    badges.push({
-      field,
-      title: field === 'speed' ? t('Inference speed') : t('Service tier'),
-      label,
-      variant,
-      showInTable:
-        !standard ||
-        !!components ||
-        (hasRatio && ratio !== 1) ||
-        !!differentTier,
-    })
+    let title = t('Service tier')
+    if (field === 'speed') title = t('Inference speed')
+    else if (showRequest) title = t('Billed service tier')
+    badges.push({ field, title, label, variant })
   }
   return badges
 }

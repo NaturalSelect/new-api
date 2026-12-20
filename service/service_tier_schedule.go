@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -103,9 +104,6 @@ func (state *savedTierSync) setSchedule(raw json.RawMessage, now time.Time) erro
 		}
 		seen[*pair] = true
 	}
-	if len(plan.models()) > maxTierSyncModels {
-		return fmt.Errorf("select at most %d models", maxTierSyncModels)
-	}
 	if plan.Source == "newapi" {
 		if _, err := model.GetChannelById(plan.ChannelID, false); err != nil {
 			return err
@@ -188,12 +186,29 @@ func runServiceTierSync(ctx context.Context, now time.Time) error {
 		return err
 	}
 	plan := state.Schedule
-	rates, warnings, fetchErr := plan.fetch(ctx, plan.models())
-	if ctx.Err() != nil {
-		return ctx.Err()
+	models := plan.models()
+	batches := [][]string{models}
+	if plan.Source == "openrouter" {
+		batches = slices.Collect(slices.Chunk(models, maxTierSyncModels))
 	}
-	for _, warning := range warnings {
-		logger.LogWarn(ctx, "service tier sync: "+warning)
+	rates := make(ratio_setting.ServiceTierRules, len(models))
+	var syncErrs []error
+	for i, batch := range batches {
+		if i > 0 && tierSyncRaw() != previous {
+			return nil
+		}
+		fetched, warnings, err := plan.fetch(ctx, batch)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		for _, warning := range warnings {
+			logger.LogWarn(ctx, "service tier sync: "+warning)
+		}
+		if err != nil {
+			syncErrs = append(syncErrs, fmt.Errorf("%s batch %d/%d: %w", plan.Source, i+1, len(batches), err))
+			continue
+		}
+		maps.Copy(rates, fetched)
 	}
 	// NOTE: Never hold the writer lock across upstream I/O or restore an edited plan.
 	tierSyncMu.Lock()
@@ -201,20 +216,24 @@ func runServiceTierSync(ctx context.Context, now time.Time) error {
 	if tierSyncRaw() != previous {
 		return nil
 	}
-	if fetchErr == nil {
-		local := ratio_setting.CurrentServiceTierRates()
-		for _, pair := range plan.Pairs {
-			rate, found := rates[pair.Model][pair.Tier]
-			if !found || state.Rates[pair.Model][pair.Tier].Input == 0 {
-				continue
-			}
-			if _, manual := local.ConfiguredRate(pair.Model, pair.Tier); !manual {
-				state.Rates[pair.Model][pair.Tier] = rate
-			}
+	local := ratio_setting.CurrentServiceTierRates()
+	for _, pair := range plan.Pairs {
+		rate, found := rates[pair.Model][pair.Tier]
+		if !found || state.Rates[pair.Model][pair.Tier].Input == 0 {
+			continue
+		}
+		if _, manual := local.ConfiguredRate(pair.Model, pair.Tier); !manual {
+			state.Rates[pair.Model][pair.Tier] = rate
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	state.NextRun = plan.nextRun(now)
-	return errors.Join(fetchErr, state.save(previous))
+	if err := state.save(previous); err != nil {
+		syncErrs = append(syncErrs, err)
+	}
+	return errors.Join(syncErrs...)
 }
 
 func StartServiceTierSyncTask() {

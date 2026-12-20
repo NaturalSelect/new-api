@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/stretchr/testify/require"
@@ -97,9 +98,11 @@ func TestPublicTierOpenAI(t *testing.T) {
 	models := []string{"openai/gpt-5.4", "GPT-4o-mini", "gpt-6.2-astra", "gpt-5.3-codex", "gpt-6.2-sol-healthcare", "other/gpt-5.4", "gpt-5.4-2026-03-05"}
 	rates, warnings, err := fetchPublicTierRates(t.Context(), client, "openai", models)
 	require.NoError(t, err)
-	require.Len(t, warnings, 2)
-	require.Len(t, rates, 5)
-	require.Equal(t, publicTierRates{"flex": {Input: 0.5, Output: 0.5, CacheRead: 0.52, CacheWrite: 0.5}}, rates["openai/gpt-5.4"])
+	require.Len(t, warnings, 3)
+	require.Len(t, rates, 4)
+	// NOTE: Cached input is 0.13/0.25 = 0.52 for short context but 0.25/0.50 = 0.5 for long.
+	require.NotContains(t, rates, "openai/gpt-5.4")
+	require.Contains(t, strings.Join(warnings, "\n"), "openai/gpt-5.4: skipped flex (conflicting prices")
 	require.Equal(t, publicTierRates{"ultrafast": ratio_setting.UniformServiceTierRate(3)}, rates["gpt-6.2-astra"])
 	for model, multiplier := range map[string]float64{"GPT-4o-mini": 5.0 / 3, "gpt-5.3-codex": 2, "gpt-6.2-sol-healthcare": 2} {
 		rate := ratio_setting.UniformServiceTierRate(multiplier)
@@ -109,9 +112,60 @@ func TestPublicTierOpenAI(t *testing.T) {
 
 func TestPublicTierOpenAINewTier(t *testing.T) {
 	tables := parseOpenAITierPrices(strings.ReplaceAll(openAITierFixture, "Fast pricing data", "Burst-V2 pricing data"))
-	rates, warnings := resolvePublicTierRates("gpt-4o-mini", []publicTierTable{tables["gpt-4o-mini"]})
+	rates, warnings := resolvePublicTierRates("gpt-4o-mini", tables["gpt-4o-mini"])
 	require.Empty(t, warnings)
 	require.Equal(t, publicTierRates{"burst-v2": ratio_setting.UniformServiceTierRate(5.0 / 3)}, rates)
+}
+
+func TestPublicTierOpenAIContextPairing(t *testing.T) {
+	const markdown = `
+### Standard pricing data
+| Model | Input | Output | Cached input | Long context input | Long context output | Long context cached input |
+| gpt-mixed | $2 | $4 | $0.5 | $6 | $8 | $1 |
+| gpt-short | $2 | $4 | $0.5 | - | - | - |
+| gpt-long | - | - | - | $6 | $8 | $1 |
+### Priority pricing data
+| Model | Input | Output | Cached input |
+| gpt-mixed (short context) | $4 | $12 | $2 |
+| gpt-mixed (long context) | $12 | $24 | $4 |
+| gpt-short | $4 | $12 | $2 |
+| gpt-long (long context) | $12 | $24 | $4 |
+### Flex pricing data
+| Model | Input | Output | Cached input |
+| gpt-mixed | $1 | $2 | $0.25 |
+`
+	models := []string{"gpt-mixed", "gpt-short", "gpt-long"}
+	client := publicTierFixture(t, map[string]string{openAITierPricingURL: markdown})
+	rates, warnings, err := fetchPublicTierRates(t.Context(), client, "openai", models)
+	require.NoError(t, err)
+	require.Empty(t, warnings)
+	for _, model := range models {
+		want := ratio_setting.ServiceTierRate{Input: 2, Output: 3, CacheRead: 4, CacheWrite: 2}
+		require.Equal(t, want, rates[model]["fast"])
+		require.Equal(t, want, rates[model]["priority"])
+	}
+
+	// NOTE: A bad long-context pair invalidates both speed aliases, but not an independent tier.
+	for _, tc := range []struct{ name, from, to, reason string }{
+		{"missing standard", "$6 | $8 | $1", "- | - | -", "missing standard"},
+		{"missing cache standard", "$6 | $8 | $1", "$6 | $8 | -", "missing standard cache"},
+		{"zero standard", "$6 | $8 | $1", "$6 | $0 | $1", "non-positive"},
+		{"negative tier", "$12 | $24 | $4", "$-12 | $24 | $4", "non-positive"},
+		{"explicit zero cache", "$12 | $24 | $4", "$12 | $24 | $0", "non-positive"},
+		{"different output ratio", "$12 | $24 | $4", "$12 | $16 | $4", "conflicting prices"},
+		{"duplicate long row", "$12 | $24 | $4 |", "$12 | $24 | $4 |\n| gpt-mixed (long context) | $24 | $24 | $4 |", "conflicting prices"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := strings.Replace(markdown, tc.from, tc.to, 1)
+			client := publicTierFixture(t, map[string]string{openAITierPricingURL: fixture})
+			rates, warnings, err := fetchPublicTierRates(t.Context(), client, "openai", []string{"gpt-mixed"})
+			require.NoError(t, err)
+			require.Equal(t, publicTierRates{"flex": ratio_setting.UniformServiceTierRate(0.5)}, rates["gpt-mixed"])
+			require.Len(t, warnings, 1)
+			require.Contains(t, warnings[0], "gpt-mixed: skipped fast")
+			require.Contains(t, warnings[0], tc.reason)
+		})
+	}
 }
 
 func TestPublicTierOpenAIRejectsConditionalPrices(t *testing.T) {
@@ -128,6 +182,8 @@ func TestPublicTierOpenAIRejectsConditionalPrices(t *testing.T) {
 | gpt-c (>272K context length) | $2 | - | $9 |
 | Model | Training | Input | Output | Cached input |
 | gpt-c | $1 | $2 | $9 | - |
+| Model | Input | Output | Long context training |
+| gpt-c | $2 | $9 | $1 |
 `
 	client := publicTierFixture(t, map[string]string{openAITierPricingURL: markdown})
 	rates, warnings, err := fetchPublicTierRates(t.Context(), client, "openai", []string{"gpt-a", "gpt-b", "gpt-c"})
@@ -140,8 +196,24 @@ func TestPublicTierOpenAIRejectsConditionalPrices(t *testing.T) {
 const openRouterTierFixture = `{"data":{"id":"openai/gpt-5.5","endpoints":[
 {"name":"OpenAI | openai/gpt-5.5-20260423","model_id":"openai/gpt-5.5","provider_name":"OpenAI","tag":"openai/fast","service_tier":"priority","pricing":{"prompt":"0.0000125","completion":"0.000075","input_cache_read":"0.00000125","overrides":[{"min_prompt_tokens":272000,"prompt":"0.000025"}]}},
 {"name":"Azure | openai/gpt-5.5-20260423","model_id":"openai/gpt-5.5","provider_name":"Azure","tag":"azure","service_tier":null,"pricing":{"prompt":"0.000004","completion":"0.00003"}},
-{"name":"OpenAI | openai/gpt-5.5-20260423","model_id":"openai/gpt-5.5","provider_name":"OpenAI","tag":"openai","service_tier":null,"pricing":{"prompt":"0.000005","completion":"0.00003","input_cache_read":"0.0000005"}}
+{"name":"OpenAI | openai/gpt-5.5-20260423","model_id":"openai/gpt-5.5","provider_name":"OpenAI","tag":"openai","service_tier":null,"pricing":{"prompt":"0.000005","completion":"0.00003","input_cache_read":"0.0000005","overrides":[{"min_prompt_tokens":272000,"prompt":"0.00001"}]}}
 ]}}`
+
+func TestPublicTierOpenRouterContextConflict(t *testing.T) {
+	const id = "openai/gpt-5.5"
+	for _, data := range []string{
+		strings.Replace(openRouterTierFixture, `"prompt":"0.000025"`, `"prompt":"0.00003"`, 1),
+		strings.Replace(openRouterTierFixture, `"min_prompt_tokens":272000`, `"min_prompt_tokens":128000`, 1),
+		strings.Replace(openRouterTierFixture, `"min_prompt_tokens":272000`, `"utc_start":0`, 1),
+	} {
+		client := publicTierFixture(t, map[string]string{openRouterTierModelsURL + "/" + id + "/endpoints": data})
+		rates, warnings, err := fetchPublicTierRates(t.Context(), client, "openrouter", []string{id, id + ":batch"})
+		require.NoError(t, err)
+		require.Empty(t, rates)
+		require.Len(t, warnings, 2)
+		require.Contains(t, strings.Join(warnings, " "), "conflicting prices")
+	}
+}
 
 func TestPublicTierOpenRouter(t *testing.T) {
 	client := publicTierFixture(t, map[string]string{
@@ -202,6 +274,62 @@ func TestPublicTierOpenRouterClaudeAmbiguousAndConflictingRates(t *testing.T) {
 	require.Contains(t, warnings[1], "ambiguous")
 }
 
+func TestPublicTierOpenRouterRegionalTags(t *testing.T) {
+	const model = "meta-llama/llama-3.3-70b-instruct"
+	const fixture = `{"data":{"id":"meta-llama/llama-3.3-70b-instruct","endpoints":[
+{"name":"DeepInfra | meta-llama/llama-3.3-70b-instruct-20241206","model_id":"meta-llama/llama-3.3-70b-instruct","provider_name":"DeepInfra","tag":"deepinfra/us-east/blue/turbo","quantization":"fp8","service_tier":"priority","pricing":{"prompt":"0.0000006","completion":"0.0000012"}},
+{"name":"DeepInfra | meta-llama/llama-3.3-70b-instruct-20241206","model_id":"meta-llama/llama-3.3-70b-instruct","provider_name":"DeepInfra","tag":"deepinfra/us-east/blue","quantization":"fp8","service_tier":null,"pricing":{"prompt":"0.0000003","completion":"0.0000006"}}
+]}}`
+	lookup := func(t *testing.T, data string) (publicTierRates, []string) {
+		t.Helper()
+		client := publicTierFixture(t, map[string]string{openRouterTierModelsURL + "/" + model + "/endpoints": data})
+		rates, warnings, err := fetchPublicTierRates(t.Context(), client, "openrouter", []string{model})
+		require.NoError(t, err)
+		return rates[model], warnings
+	}
+	for _, suffix := range []string{"priority", "fast", "turbo", "prime", "highspeed"} {
+		t.Run(suffix, func(t *testing.T) {
+			data := strings.Replace(fixture, "/turbo", "/"+suffix, 1)
+			rates, warnings := lookup(t, data)
+			require.Empty(t, warnings)
+			double := ratio_setting.UniformServiceTierRate(2)
+			require.Equal(t, publicTierRates{"fast": double, "priority": double}, rates)
+		})
+	}
+	for _, tc := range []struct{ name, from, to string }{
+		{"different tier", `"priority"`, `"flex"`},
+		{"no tier", `"priority"`, `null`},
+		{"different region", "us-east", "us-west"},
+		{"different deployment", "blue", "green"},
+		{"different snapshot", "20241206", "20241207"},
+		{"different quantization", "fp8", "bf16"},
+		{"different provider", `"provider_name":"DeepInfra"`, `"provider_name":"Other"`},
+		{"different model variant", `"model_id":"` + model + `"`, `"model_id":"` + model + `:batch"`},
+		{"not a terminal segment", "/turbo", "/turbo/us-east"},
+		{"not an exact segment", "/turbo", "/turbo-v2"},
+		{"multiple suffixes", "/turbo", "/prime/turbo"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rates, warnings := lookup(t, strings.Replace(fixture, tc.from, tc.to, 1))
+			require.Empty(t, rates)
+			require.Len(t, warnings, 1)
+		})
+	}
+}
+
+func TestPublicTierOpenRouterVariantIndex(t *testing.T) {
+	client := publicTierFixture(t, map[string]string{
+		openRouterTierModelsURL: `{"data":[{"id":"anthropic/claude-opus-5.5:batch","canonical_slug":"anthropic/claude-opus-5.5"}]}`,
+	})
+	rates, warnings, err := fetchPublicTierRates(t.Context(), client, "openrouter", []string{"claude-opus-5-5", "claude-opus-5.5"})
+	require.NoError(t, err)
+	require.Empty(t, rates)
+	require.Len(t, warnings, 2)
+	for _, warning := range warnings {
+		require.Contains(t, warning, "no exact OpenRouter model ID")
+	}
+}
+
 func TestPublicTierOpenRouterDeploymentIsolation(t *testing.T) {
 	data := `{"data":{"id":"a/model","endpoints":[
 {"name":"A | v1","provider_name":"A","service_tier":null,"pricing":{"prompt":"2","completion":"4","input_cache_read":"0.5","input_cache_write":"3"}},
@@ -243,6 +371,74 @@ func TestPublicTierOpenRouterPartialLookup(t *testing.T) {
 	require.Contains(t, warnings[0], "conflicting prices")
 	require.Contains(t, warnings[1], "model index")
 	require.Contains(t, warnings[2], "model ID mismatch")
+}
+
+func TestPublicTierOpenRouterEndpointFailure(t *testing.T) {
+	client := publicTierFixture(t, map[string]string{
+		openRouterTierModelsURL + "/openai/gpt-5.5/endpoints": openRouterTierFixture,
+	})
+	transport := client.Transport
+	client.Transport = publicTierTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() == openRouterTierModelsURL+"/a/unavailable/endpoints" {
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+		}
+		return transport.RoundTrip(r)
+	})
+	rates, warnings, err := fetchPublicTierRates(t.Context(), client, "openrouter", []string{"a/unavailable", "openai/gpt-5.5"})
+	require.NoError(t, err)
+	require.Len(t, rates, 1)
+	require.Equal(t, ratio_setting.UniformServiceTierRate(2.5), rates["openai/gpt-5.5"]["priority"])
+	require.Equal(t, []string{"a/unavailable: OpenRouter endpoints: HTTP 503"}, warnings)
+
+	rates, warnings, err = fetchPublicTierRates(t.Context(), client, "openrouter", []string{"a/unavailable"})
+	require.ErrorContains(t, err, "HTTP 503")
+	require.Empty(t, rates)
+	require.Len(t, warnings, 1)
+}
+
+func TestPublicTierOpenRouterBatchDeadline(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	client := *publicTierClient
+	var calls atomic.Int32
+	client.Transport = publicTierTransport(func(r *http.Request) (*http.Response, error) {
+		if calls.Add(1) == 5 {
+			cancel(errTierFetchTimeout)
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.String(), openRouterTierModelsURL+"/"), "/endpoints")
+		body := strings.ReplaceAll(openRouterTierFixture, "openai/gpt-5.5", id)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	models := []string{"a/one", "a/two", "a/three", "a/four", "a/five", "a/six"}
+	rates, warnings, err := fetchPublicTierRates(ctx, &client, "openrouter", models)
+	require.NoError(t, err)
+	require.NotEmpty(t, rates)
+	require.NotEmpty(t, warnings)
+	require.Equal(t, len(models), len(rates)+len(warnings))
+}
+
+func TestPublicTierOpenRouterCancelQueuedRequests(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client := *publicTierClient
+	require.Equal(t, 15*time.Second, client.Timeout)
+	var calls atomic.Int32
+	client.Transport = publicTierTransport(func(r *http.Request) (*http.Response, error) {
+		if calls.Add(1) == 4 {
+			cancel()
+		}
+		<-r.Context().Done()
+		// NOTE: A transport can still finish a successful read after cancellation.
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.String(), openRouterTierModelsURL+"/"), "/endpoints")
+		body := strings.ReplaceAll(openRouterTierFixture, "openai/gpt-5.5", id)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	models := []string{"a/one", "a/two", "a/three", "a/four", "a/five", "a/six"}
+	rates, warnings, err := fetchPublicTierRates(ctx, &client, "openrouter", models)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, rates)
+	require.Nil(t, warnings)
+	require.EqualValues(t, 4, calls.Load())
 }
 
 func TestPublicTierRequestBoundaries(t *testing.T) {

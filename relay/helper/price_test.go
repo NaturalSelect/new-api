@@ -78,6 +78,42 @@ func TestServiceTierSplitPreconsume(t *testing.T) {
 	require.Equal(t, 0.5, info.PriceData.ModelRatio)
 }
 
+func TestServiceTierLocalModelPrecharge(t *testing.T) {
+	saved := ratio_setting.ModelRatio2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(saved)) })
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"local":1}`))
+	rates, err := ratio_setting.ParseServiceTierRates(`{"local":{"priority":0.29}}`)
+	require.NoError(t, err)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Set("model_mapping", `{"local":"gpt-6.3-astra"}`)
+	common.SetContextKey(ctx, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{AllowServiceTier: true})
+	info := &relaycommon.RelayInfo{OriginModelName: "local", UsingGroup: "default", Request: &dto.OpenAIResponsesRequest{ServiceTier: "priority"}, ServiceTierRates: rates}
+	price, err := ModelPriceHelper(ctx, info, 10000, &types.TokenCountMeta{MaxTokens: 100})
+	require.NoError(t, err)
+	require.Equal(t, 2929, price.QuotaToPreConsume)
+}
+
+func TestServiceTierNestedPreview(t *testing.T) {
+	for _, channel := range []int{constant.ChannelTypePoeOpenAI, constant.ChannelTypeOpenAI} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		common.SetContextKey(c, constant.ContextKeyChannelType, channel)
+		common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{AllowServiceTier: true})
+		info := &relaycommon.RelayInfo{OriginModelName: "test", Request: &dto.GeneralOpenAIRequest{ExtraBody: []byte(`{"service_tier":"premium"}`)}}
+		require.Equal(t, channel == constant.ChannelTypePoeOpenAI, info.NeedsPricingPreview(c))
+		preview := pricingPreview(c, info)
+		require.Equal(t, channel == constant.ChannelTypePoeOpenAI, preview.UpstreamServiceTier == "premium")
+	}
+}
+
+func TestServiceTierGeminiOverride(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
+	common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any{"service_tier": "premium"})
+	info := &relaycommon.RelayInfo{OriginModelName: "test", Request: &dto.GeminiChatRequest{}}
+	preview := pricingPreview(c, info)
+	require.Equal(t, "premium", preview.UpstreamServiceTier)
+}
+
 func TestServiceTierPricingPreview(t *testing.T) {
 	saved := ratio_setting.ServiceTierRatio2JSONString()
 	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateServiceTierRatioByJSONString(saved)) })

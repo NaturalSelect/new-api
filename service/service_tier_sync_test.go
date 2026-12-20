@@ -1,9 +1,13 @@
 package service
 
 import (
+	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -83,6 +87,173 @@ func TestServiceTierSyncOpenRouterClaude(t *testing.T) {
 	require.Len(t, state.Rates, 1)
 	require.Len(t, state.Rates[local], 1)
 	require.Equal(t, 2.0, state.Rates[local]["priority"].Input)
+}
+
+func applyLargeTierSchedule(t *testing.T, source ServiceTierSource, count int) []string {
+	t.Helper()
+	plan := ServiceTierSchedule{ServiceTierSource: source, IntervalHours: 1}
+	rates := make(ratio_setting.ServiceTierRules)
+	models := make([]string, count)
+	for i := range models {
+		name := fmt.Sprintf("gpt-mock-%03d", i)
+		models[i] = name
+		rates[name] = publicTierRates{"fast": ratio_setting.UniformServiceTierRate(1), "priority": ratio_setting.UniformServiceTierRate(3)}
+		plan.Pairs = append(plan.Pairs, ServiceTierPair{Model: name, Tier: "fast"})
+	}
+	plan.Pairs = append(plan.Pairs, ServiceTierPair{Model: models[0], Tier: "priority"})
+	slices.Reverse(plan.Pairs)
+	raw, err := common.Marshal(plan)
+	require.NoError(t, err)
+	_, err = ApplyServiceTierSync(ServiceTierSyncUpdate{Rates: rates, Schedule: raw})
+	require.NoError(t, err)
+	return models
+}
+
+func setupBatchedOpenRouter(t *testing.T, count int) []string {
+	t.Helper()
+	setupServiceTierPeer(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected channel request") })
+	models := applyLargeTierSchedule(t, ServiceTierSource{Source: "openrouter"}, count)
+	responses := make(map[string]string)
+	var index []map[string]string
+	for _, name := range models {
+		id := "openai/" + name
+		index = append(index, map[string]string{"id": id})
+		responses[openRouterTierModelsURL+"/"+id+"/endpoints"] = strings.ReplaceAll(openRouterTierFixture, "openai/gpt-5.5", id)
+	}
+	data, err := common.Marshal(map[string]any{"data": index})
+	require.NoError(t, err)
+	responses[openRouterTierModelsURL] = string(data)
+	previous := publicTierClient
+	t.Cleanup(func() { publicTierClient = previous })
+	publicTierClient = publicTierFixture(t, responses)
+	return models
+}
+
+func TestServiceTierSyncOpenRouterBatches(t *testing.T) {
+	models := setupBatchedOpenRouter(t, 101)
+	request := ServiceTierPreviewRequest{ServiceTierSource: ServiceTierSource{Source: "openrouter"}, Models: models[:51]}
+	_, err := PreviewServiceTierSync(t.Context(), request)
+	require.ErrorContains(t, err, "1 to 50")
+	request.Models = models[:50]
+	_, err = PreviewServiceTierSync(t.Context(), request)
+	require.NoError(t, err)
+
+	require.NoError(t, ratio_setting.UpdateServiceTierRatioByJSONString(`{"gpt-mock-001":{"fast":4}}`))
+	var indexes, endpoints atomic.Int32
+	transport := publicTierClient.Transport
+	publicTierClient.Transport = publicTierTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() == openRouterTierModelsURL {
+			if indexes.Add(1) == 2 {
+				if endpoints.Load() != 50 {
+					t.Errorf("second batch started after %d endpoint requests", endpoints.Load())
+				}
+				return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+			}
+		} else {
+			endpoints.Add(1)
+		}
+		return transport.RoundTrip(r)
+	})
+	now := time.Now().Add(2 * time.Hour)
+	err = runServiceTierSync(t.Context(), now)
+	require.ErrorContains(t, err, "batch 2/3")
+	require.ErrorContains(t, err, "HTTP 503")
+	require.EqualValues(t, 3, indexes.Load())
+	require.EqualValues(t, 51, endpoints.Load())
+	state, err := GetServiceTierSync()
+	require.NoError(t, err)
+	for i, name := range models {
+		want := 2.5
+		if i == 1 || (i >= 50 && i < 100) {
+			want = 1
+		}
+		require.Equal(t, want, state.Rates[name]["fast"].Input, name)
+		if i != 0 {
+			require.Equal(t, 3.0, state.Rates[name]["priority"].Input, name)
+		}
+	}
+	require.Equal(t, 2.5, state.Rates[models[0]]["priority"].Input)
+	require.NoError(t, runServiceTierSync(t.Context(), now.Add(time.Minute)))
+	require.EqualValues(t, 3, indexes.Load())
+}
+
+func TestServiceTierSyncInterruptedBatches(t *testing.T) {
+	for _, action := range []string{"edit", "disable", "cancel"} {
+		t.Run(action, func(t *testing.T) {
+			setupBatchedOpenRouter(t, 101)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var indexes atomic.Int32
+			transport := publicTierClient.Transport
+			previous := tierSyncRaw()
+			publicTierClient.Transport = publicTierTransport(func(r *http.Request) (*http.Response, error) {
+				if r.URL.String() == openRouterTierModelsURL && indexes.Add(1) == 2 {
+					if action == "cancel" {
+						cancel()
+					} else {
+						schedule := `null`
+						if action == "edit" {
+							schedule = `{"source":"openai","interval_hours":3,"pairs":[{"model":"gpt-mock-000","tier":"fast"}]}`
+						}
+						if _, err := ApplyServiceTierSync(ServiceTierSyncUpdate{Schedule: []byte(schedule)}); err != nil {
+							return nil, err
+						}
+						previous = tierSyncRaw()
+					}
+				}
+				return transport.RoundTrip(r)
+			})
+			err := runServiceTierSync(ctx, time.Now().Add(2*time.Hour))
+			if action == "cancel" {
+				require.ErrorIs(t, err, context.Canceled)
+			} else {
+				require.NoError(t, err)
+			}
+			require.EqualValues(t, 2, indexes.Load())
+			require.Equal(t, previous, tierSyncRaw())
+		})
+	}
+}
+
+func TestServiceTierSyncLargeDocuments(t *testing.T) {
+	for _, source := range []ServiceTierSource{{Source: "newapi", ChannelID: 1}, {Source: "openai"}} {
+		t.Run(source.Source, func(t *testing.T) {
+			var calls atomic.Int32
+			setupServiceTierPeer(t, func(w http.ResponseWriter, r *http.Request) {
+				if source.Source != "newapi" {
+					t.Error("unexpected channel request")
+				}
+				calls.Add(1)
+				io.WriteString(w, `{"success":true,"data":{"service_tier_ratio":{"*":{"fast":2}}}}`)
+			})
+			models := applyLargeTierSchedule(t, source, 51)
+			var doc strings.Builder
+			for i, tier := range []string{"Standard", "Fast"} {
+				fmt.Fprintf(&doc, "### %s pricing data\n| Model | Input | Output | Cached input |\n", tier)
+				for _, name := range models {
+					fmt.Fprintf(&doc, "| %s | $%d | $%d | - |\n", name, i+1, i+1)
+				}
+			}
+			previous := publicTierClient
+			t.Cleanup(func() { publicTierClient = previous })
+			publicTierClient = publicTierFixture(t, map[string]string{openAITierPricingURL: doc.String()})
+			transport := publicTierClient.Transport
+			publicTierClient.Transport = publicTierTransport(func(r *http.Request) (*http.Response, error) {
+				if source.Source != "openai" {
+					t.Error("unexpected public pricing request")
+				}
+				calls.Add(1)
+				return transport.RoundTrip(r)
+			})
+			require.NoError(t, runServiceTierSync(t.Context(), time.Now().Add(2*time.Hour)))
+			require.EqualValues(t, 1, calls.Load())
+			state, err := GetServiceTierSync()
+			require.NoError(t, err)
+			for _, name := range models {
+				require.Equal(t, 2.0, state.Rates[name]["fast"].Input, name)
+			}
+		})
+	}
 }
 
 func TestServiceTierSyncPeerAndSchedule(t *testing.T) {

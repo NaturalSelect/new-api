@@ -545,7 +545,7 @@ func claudeResponsesUsage(usage *dto.Usage) map[string]any {
 	openAIUsage := buildOpenAIStyleUsageFromClaudeUsage(usage)
 	return map[string]any{
 		"input_tokens":          openAIUsage.InputTokens,
-		"input_tokens_details":  map[string]any{"cached_tokens": openAIUsage.PromptTokensDetails.CachedTokens},
+		"input_tokens_details":  openAIUsage.PromptTokensDetails.ResponsesCacheDetails(),
 		"output_tokens":         openAIUsage.CompletionTokens,
 		"output_tokens_details": map[string]any{"reasoning_tokens": 0},
 		"total_tokens":          openAIUsage.TotalTokens,

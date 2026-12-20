@@ -684,6 +684,23 @@ type ClaudeResponseInfo struct {
 	Done                 bool
 	responses            *claudeResponsesTranscoder
 	serverToolUseIndices map[int]struct{}
+	reportedTier         string
+}
+
+func (r *ClaudeResponseInfo) recordPricing(info *relaycommon.RelayInfo, usage *dto.ClaudeUsage) {
+	info.RecordClaudeSpeed(usage.Speed)
+	if usage.ServiceTier != "" {
+		r.reportedTier = usage.ServiceTier
+		info.RecordOpenAIServiceTier(usage.ServiceTier)
+	}
+}
+
+func (r *ClaudeResponseInfo) completeResponses() (string, map[string]any) {
+	event, response := r.responses.complete(r.Usage)
+	if r.reportedTier != "" {
+		response["service_tier"] = r.reportedTier
+	}
+	return event, response
 }
 
 func cacheCreationTokensForOpenAIUsage(usage *dto.Usage) int {
@@ -712,6 +729,7 @@ func buildOpenAIStyleUsageFromClaudeUsage(usage *dto.Usage) dto.Usage {
 	)
 	cacheCreationTokens := cacheCreationTokensForOpenAIUsage(usage)
 	totalInputTokens := usage.PromptTokens + usage.PromptTokensDetails.CachedTokens + cacheCreationTokens
+	clone.PromptTokensDetails.CachedCreationTokens = cacheCreationTokens
 	clone.PromptTokens = totalInputTokens
 	clone.InputTokens = totalInputTokens
 	clone.TotalTokens = totalInputTokens + usage.CompletionTokens
@@ -894,12 +912,10 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		return apiErr
 	}
 	if claudeResponse.Message != nil && claudeResponse.Message.Usage != nil {
-		info.RecordClaudeSpeed(claudeResponse.Message.Usage.Speed)
-		info.RecordOpenAIServiceTier(claudeResponse.Message.Usage.ServiceTier)
+		claudeInfo.recordPricing(info, claudeResponse.Message.Usage)
 	}
 	if claudeResponse.Usage != nil {
-		info.RecordClaudeSpeed(claudeResponse.Usage.Speed)
-		info.RecordOpenAIServiceTier(claudeResponse.Usage.ServiceTier)
+		claudeInfo.recordPricing(info, claudeResponse.Usage)
 	}
 	if claudeResponse.StopReason != "" {
 		maybeMarkClaudeRefusal(c, claudeResponse.StopReason)
@@ -950,6 +966,9 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			return nil
 		}
 
+		if claudeResponse.Type == "message_start" || claudeResponse.Type == "message_delta" {
+			response.ServiceTier = claudeInfo.reportedTier
+		}
 		err = helper.ObjectData(c, response)
 		if err != nil {
 			logger.LogError(c, "send_stream_response_failed: "+err.Error())
@@ -993,6 +1012,7 @@ func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, clau
 		if info.ShouldIncludeUsage {
 			openAIUsage := buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage)
 			response := helper.GenerateFinalUsageResponse(claudeInfo.ResponseId, claudeInfo.Created, info.UpstreamModelName, openAIUsage)
+			response.ServiceTier = claudeInfo.reportedTier
 			err := helper.ObjectData(c, response)
 			if err != nil {
 				common.SysLog("send final response failed: " + err.Error())
@@ -1001,7 +1021,7 @@ func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, clau
 		helper.Done(c)
 	} else if info.RelayFormat == types.RelayFormatOpenAIResponses {
 		if claudeInfo.responses != nil && claudeInfo.responses.started {
-			eventType, responseObj := claudeInfo.responses.complete(claudeInfo.Usage)
+			eventType, responseObj := claudeInfo.completeResponses()
 			claudeInfo.responses.emit(eventType, map[string]any{"response": responseObj})
 		}
 	}
@@ -1050,8 +1070,7 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		claudeInfo.Usage = &dto.Usage{}
 	}
 	if claudeResponse.Usage != nil {
-		info.RecordClaudeSpeed(claudeResponse.Usage.Speed)
-		info.RecordOpenAIServiceTier(claudeResponse.Usage.ServiceTier)
+		claudeInfo.recordPricing(info, claudeResponse.Usage)
 		claudeInfo.Usage.PromptTokens = claudeResponse.Usage.InputTokens
 		claudeInfo.Usage.CompletionTokens = claudeResponse.Usage.OutputTokens
 		claudeInfo.Usage.TotalTokens = claudeResponse.Usage.InputTokens + claudeResponse.Usage.OutputTokens
@@ -1066,16 +1085,17 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	case types.RelayFormatOpenAI:
 		openaiResponse := ResponseClaude2OpenAI(&claudeResponse)
 		openaiResponse.Usage = buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage)
-		responseData, err = json.Marshal(openaiResponse)
+		openaiResponse.ServiceTier = claudeInfo.reportedTier
+		responseData, err = common.Marshal(openaiResponse)
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeBadResponseBody)
 		}
 	case types.RelayFormatClaude:
 		responseData = data
 	case types.RelayFormatOpenAIResponses:
-		transcoder := newClaudeResponsesTranscoder(c, info, false)
-		transcoder.consumeResponse(&claudeResponse)
-		_, responseObj := transcoder.complete(claudeInfo.Usage)
+		claudeInfo.responses = newClaudeResponsesTranscoder(c, info, false)
+		claudeInfo.responses.consumeResponse(&claudeResponse)
+		_, responseObj := claudeInfo.completeResponses()
 		responseData, err = common.Marshal(responseObj)
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeBadResponseBody)

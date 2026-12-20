@@ -2,7 +2,9 @@ package service
 
 import (
 	"testing"
+	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
@@ -33,9 +35,51 @@ func realtimeBillingInfo(t *testing.T) (*relaycommon.RelayInfo, *realtimeHold) {
 	hold := &realtimeHold{held: 2}
 	return &relaycommon.RelayInfo{
 		ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, UpstreamModelName: "realtime"},
-		PriceData:   types.PriceData{ModelRatio: 2, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 0.5}},
+		PriceData:   types.PriceData{ModelRatio: 2, CompletionRatio: 4, AudioRatio: 5, AudioCompletionRatio: 2, ImageRatio: 3, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 0.5}},
 		Billing:     hold,
 	}, hold
+}
+
+func TestRealtimeServiceTierWalletAndLog(t *testing.T) {
+	truncate(t)
+	const balance = 10000000
+	seedUser(t, 1, balance)
+	seedToken(t, 1, 1, "tier-test", balance)
+	seedChannel(t, 1)
+	ctx := newLogInfoContext(nil)
+	info, _ := realtimeBillingInfo(t)
+	info.Billing = nil
+	info.StartTime = time.Now()
+	info.FirstResponseTime = info.StartTime
+	info.IsStream = true
+	ctx.Request.URL.Path = "/v1/realtime"
+	info.UserId, info.TokenId, info.ChannelId = 1, 1, 1
+	info.TokenKey = "tier-test"
+	info.OriginModelName = "local"
+	info.UsingGroup = "default"
+	info.ForcePreConsume = true
+	info.UserSetting.BillingPreference = "wallet_only"
+	require.Nil(t, PreConsumeBilling(ctx, 6, info))
+	var bill RealtimeBilling
+	for _, tier := range []string{"premium", "default"} {
+		info.RecordOpenAIServiceTier(tier)
+		require.NoError(t, bill.Consume(info, &dto.RealtimeUsage{InputTokens: 10}, "premium"))
+	}
+	require.Equal(t, 40, info.Billing.GetPreConsumedQuota())
+	require.Equal(t, balance-40, getUserQuota(t, 1))
+	PostWssConsumeQuota(ctx, info, info.OriginModelName, &bill, "")
+	require.Equal(t, balance-40, getUserQuota(t, 1))
+	require.Equal(t, balance-40, getTokenRemainQuota(t, 1))
+	require.EqualValues(t, 1, countLogs(t))
+	log := getLastLog(t)
+	require.Equal(t, 40, log.Quota)
+	require.Equal(t, 20, log.PromptTokens)
+	require.Equal(t, info.OriginModelName, log.ModelName)
+	var other map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
+	require.Equal(t, "premium", other["requested_service_tier"])
+	require.Equal(t, true, other["service_tier_mixed"])
+	require.NotContains(t, other, "service_tier_ratio")
 }
 
 func TestRealtimeBillingCumulativeReserveAndSettlement(t *testing.T) {
@@ -81,7 +125,7 @@ func TestRealtimeBillingSingleTierSurvivesIdleSwitch(t *testing.T) {
 	require.NoError(t, ratio_setting.UpdateServiceTierRatioByJSONString(`{}`))
 	info.RecordOpenAIServiceTier("premium")
 	quota, _ := bill.finalQuota(info)
-	require.Equal(t, calculateAudioQuota(audioPrices(info, "realtime"), relaycommon.TokenPricing{Speed: 1, Tier: ratio_setting.UniformServiceTierRate(0.5)}, usage.InputTokenDetails, usage.OutputTokenDetails), quota)
+	require.Equal(t, calculateAudioQuota(info.PriceData, relaycommon.TokenPricing{Speed: 1, Tier: ratio_setting.UniformServiceTierRate(0.5)}, usage.InputTokenDetails, usage.OutputTokenDetails), quota)
 	require.Equal(t, []int{quota}, hold.targets)
 	require.Equal(t, *usage, bill.RealtimeUsage)
 	other := GenerateWssOtherInfo(newLogInfoContext(nil), info, &bill.RealtimeUsage, info.EffectiveModelRatio(), 0.5, 1, 1, 1, 0, -1)
@@ -90,6 +134,61 @@ func TestRealtimeBillingSingleTierSurvivesIdleSwitch(t *testing.T) {
 	require.Equal(t, "flex", other["service_tier"])
 	require.Equal(t, 0.5, other["service_tier_ratio"])
 	require.Equal(t, 1.0, other["model_ratio"])
+}
+
+func TestRealtimeUniformServiceTierCacheBilling(t *testing.T) {
+	info, hold := realtimeBillingInfo(t)
+	info.PriceData.CacheRatio = 0.25
+	info.PriceData.CacheCreationRatio = 2
+	info.RecordOpenAIServiceTier("premium")
+	var bill RealtimeBilling
+	usage := &dto.RealtimeUsage{InputTokens: 20, TotalTokens: 20, InputTokenDetails: dto.InputTokenDetails{TextTokens: 20, CachedTokens: 12, CachedCreationTokens: 2}}
+	require.NoError(t, bill.Consume(info, usage, "premium"))
+	require.Equal(t, (6+3+4)*3, hold.held)
+	other := GenerateWssOtherInfo(newLogInfoContext(nil), info, usage, info.EffectiveModelRatio(), 0.5, 1, 1, 1, 0, -1)
+	require.Equal(t, 6, other["text_input"])
+	require.Equal(t, 12, other["cache_tokens"])
+	require.Equal(t, 0.25, other["cache_ratio"])
+	require.Equal(t, 2, other["cache_creation_tokens"])
+	require.Equal(t, 3.0, other["service_tier_ratio"])
+}
+
+func TestRealtimeServiceTierCacheAcrossTurns(t *testing.T) {
+	info, hold := realtimeBillingInfo(t)
+	info.PriceData.CacheRatio = 0.5
+	info.RecordOpenAIServiceTier("premium")
+	var bill RealtimeBilling
+	first := &dto.RealtimeUsage{InputTokens: 10, InputTokenDetails: dto.InputTokenDetails{AudioTokens: 10, CachedTokens: 6}}
+	require.NoError(t, bill.Consume(info, first, "premium"))
+	require.NoError(t, bill.Consume(info, &dto.RealtimeUsage{InputTokens: 10, OutputTokens: 2}, "premium"))
+	require.Nil(t, first.InputTokenDetails.CachedTokensDetails)
+	require.Equal(t, (4*5+6/2+10+2*4)*3, hold.held)
+}
+
+func TestRealtimeServiceTierPartialDetails(t *testing.T) {
+	info, hold := realtimeBillingInfo(t)
+	info.RecordOpenAIServiceTier("premium")
+	info.PriceData.CacheRatio = 0.5
+	var bill RealtimeBilling
+	usage := dto.RealtimeUsage{InputTokens: 20, OutputTokens: 5, InputTokenDetails: dto.InputTokenDetails{
+		AudioTokens: 8, CachedTokens: 6, CachedTokensDetails: &dto.CachedTokensDetails{TextTokens: 2, AudioTokens: 4},
+	}}
+	require.NoError(t, bill.Consume(info, &usage, "premium"))
+	require.Zero(t, usage.InputTokenDetails.TextTokens)
+	require.Equal(t, 25, bill.TotalTokens)
+	in := splitAudioInputs(bill.InputTokenDetails)
+	require.Equal(t, 10, in.TextTokens)
+	require.Equal(t, 4, in.AudioTokens)
+	price := info.PriceData
+	require.Equal(t, int(3*(10+4*price.AudioRatio+3+5*price.CompletionRatio)), hold.held)
+	info.RecordOpenAIServiceTier("flex")
+	require.NoError(t, bill.Consume(info, &dto.RealtimeUsage{InputTokens: 5}, "flex"))
+	bill.finalQuota(info)
+	other := GenerateWssOtherInfo(newLogInfoContext(nil), info, &bill.RealtimeUsage, 2, 0.5, 1, 1, 1, 0, -1)
+	bill.applyLogTier(other)
+	require.NotContains(t, other, "cache_ratio")
+	require.NotContains(t, other, "completion_ratio")
+	require.Equal(t, 6, other["cache_tokens"])
 }
 
 func TestRealtimeBillingSplitServiceTier(t *testing.T) {
@@ -105,7 +204,7 @@ func TestRealtimeBillingSplitServiceTier(t *testing.T) {
 		InputTokenDetails:  dto.InputTokenDetails{TextTokens: 10, AudioTokens: 2, CachedTokens: 4, CachedCreationTokens: 1},
 		OutputTokenDetails: dto.OutputTokenDetails{TextTokens: 5, AudioTokens: 3}}
 	require.NoError(t, bill.Consume(info, usage, "burst"))
-	base := audioPrices(info, "realtime")
+	base := info.PriceData
 	want := int((5+2*base.AudioRatio)*3 + 4 + 10 + (5*base.CompletionRatio+3*base.AudioRatio*base.AudioCompletionRatio)*4)
 	require.Equal(t, want, hold.held)
 	price := info.TokenPricing().Effective(base)
@@ -119,6 +218,32 @@ func TestRealtimeBillingSplitServiceTier(t *testing.T) {
 	require.NoError(t, bill.Consume(info, &dto.RealtimeUsage{TotalTokens: 5, InputTokenDetails: dto.InputTokenDetails{TextTokens: 5}}, "default"))
 	quota, _ := bill.finalQuota(info)
 	require.Equal(t, want+5, quota)
+}
+
+func TestRealtimeServiceTierExpressionCachedAudio(t *testing.T) {
+	for _, tc := range []struct {
+		cost string
+		want int
+	}{
+		{`p + ai * 5 + cr * 0.5`, 10 + 4*5 + 3},
+		{`p + ai * 5`, 12 + 8*5},
+		{`p + cr * 0.5`, 14 + 3},
+	} {
+		t.Run(tc.cost, func(t *testing.T) {
+			info, _ := realtimeBillingInfo(t)
+			expr := `param("service_tier") == "premium" ? tier("premium", ` + tc.cost + `) : tier("base", p)`
+			info.TieredBillingSnapshot = makeSnapshot(expr, 1, 20, 0)
+			info.TieredBillingSnapshot.QuotaPerUnit = 1_000_000
+			info.RecordOpenAIServiceTier("premium")
+			var bill RealtimeBilling
+			usage := &dto.RealtimeUsage{InputTokens: 20, InputTokenDetails: dto.InputTokenDetails{
+				AudioTokens: 8, CachedTokens: 6, CachedTokensDetails: &dto.CachedTokensDetails{TextTokens: 2, AudioTokens: 4},
+			}}
+			require.NoError(t, bill.Consume(info, usage, "premium"))
+			quota, _ := bill.finalQuota(info)
+			require.Equal(t, tc.want, quota)
+		})
+	}
 }
 
 func TestRealtimeBillingExpressionUsesActualTiers(t *testing.T) {

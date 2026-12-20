@@ -18,6 +18,8 @@ import (
 
 const maxTierSyncModels = 50
 
+var errTierFetchTimeout = errors.New("service tier fetch timeout")
+
 type ServiceTierSource struct {
 	Source    string `json:"source"`
 	ChannelID int    `json:"channel_id,omitempty"`
@@ -78,7 +80,7 @@ func (source ServiceTierSource) fetch(ctx context.Context, models []string) (rat
 	if err := source.validate(); err != nil {
 		return nil, nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	ctx, cancel := context.WithTimeoutCause(ctx, 60*time.Second, errTierFetchTimeout)
 	defer cancel()
 	if source.Source != "newapi" {
 		return FetchPublicServiceTierRates(ctx, source.Source, models)

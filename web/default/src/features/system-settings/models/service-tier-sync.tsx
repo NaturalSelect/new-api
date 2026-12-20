@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -6,6 +6,11 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
 import { Empty, EmptyDescription } from '@/components/ui/empty'
 import {
   Field,
@@ -16,8 +21,16 @@ import {
   FieldSet,
 } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Spinner } from '@/components/ui/spinner'
 import {
   Table,
   TableBody,
@@ -26,8 +39,9 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { Textarea } from '@/components/ui/textarea'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { MultiSelect } from '@/components/multi-select'
+import { getEnabledModels } from '@/features/channels/api'
 import { formatServiceTierRate } from '@/features/pricing/lib/service-tier'
 import {
   applyServiceTierSync,
@@ -36,13 +50,15 @@ import {
   previewServiceTierSync,
 } from '../api'
 import {
+  exactTierModels,
   hasTierChange,
-  parseTierModels,
+  previewTierBatches,
   tierSource,
   tierSyncUpdate,
   validTierInterval,
   type TierPair,
   type TierPreviewRequest,
+  type TierPreviewResult,
   type TierRow,
   type TierSyncState,
   type TierSyncUpdate,
@@ -62,21 +78,58 @@ export function ServiceTierSync() {
   const id = useId()
   const client = useQueryClient()
   const [source, setSource] = useState<keyof typeof sources>('openrouter')
-  const [channelId, setChannelId] = useState(0)
-  const [text, setText] = useState('')
+  const [channelId, setChannelId] = useState<number | null>(null)
+  const [selection, setSelection] = useState<string[] | null>(null)
+  const [processed, setProcessed] = useState(0)
+  const controller = useRef<AbortController | null>(null)
+  useEffect(() => () => controller.current?.abort(), [])
   const state = useQuery({ queryKey, queryFn: getServiceTierSync })
   const channels = useQuery({
     queryKey: ['upstream-channels'],
     queryFn: getUpstreamChannels,
     enabled: source === 'newapi',
   })
-  const options = channels.data?.data?.filter(({ id }) => id > 0) ?? []
-  const origin = tierSource(
-    source,
-    options.find(({ id }) => id === channelId)?.id
+  const channelOptions = (channels.data?.data ?? [])
+    .filter(({ id }) => id > 0)
+    .map(({ id, name }) => ({ value: id, label: `#${id} · ${name}` }))
+  const activeChannel = channelOptions.find(({ value }) => value === channelId)
+  const origin = tierSource(source, activeChannel?.value)
+  let channelPlaceholder = t('Select Source Channel')
+  if (channels.isPending) channelPlaceholder = t('Loading...')
+  else if (!channelOptions.length) channelPlaceholder = t('No data available')
+  const enabled = useQuery({
+    queryKey: [...queryKey, 'enabled-models'],
+    queryFn: async () => {
+      const response = await getEnabledModels()
+      if (!response.success) throw new Error(response.message)
+      return exactTierModels(response.data ?? []).sort()
+    },
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  })
+  const modelOptions = useMemo(
+    () => enabled.data?.map((value) => ({ value, label: value })) ?? [],
+    [enabled.data]
   )
-  const models = parseTierModels(text)
-  const preview = useMutation({ mutationFn: previewServiceTierSync })
+  const models = selection ?? enabled.data ?? []
+  const preview = useMutation({
+    mutationFn: ({
+      request,
+      signal,
+    }: {
+      request: TierPreviewRequest
+      signal: AbortSignal
+    }) =>
+      previewTierBatches(request, previewServiceTierSync, signal, setProcessed),
+    onError: (error, { signal }) => {
+      if (!signal.aborted) toast.error(error.message || t('Request failed'))
+    },
+  })
+  function selectModels(names: string[] | null) {
+    setSelection(names && exactTierModels(names))
+    preview.reset()
+  }
   const update = useMutation({
     mutationFn: applyServiceTierSync,
     onSuccess: (data) => {
@@ -86,6 +139,7 @@ export function ServiceTierSync() {
     },
   })
   const busy = preview.isPending || update.isPending || state.isFetching
+  const loadingModels = enabled.isFetching || enabled.isPending
 
   if (state.isError)
     return (
@@ -116,98 +170,177 @@ export function ServiceTierSync() {
         <FieldGroup className='sm:flex-row'>
           <Field data-disabled={busy}>
             <FieldLabel htmlFor={`${id}-source`}>{t('Source')}</FieldLabel>
-            <NativeSelect
-              id={`${id}-source`}
+            <Select<keyof typeof sources>
+              items={sources}
               disabled={busy}
               value={source}
-              onChange={(event) => {
-                setSource(event.target.value as keyof typeof sources)
+              onValueChange={(value) => {
+                if (value === null) return
+                setSource(value)
                 preview.reset()
               }}
             >
-              {Object.entries(sources).map(([key, name]) => (
-                <NativeSelectOption key={key} value={key}>
-                  {name}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
+              <SelectTrigger id={`${id}-source`} className='w-full'>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent alignItemWithTrigger={false}>
+                <SelectGroup>
+                  {Object.entries(sources).map(([key, name]) => (
+                    <SelectItem key={key} value={key}>
+                      {name}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
           </Field>
           {source === 'newapi' && (
-            <Field data-disabled={busy || !options.length}>
+            <Field
+              className='min-w-0'
+              data-disabled={busy || !channelOptions.length}
+            >
               <FieldLabel htmlFor={`${id}-channel`}>{t('Channel')}</FieldLabel>
-              <NativeSelect
-                id={`${id}-channel`}
-                disabled={busy || !options.length}
-                value={channelId}
-                onChange={(event) => {
-                  setChannelId(Number(event.target.value))
+              <Select<number>
+                items={channelOptions}
+                disabled={busy || !channelOptions.length}
+                value={activeChannel?.value ?? null}
+                onValueChange={(value) => {
+                  setChannelId(value)
                   preview.reset()
                 }}
               >
-                <NativeSelectOption value='0' disabled>
-                  {channels.isPending
-                    ? t('Loading...')
-                    : options.length
-                      ? t('Select Source Channel')
-                      : t('No data available')}
-                </NativeSelectOption>
-                {options.map(({ id, name }) => (
-                  <NativeSelectOption key={id} value={id}>
-                    #{id} · {name}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
+                <SelectTrigger id={`${id}-channel`} className='w-full'>
+                  <SelectValue placeholder={channelPlaceholder} />
+                </SelectTrigger>
+                <SelectContent alignItemWithTrigger={false}>
+                  <SelectGroup>
+                    {channelOptions.map(({ value, label }) => (
+                      <SelectItem key={value} value={value}>
+                        {label}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
             </Field>
           )}
         </FieldGroup>
-        <Field data-invalid={!!text && !models} data-disabled={busy}>
-          <FieldLabel htmlFor={`${id}-models`}>{t('Models')}</FieldLabel>
-          <Textarea
+        <Field data-disabled={busy || loadingModels}>
+          <div className='flex flex-wrap items-center gap-2'>
+            <FieldLabel htmlFor={`${id}-models`}>
+              {t('Models')} ({models.length})
+            </FieldLabel>
+            <Button
+              type='button'
+              size='sm'
+              variant='ghost'
+              disabled={
+                busy ||
+                loadingModels ||
+                !modelOptions.length ||
+                selection === null
+              }
+              onClick={() => selectModels(null)}
+            >
+              {t('Select all')}
+            </Button>
+            <Button
+              type='button'
+              size='sm'
+              variant='ghost'
+              disabled={busy || loadingModels || !models.length}
+              onClick={() => selectModels([])}
+            >
+              {t('Clear selection')}
+            </Button>
+          </div>
+          <MultiSelect
             id={`${id}-models`}
-            rows={2}
+            options={modelOptions}
+            selected={models}
+            onChange={selectModels}
+            disabled={busy || loadingModels}
             placeholder={
-              source === 'openrouter'
-                ? 'gpt-5, claude-opus-5-5, anthropic/claude-fable-5.2'
-                : 'gpt-5, gpt-5-mini'
+              loadingModels
+                ? t('Loading...')
+                : t('Select models or add custom ones')
             }
-            value={text}
-            disabled={busy}
-            aria-invalid={!!text && !models}
-            aria-describedby={`${id}-hint`}
-            onChange={(event) => {
-              setText(event.target.value)
-              preview.reset()
-            }}
+            allowCreate
+            maxVisibleChips={2}
           />
-          <FieldDescription id={`${id}-hint`}>
-            {t(
-              'Enter 1–50 exact model names separated by commas or new lines. Wildcards are not allowed.'
-            )}
-          </FieldDescription>
+          {enabled.isError && (
+            <Alert variant='destructive'>
+              <AlertDescription>
+                {t('Failed to load enabled models')}
+                <Button
+                  type='button'
+                  size='sm'
+                  variant='outline'
+                  disabled={busy || loadingModels}
+                  onClick={() => {
+                    preview.reset()
+                    void enabled.refetch()
+                  }}
+                >
+                  {t('Retry')}
+                </Button>
+              </AlertDescription>
+            </Alert>
+          )}
+          {enabled.isSuccess && (
+            <FieldDescription>
+              {modelOptions.length
+                ? t(
+                    'All enabled models are selected by default. Wildcards are skipped.'
+                  )
+                : t('No available models')}
+            </FieldDescription>
+          )}
         </Field>
-        <Button
-          type='button'
-          className='self-start'
-          variant='outline'
-          disabled={busy || !origin || !models}
-          onClick={() =>
-            origin && models && preview.mutate({ ...origin, models })
-          }
-        >
-          {preview.isPending ? t('Loading...') : t('Preview')}
-        </Button>
+        <div className='flex flex-wrap items-center gap-2'>
+          <Button
+            type='button'
+            variant='outline'
+            disabled={busy || loadingModels || !origin || !models.length}
+            onClick={() => {
+              if (!origin) return
+              controller.current = new AbortController()
+              setProcessed(0)
+              preview.mutate({
+                request: { ...origin, models },
+                signal: controller.current.signal,
+              })
+            }}
+          >
+            {preview.isPending && <Spinner data-icon='inline-start' />}
+            {t('Preview')}
+          </Button>
+          {preview.isPending && (
+            <>
+              <span role='status'>
+                {processed} / {models.length}
+              </span>
+              <Button
+                type='button'
+                variant='ghost'
+                onClick={() => {
+                  controller.current?.abort()
+                  preview.reset()
+                }}
+              >
+                {t('Cancel')}
+              </Button>
+            </>
+          )}
+        </div>
       </FieldSet>
-      {preview.data?.warnings?.map((warning, index) => (
-        <Alert key={index}>
-          <AlertDescription>{warning}</AlertDescription>
-        </Alert>
-      ))}
+      {preview.data && <PreviewWarnings result={preview.data} />}
       {preview.data &&
         (preview.data.rows?.length ? (
           <TierSelection
             key={preview.submittedAt}
             rows={preview.data.rows}
-            request={preview.variables}
+            request={preview.variables.request}
             scheduled={!!state.data.schedule}
             busy={busy}
             apply={update.mutate}
@@ -219,6 +352,47 @@ export function ServiceTierSync() {
         ))}
       <SyncedRules {...state.data} busy={busy} apply={update.mutate} />
     </FieldGroup>
+  )
+}
+
+function PreviewWarnings({ result }: { result: TierPreviewResult }) {
+  const { t } = useTranslation()
+  const { failures, warnings } = result
+  if (!failures.length && !warnings.length) return null
+  const failed = failures.reduce((sum, batch) => sum + batch.models.length, 0)
+  return (
+    <Alert variant={failed ? 'destructive' : 'default'}>
+      <Collapsible>
+        <div className='flex flex-wrap items-center gap-2'>
+          {failed > 0 &&
+            t('Models that failed to preview: {{count}}', { count: failed })}
+          {warnings.length > 0 && (
+            <span>
+              {t('Warning')} ({warnings.length})
+            </span>
+          )}
+          <CollapsibleTrigger
+            render={<Button type='button' size='sm' variant='outline' />}
+          >
+            {t('Details')}
+          </CollapsibleTrigger>
+        </div>
+        <CollapsibleContent>
+          <AlertDescription className='max-h-48 overflow-y-auto wrap-anywhere'>
+            <ul>
+              {failures.map(({ models, message }) => (
+                <li key={models[0]}>
+                  {message || t('Request failed')}: {models.join(', ')}
+                </li>
+              ))}
+              {warnings.map((warning, index) => (
+                <li key={index}>{warning}</li>
+              ))}
+            </ul>
+          </AlertDescription>
+        </CollapsibleContent>
+      </Collapsible>
+    </Alert>
   )
 }
 
@@ -235,7 +409,7 @@ function TierSelection({
 }) {
   const { t } = useTranslation()
   const id = useId()
-  const [selected, setSelected] = useState<TierRow[]>([])
+  const [selected, setSelected] = useState(() => new Set<TierRow>())
   const [automatic, setAutomatic] = useState(false)
   const [hours, setHours] = useState('24')
   const available = rows.filter((row) => !row.manual)
@@ -246,7 +420,7 @@ function TierSelection({
   )
   const invalid = !validTierInterval(Number(hours))
   return (
-    <FieldSet className='min-w-0'>
+    <FieldSet className='min-w-0 *:data-[slot=table-container]:max-h-96 *:data-[slot=table-container]:overflow-y-auto'>
       <FieldLegend>{t('Preview')}</FieldLegend>
       <FieldDescription>
         {t(
@@ -254,20 +428,20 @@ function TierSelection({
         )}
       </FieldDescription>
       <Table>
-        <TableHeader>
+        <TableHeader className='bg-background sticky top-0'>
           <TableRow>
             <TableHead>
               <Checkbox
                 aria-label={t('Select all')}
                 disabled={busy || !available.length}
                 checked={
-                  !!available.length && selected.length === available.length
+                  !!available.length && selected.size === available.length
                 }
                 indeterminate={
-                  selected.length > 0 && selected.length < available.length
+                  selected.size > 0 && selected.size < available.length
                 }
                 onCheckedChange={(checked) =>
-                  setSelected(checked ? available : [])
+                  setSelected(new Set(checked ? available : []))
                 }
               />
             </TableHead>
@@ -285,12 +459,13 @@ function TierSelection({
                 <Checkbox
                   aria-label={`${row.model} · ${row.tier}`}
                   disabled={busy || row.manual}
-                  checked={selected.includes(row)}
-                  onCheckedChange={(checked) =>
-                    setSelected((prev) =>
-                      checked ? [...prev, row] : prev.filter((r) => r !== row)
-                    )
-                  }
+                  checked={selected.has(row)}
+                  onCheckedChange={(checked) => {
+                    const next = new Set(selected)
+                    if (checked) next.add(row)
+                    else next.delete(row)
+                    setSelected(next)
+                  }}
                 />
               </TableCell>
               <TableCell>{row.model}</TableCell>
@@ -351,7 +526,7 @@ function TierSelection({
         disabled={busy || !update}
         onClick={() => update && apply(update)}
       >
-        {t('Apply Sync')} ({selected.length})
+        {t('Apply Sync')} ({selected.size})
       </Button>
     </FieldSet>
   )

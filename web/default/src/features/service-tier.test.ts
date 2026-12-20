@@ -30,8 +30,9 @@ import {
   validateServiceTierInput,
 } from './system-settings/models/service-tier-ratio'
 import {
+  exactTierModels,
   hasTierChange,
-  parseTierModels,
+  previewTierBatches,
   tierSource,
   tierSyncUpdate,
   type TierPreviewRequest,
@@ -162,19 +163,96 @@ describe('service tier sync', () => {
     models: [row.model],
   }
 
-  test('accepts up to 50 distinct exact names and only includes positive New API channel IDs', () => {
-    assert.deepEqual(parseTierModels(' a/b, c\r\na/b, '), ['a/b', 'c'])
-    const many = Array.from({ length: 50 }, (_, i) => `model-${i}`)
-    assert.deepEqual(parseTierModels(many.join(',')), many)
-    for (const text of [
-      ',\n ',
-      'x*',
-      '*',
-      'a,b?',
-      [...many, 'more'].join(','),
-    ]) {
-      assert.equal(parseTierModels(text), null)
-    }
+  const many = Array.from({ length: 103 }, (_, i) => `model-${i}`)
+  test('deduplicates enabled and manually added names and skips wildcard entries', () => {
+    assert.deepEqual(
+      exactTierModels([' A/B ', 'c', 'a/b', ' ', '*', 'a?', 'x*']),
+      ['a/b', 'c']
+    )
+    assert.deepEqual(exactTierModels([...many, ' MODEL-1 ']), many)
+    assert.deepEqual(exactTierModels([]), [])
+  })
+
+  test('previews every batch in order and schedules all unprotected results', async () => {
+    const request = { ...preview, models: many }
+    const batches: string[][] = []
+    const progress: number[] = []
+    const result = await previewTierBatches(
+      request,
+      async (batch) => {
+        assert.equal(batch.source, 'newapi')
+        assert.equal(batch.channel_id, 7)
+        assert.equal(progress.length, batches.length)
+        batches.push(batch.models)
+        return {
+          rows: batch.models.map((model) => ({
+            ...row,
+            model,
+            manual: model === 'model-2',
+          })),
+          warnings: null,
+        }
+      },
+      new AbortController().signal,
+      (done) => progress.push(done)
+    )
+    assert.deepEqual(progress, [50, 100, 103])
+    assert.deepEqual(batches.flat(), [...many].sort())
+    assert.deepEqual(result.failures, [])
+    const update = tierSyncUpdate(request, new Set(result.rows), 24)
+    assert.equal(update?.schedule?.pairs.length, 102)
+    assert.equal(update?.rates?.['model-2'], undefined)
+    assert.equal(update?.rates?.['model-99']?.flex, 0.5)
+  })
+
+  test('keeps successful results and reports missing prices and failed batches', async () => {
+    let calls = 0
+    const result = await previewTierBatches(
+      { source: 'openrouter', models: many },
+      async ({ models }) => {
+        calls++
+        if (calls === 1) return { rows: null, warnings: ['unpublished'] }
+        if (calls === 2) throw new Error('timeout')
+        return {
+          rows: models.map((model) => ({ ...row, model })),
+          warnings: ['missing prices'],
+        }
+      },
+      new AbortController().signal,
+      () => {}
+    )
+    const names = [...many].sort()
+    assert.deepEqual(
+      result.rows.map(({ model }) => model),
+      names.slice(100)
+    )
+    assert.deepEqual(result.warnings, ['unpublished', 'missing prices'])
+    assert.deepEqual(result.failures, [
+      { models: names.slice(50, 100), message: 'timeout' },
+    ])
+  })
+
+  test('skips empty selections and stops after cancellation', async () => {
+    const controller = new AbortController()
+    let calls = 0
+    const run = (models: string[]) =>
+      previewTierBatches(
+        { ...preview, models },
+        async (_, signal) => {
+          calls++
+          assert.equal(signal, controller.signal)
+          controller.abort()
+          return { rows: [row], warnings: [] }
+        },
+        controller.signal,
+        () => {}
+      )
+    assert.deepEqual(await run([]), { rows: [], warnings: [], failures: [] })
+    await assert.rejects(run(many), { name: 'AbortError' })
+    assert.equal(calls, 1)
+  })
+
+  test('only includes positive New API channel IDs', () => {
     assert.deepEqual(tierSource('openai', 7), { source: 'openai' })
     assert.deepEqual(tierSource('openrouter', 7), { source: 'openrouter' })
     assert.deepEqual(tierSource('newapi', 7), {
@@ -187,7 +265,7 @@ describe('service tier sync', () => {
 
   test('keeps Claude names and selected tiers in the OpenRouter schedule', () => {
     const models = ['claude-opus-5-5', 'anthropic/claude-fable-5.2']
-    assert.deepEqual(parseTierModels(models.join(', ')), models)
+    assert.deepEqual(exactTierModels(models), models)
     const update = tierSyncUpdate(
       { source: 'openrouter', models },
       models.map((model) => ({ ...row, model, tier: 'priority', upstream: 2 })),
@@ -283,22 +361,36 @@ test('channel settings persist service_tier independently of Claude speed', () =
   }
 })
 
-describe('usage log tier badges', () => {
+describe('usage log tier details', () => {
   const t = (key: string) => key
-  test('distinguishes a WebSocket Fast request from its billed tier', () => {
-    const request = { requested_service_tier: 'fast' }
-    const [downgrade] = formatServiceTiers(
-      { ...request, service_tier: 'default' },
+  test('separates requested and billed tiers only when they differ', () => {
+    for (const name of ['Priority', 'Fast']) {
+      const request = { requested_service_tier: name.toLowerCase() }
+      const tiers = formatServiceTiers(
+        { ...request, service_tier: 'default' },
+        t
+      )
+      assert.deepEqual(
+        tiers.map(({ title, label }) => [title, label]),
+        [
+          ['Requested service tier', name],
+          ['Billed service tier', 'Standard'],
+        ]
+      )
+      assert.deepEqual(formatServiceTiers(request, t), [tiers[0]])
+    }
+    const fast = formatServiceTiers(
+      {
+        requested_service_tier: 'fast',
+        service_tier: 'fast',
+        service_tier_ratio: 2,
+      },
       t
     )
-    assert.equal(downgrade.label, 'Request: Fast · Billing: Standard')
-    assert.ok(downgrade.showInTable)
-    assert.equal(formatServiceTiers(request, t)[0].label, 'Request: Fast')
-    const [fast] = formatServiceTiers(
-      { ...request, service_tier: 'fast', service_tier_ratio: 2 },
-      t
+    assert.deepEqual(
+      fast.map((badge) => badge.label),
+      ['Fast · 2×']
     )
-    assert.equal(fast.label, 'Fast · 2×')
   })
   test('keeps the service tier and speed multipliers separate', () => {
     const badges = formatServiceTiers(
@@ -314,7 +406,10 @@ describe('usage log tier badges', () => {
       badges.map((b) => b.label),
       ['custom · 0.5×', 'Fast · 6×']
     )
-    assert.ok(badges.every((b) => b.showInTable))
+    assert.deepEqual(
+      badges.map((b) => b.title),
+      ['Service tier', 'Inference speed']
+    )
   })
   test('shows discounts and custom tiers even without acceleration', () => {
     for (const tier of ['auto', 'default', 'flex', 'scale']) {
@@ -322,7 +417,7 @@ describe('usage log tier badges', () => {
         { service_tier: tier, service_tier_ratio: 0.5 },
         t
       )
-      assert.ok(badge.showInTable)
+      assert.equal(badge.variant, 'success')
       assert.match(badge.label, /0\.5×$/)
     }
     assert.equal(
@@ -343,19 +438,24 @@ describe('usage log tier badges', () => {
         cache_write: 4,
       },
     }
-    const [badge] = formatServiceTiers(log, t)
+    const [request, billed] = formatServiceTiers(log, t)
+    assert.equal(request.label, 'Fast')
     assert.equal(
-      badge.label,
-      'Request: Fast · Billing: Standard · Input 2× · Output 3× · Cache Read 0.25× · Cache Write 4×'
+      billed.label,
+      'Standard · Input 2× · Output 3× · Cache Read 0.25× · Cache Write 4×'
     )
-    assert.ok(
-      formatServiceTiers({ ...log, requested_service_tier: 'default' }, t)[0]
-        .showInTable
+    const same = formatServiceTiers(
+      { ...log, requested_service_tier: 'default' },
+      t
     )
-    const [mixed] = formatServiceTiers({ ...log, service_tier_mixed: true }, t)
-    assert.equal(
-      mixed.label,
-      'Request: Fast · Billing: Multiple tiers (Realtime)'
+    assert.deepEqual(
+      same.map((badge) => badge.label),
+      [billed.label]
+    )
+    const mixed = formatServiceTiers({ ...log, service_tier_mixed: true }, t)
+    assert.deepEqual(
+      mixed.map((badge) => badge.label),
+      ['Fast', 'Multiple tiers (Realtime)']
     )
   })
   test('does not imply one rate for a mixed Realtime session', () => {
@@ -369,6 +469,5 @@ describe('usage log tier badges', () => {
       t
     )
     assert.equal(badge.label, 'Multiple tiers (Realtime)')
-    assert.ok(badge.showInTable)
   })
 })

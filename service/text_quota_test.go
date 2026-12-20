@@ -16,6 +16,60 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestServiceTierMappedBilling(t *testing.T) {
+	ctx := newLogInfoContext(nil)
+	rates, err := ratio_setting.ParseServiceTierRates(`{"local-gpt":{"priority":{"input":3,"output":4}},"gpt-6.3-astra":{"flex":0.5}}`)
+	require.NoError(t, err)
+	info := &relaycommon.RelayInfo{
+		OriginModelName: "local-gpt", ServiceTierRates: rates,
+		ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, UpstreamModelName: "gpt-6.3-astra", ChannelOtherSettings: dto.ChannelOtherSettings{AllowServiceTier: true}},
+		PriceData:   types.PriceData{ModelRatio: 1, CompletionRatio: 2, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}},
+	}
+	usage := &dto.Usage{PromptTokens: 10, CompletionTokens: 5}
+	info.CaptureUpstreamPricingTier([]byte(`{"service_tier":"priority"}`))
+	require.Equal(t, 70, CalculateTextQuota(ctx, info, usage))
+	info.UpstreamModelName = "response-snapshot"
+	info.RecordOpenAIServiceTier("flex")
+	require.Equal(t, 10, CalculateTextQuota(ctx, info, usage))
+	info.RecordOpenAIServiceTier("default")
+	require.Equal(t, 20, CalculateTextQuota(ctx, info, usage))
+}
+
+func TestServiceTierClaudeCacheOnly(t *testing.T) {
+	rates, err := ratio_setting.ParseServiceTierRates(`{"*":{"priority":{"input":2,"cache_read":3,"cache_write":4}}}`)
+	require.NoError(t, err)
+	info := &relaycommon.RelayInfo{
+		OriginModelName: "claude-opus-5-5", ServiceTierRates: rates,
+		ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeAnthropic, UpstreamServiceTier: "priority"},
+		PriceData:   types.PriceData{ModelRatio: 1, CacheRatio: 0.5, CacheCreationRatio: 1.25, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}},
+	}
+	usage := &dto.Usage{UsageSemantic: "anthropic", PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 10, CachedCreationTokens: 4}}
+	require.Equal(t, 35, CalculateTextQuota(newLogInfoContext(nil), info, usage))
+}
+
+func TestServiceTierHTTPDowngradeLog(t *testing.T) {
+	ctx := newLogInfoContext(nil)
+	priority := " Priority "
+	for _, req := range []dto.Request{
+		&dto.GeneralOpenAIRequest{ServiceTier: []byte(`" Priority "`)},
+		&dto.OpenAIResponsesRequest{ServiceTier: priority},
+		&dto.OpenAIResponsesCompactionRequest{ServiceTier: &priority},
+		&dto.ClaudeRequest{ServiceTier: priority},
+	} {
+		info := &relaycommon.RelayInfo{Request: req, ChannelMeta: &relaycommon.ChannelMeta{}}
+		info.CaptureUpstreamPricingTier([]byte(`{}`))
+		log := func() map[string]any { return GenerateTextOtherInfo(ctx, info, 1, 1, 1, 0, 0, 0, -1) }
+		require.Equal(t, "priority", log()["requested_service_tier"], "%T", req)
+		require.NotContains(t, log(), "service_tier")
+		info.RecordOpenAIServiceTier("default")
+		other := log()
+		require.Equal(t, "priority", other["requested_service_tier"])
+		require.Equal(t, "default", other["service_tier"])
+		require.NotContains(t, other, "service_tier_ratio")
+		require.NotContains(t, other, "responses_ws")
+	}
+}
+
 func TestServiceTierRatesFrozenAndLoggedSeparately(t *testing.T) {
 	saved := ratio_setting.ServiceTierRatio2JSONString()
 	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateServiceTierRatioByJSONString(saved)) })

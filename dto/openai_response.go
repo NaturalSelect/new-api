@@ -231,7 +231,8 @@ type ChatCompletionsStreamResponseSimple struct {
 }
 
 type CompletionsStreamResponse struct {
-	Choices []struct {
+	ServiceTier string `json:"service_tier,omitempty"`
+	Choices     []struct {
 		Text         string `json:"text"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
@@ -259,6 +260,29 @@ type Usage struct {
 	Cost any `json:"cost,omitempty"`
 }
 
+func (u *Usage) ResponsesBillingUsage() *Usage {
+	usage := u.ResponsesToChatUsage()
+	usage.InputTokens, usage.OutputTokens = 0, 0
+	return usage
+}
+
+func (u *Usage) ResponsesToChatUsage() *Usage {
+	if u == nil {
+		return &Usage{}
+	}
+	usage := *u
+	usage.PromptTokens = u.InputTokens
+	usage.CompletionTokens = u.OutputTokens
+	if usage.TotalTokens == 0 {
+		usage.TotalTokens = u.InputTokens + u.OutputTokens
+	}
+	if u.InputTokensDetails != nil {
+		usage.PromptTokensDetails = *u.InputTokensDetails
+		usage.InputTokensDetails = nil
+	}
+	return &usage
+}
+
 type OpenAIVideoResponse struct {
 	Id        string `json:"id" example:"file-abc123"`
 	Object    string `json:"object" example:"file"`
@@ -269,12 +293,26 @@ type OpenAIVideoResponse struct {
 	Purpose   string `json:"purpose" example:"fine-tune"`
 }
 
+type CachedTokensDetails struct {
+	TextTokens  int `json:"text_tokens"`
+	AudioTokens int `json:"audio_tokens"`
+}
+
 type InputTokenDetails struct {
-	CachedTokens         int `json:"cached_tokens"`
-	CachedCreationTokens int `json:"cached_creation_tokens,omitempty"`
-	TextTokens           int `json:"text_tokens"`
-	AudioTokens          int `json:"audio_tokens"`
-	ImageTokens          int `json:"image_tokens"`
+	CachedTokensDetails  *CachedTokensDetails `json:"cached_tokens_details,omitempty"`
+	CachedTokens         int                  `json:"cached_tokens"`
+	CachedCreationTokens int                  `json:"cached_creation_tokens,omitempty"`
+	TextTokens           int                  `json:"text_tokens"`
+	AudioTokens          int                  `json:"audio_tokens"`
+	ImageTokens          int                  `json:"image_tokens"`
+}
+
+func (d InputTokenDetails) ResponsesCacheDetails() map[string]any {
+	fields := map[string]any{"cached_tokens": d.CachedTokens}
+	if d.CachedCreationTokens > 0 {
+		fields["cached_creation_tokens"] = d.CachedCreationTokens
+	}
+	return fields
 }
 
 type OutputTokenDetails struct {

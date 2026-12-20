@@ -15,6 +15,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/QuantumNous/new-api/types"
 
@@ -344,6 +345,9 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 	targetConn := info.TargetWs
 
 	state := newRealtimeState(info)
+	if !state.allowTier {
+		state.requestedSession = ratio_setting.NormalizeServiceTier(c.Query("service_tier"))
+	}
 	stopped := make(chan error, 2)
 	var readers sync.WaitGroup
 	forward := func(src, dst *websocket.Conn, fromClient bool) {
@@ -381,7 +385,7 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 	_ = targetConn.Close()
 	_ = clientConn.Close()
 	readers.Wait()
-	if err := state.flushLocal(realtimeTiers{}); err != nil {
+	if err := state.flushLocal(); err != nil {
 		logger.LogError(c, "realtime error: "+err.Error())
 	}
 	return nil, &state.billing

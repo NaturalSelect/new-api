@@ -109,6 +109,7 @@ type TaskPrivateData struct {
 
 // NOTE: 保留未乘档位的额度，避免上游改档时从已取整的预扣额反推。
 type TaskServiceTier struct {
+	Requested   string  `json:"requested,omitempty"`
 	ChannelType int     `json:"channel_type"`
 	Name        string  `json:"name,omitempty"`
 	Ratio       float64 `json:"ratio"`

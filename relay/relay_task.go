@@ -204,6 +204,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 
 	// NOTE: 按次任务可能跳过 OtherRatios，服务档位需要独立计费。
 	quotaBeforeTier := info.PriceData.Quota
+	requestedTier := info.UpstreamServiceTier
 	applyTaskServiceTier(info, quotaBeforeTier)
 
 	// 7. 预扣费（仅首次 — 重试时 info.Billing 已存在，跳过）
@@ -249,6 +250,9 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		info.PriceData.OtherRatios = adjustedRatios
 	}
 	tier := applyTaskServiceTier(info, quotaBeforeTier)
+	if tier != nil {
+		tier.Requested = requestedTier
+	}
 
 	return &TaskSubmitResult{
 		UpstreamTaskID: upstreamTaskID,

@@ -56,6 +56,19 @@ func TestDoAwsClientRequest_AppliesRuntimeHeaderOverrideToAnthropicBeta(t *testi
 	require.Equal(t, []any{"computer-use-2025-01-24"}, values)
 }
 
+func TestServiceTierCapturesFinalBedrockBody(t *testing.T) {
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
+		ChannelOtherSettings: dto.ChannelOtherSettings{AllowServiceTier: true}, UpstreamServiceTier: "priority",
+	}}
+	body, err := buildAwsRequestBody(ctx, info, map[string]any{"max_tokens": 1})
+	require.NoError(t, err)
+	require.NotContains(t, string(body), "service_tier")
+	require.Empty(t, info.UpstreamServiceTier)
+	require.NotNil(t, info.BillingServiceTier())
+}
+
 func TestAdaptorConvertOpenAIResponsesRequest(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

@@ -298,7 +298,7 @@ func channelMetaFromContext(c *gin.Context) *ChannelMeta {
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.ChannelMeta = channelMetaFromContext(c)
 	if info.passesRequestBody() {
-		info.RecordOpenAIServiceTier(info.requestedServiceTier())
+		info.RecordOpenAIServiceTier(info.RequestedServiceTier())
 		info.RecordClaudeSpeed(info.requestedClaudeSpeed())
 	}
 
@@ -911,8 +911,9 @@ func RemoveDisabledFields(jsonData []byte, channelOtherSettings dto.ChannelOther
 
 	// 默认移除 service_tier，除非明确允许（避免额外计费风险）
 	if !channelOtherSettings.AllowServiceTier {
-		if _, exists := data["service_tier"]; exists {
-			delete(data, "service_tier")
+		delete(data, "service_tier")
+		if extra, ok := data["extra_body"].(map[string]any); ok {
+			delete(extra, "service_tier")
 		}
 	}
 
@@ -1166,9 +1167,10 @@ func hasRemovableDisabledField(jsonData []byte, channelOtherSettings dto.Channel
 		"store",
 		"safety_identifier",
 		"stream_options.include_obfuscation",
+		"extra_body.service_tier",
 	)
 
-	return (!channelOtherSettings.AllowServiceTier && values[0].Exists()) ||
+	return (!channelOtherSettings.AllowServiceTier && (values[0].Exists() || values[6].Exists())) ||
 		(!channelOtherSettings.AllowInferenceGeo && values[1].Exists()) ||
 		(!channelOtherSettings.AllowSpeed && values[2].Exists()) ||
 		(channelOtherSettings.DisableStore && values[3].Exists()) ||

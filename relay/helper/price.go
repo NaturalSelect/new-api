@@ -127,20 +127,15 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 		imageRatio, _ = ratio_setting.GetImageRatio(info.OriginModelName)
 		audioRatio = ratio_setting.GetAudioRatio(info.OriginModelName)
 		audioCompletionRatio = ratio_setting.GetAudioCompletionRatio(info.OriginModelName)
-		pricing := relaycommon.TokenPricing{Speed: 1, Tier: ratio_setting.UniformServiceTierRate(1)}
 		if info.NeedsPricingPreview(c) {
 			preview := pricingPreview(c, info)
 			preview.PriceData = types.PriceData{ModelRatio: modelRatio}
-			pricing = preview.TokenPricing()
-		}
-		if pricing.Tier.Uniform() {
-			effectiveRatio := pricing.Effective(types.PriceData{ModelRatio: modelRatio}).ModelRatio
-			preConsumedQuota = int(float64(inputEstimate+meta.MaxTokens) * (effectiveRatio * groupRatioInfo.GroupRatio))
-		} else {
 			input := decimal.NewFromInt(int64(inputEstimate))
 			output := decimal.NewFromInt(int64(meta.MaxTokens))
-			quota := pricing.TokenQuota(modelRatio, input, output, decimal.Zero, decimal.Zero)
+			quota := preview.TokenPricing().TokenQuota(modelRatio, input, output, decimal.Zero, decimal.Zero)
 			preConsumedQuota = int(quota.Mul(decimal.NewFromFloat(groupRatioInfo.GroupRatio)).IntPart())
+		} else {
+			preConsumedQuota = int(float64(inputEstimate+meta.MaxTokens) * (modelRatio * groupRatioInfo.GroupRatio))
 		}
 	} else {
 		if meta.ImagePriceRatio != 0 {

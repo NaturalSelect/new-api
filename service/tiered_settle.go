@@ -25,9 +25,9 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 	cc5m := float64(usage.PromptTokensDetails.CachedCreationTokens)
 	cc1h := float64(0)
 
-	if usage.UsageSemantic == "anthropic" {
-		cc1h = float64(usage.ClaudeCacheCreation1hTokens)
-		cc5m = float64(usage.ClaudeCacheCreation5mTokens)
+	if isClaudeUsageSemantic || usage.UsageSemantic == "anthropic" {
+		short, long := NormalizeCacheCreationSplit(usage.PromptTokensDetails.CachedCreationTokens, usage.ClaudeCacheCreation5mTokens, usage.ClaudeCacheCreation1hTokens)
+		cc5m, cc1h = float64(short), float64(long)
 	}
 
 	img := float64(usage.PromptTokensDetails.ImageTokens)
@@ -57,6 +57,9 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 			p -= img
 		}
 		if usedVars["ai"] {
+			if usedVars["cr"] {
+				ai -= float64(cachedAudioTokens(usage.PromptTokensDetails))
+			}
 			p -= ai
 		}
 		if usedVars["img_o"] {

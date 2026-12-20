@@ -541,7 +541,7 @@ func chatUsageToResponsesUsage(usage *dto.Usage) map[string]any {
 	}
 	return map[string]any{
 		"input_tokens":          usage.PromptTokens,
-		"input_tokens_details":  map[string]any{"cached_tokens": usage.PromptTokensDetails.CachedTokens},
+		"input_tokens_details":  usage.PromptTokensDetails.ResponsesCacheDetails(),
 		"output_tokens":         usage.CompletionTokens,
 		"output_tokens_details": map[string]any{"reasoning_tokens": usage.CompletionTokenDetails.ReasoningTokens},
 		"total_tokens":          total,

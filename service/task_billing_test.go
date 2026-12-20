@@ -36,6 +36,7 @@ func TestMain(m *testing.M) {
 	model.LOG_DB = db
 
 	common.UsingSQLite = true
+	model.InitCol()
 	common.RedisEnabled = false
 	common.BatchUpdateEnabled = false
 	common.LogConsumeEnabled = true
@@ -45,6 +46,7 @@ func TestMain(m *testing.M) {
 		&model.User{},
 		&model.Token{},
 		&model.Log{},
+		&model.TokenStatsCache{},
 		&model.Channel{},
 		&model.TopUp{},
 		&model.UserSubscription{},
@@ -66,6 +68,7 @@ func truncate(t *testing.T) {
 		model.DB.Exec("DELETE FROM users")
 		model.DB.Exec("DELETE FROM tokens")
 		model.DB.Exec("DELETE FROM logs")
+		model.DB.Exec("DELETE FROM token_stats_cache")
 		model.DB.Exec("DELETE FROM channels")
 		model.DB.Exec("DELETE FROM top_ups")
 		model.DB.Exec("DELETE FROM user_subscriptions")
@@ -655,6 +658,7 @@ func TestTaskServiceTierSettlement(t *testing.T) {
 		{"fixed price ignores usage", true, 100, "", "flex", 0.5, 500},
 		{"fixed price replaces tier", true, 100, "express", "express", 1.5, 1500},
 		{"no usage reverts to base", false, 0, "default", "default", 1, 1000},
+		{"no model ratio uses saved base", false, 100, "default", "default", 1, 1000},
 		{"missing tier keeps snapshot", false, 100, "", "flex", 0.5, 75},
 		{"same tier keeps snapshot", false, 100, "FLEX", "flex", 0.5, 75},
 		{"token repricing replaces tier", false, 100, "express", "express", 1.5, 225},
@@ -670,7 +674,10 @@ func TestTaskServiceTierSettlement(t *testing.T) {
 			bc := task.PrivateData.BillingContext
 			bc.PerCallBilling = tc.perCall
 			bc.OtherRatios = map[string]float64{"video_input": 0.75}
-			bc.ServiceTier = &model.TaskServiceTier{ChannelType: constant.ChannelTypeDoubaoVideo, Name: "flex", Ratio: 0.5, BaseQuota: 1000}
+			if tc.name == "no model ratio uses saved base" {
+				bc.OriginModelName = "unpriced-task"
+			}
+			bc.ServiceTier = &model.TaskServiceTier{ChannelType: constant.ChannelTypeDoubaoVideo, Requested: "priority", Name: "flex", Ratio: 0.5, BaseQuota: 1000}
 			require.NoError(t, model.DB.Create(task).Error)
 			settleTaskBillingOnComplete(t.Context(), &mockAdaptor{}, task, &relaycommon.TaskInfo{TotalTokens: tc.tokens, ServiceTier: tc.reported})
 
@@ -689,6 +696,7 @@ func TestTaskServiceTierSettlement(t *testing.T) {
 			require.EqualValues(t, 1, countLogs(t))
 			var other map[string]any
 			require.NoError(t, common.UnmarshalJsonStr(getLastLog(t).Other, &other))
+			require.Equal(t, "priority", other["requested_service_tier"])
 			require.Equal(t, tc.wantTier, other["service_tier"])
 			if tc.wantRatio != 1 {
 				require.Equal(t, tc.wantRatio, other["service_tier_ratio"])

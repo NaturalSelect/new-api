@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -31,7 +30,8 @@ var publicTierModel = regexp.MustCompile(`^([a-z0-9][a-z0-9_.-]*/)?[a-z0-9][a-z0
 type publicTierRates = map[string]ratio_setting.ServiceTierRate
 
 type publicTierPrices struct {
-	input, output, read, write, longWrite float64
+	input, output, read, write, longWrite tierAmount
+	conflicting                           bool
 }
 
 type publicTierTable map[string]publicTierPrices
@@ -48,14 +48,21 @@ func fetchPublicTierRates(ctx context.Context, client *http.Client, source strin
 	selected := make(map[string]string)
 	for _, model := range models {
 		id := strings.ToLower(strings.TrimSpace(model))
+		if strings.HasSuffix(id, ":batch") {
+			warnings = append(warnings, model+": batch models do not define service tiers")
+			continue
+		}
 		if !publicTierModel.MatchString(id) {
 			warnings = append(warnings, fmt.Sprintf("%q: expected an explicit model name or author/slug", model))
 			continue
 		}
 		selected[model] = id
 	}
+	if len(models) == 0 {
+		return nil, nil, fmt.Errorf("at least one explicit model is required")
+	}
 	if len(selected) == 0 {
-		return nil, warnings, fmt.Errorf("at least one explicit model is required")
+		return map[string]publicTierRates{}, warnings, nil
 	}
 	var rates map[string]publicTierRates
 	var notes []string
@@ -68,15 +75,18 @@ func fetchPublicTierRates(ctx context.Context, client *http.Client, source strin
 	default:
 		return nil, nil, fmt.Errorf("unsupported service tier source %q", source)
 	}
-	if ctx.Err() != nil {
-		return nil, nil, ctx.Err()
-	}
 	warnings = append(warnings, notes...)
 	slices.Sort(warnings)
+	if err := ctx.Err(); err != nil && (context.Cause(ctx) != errTierFetchTimeout || len(rates) == 0) {
+		return nil, nil, err
+	}
 	return rates, warnings, err
 }
 
 func readTierData(ctx context.Context, client *http.Client, url string, limit int64) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -90,21 +100,32 @@ func readTierData(ctx context.Context, client *http.Client, url string, limit in
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if int64(len(data)) > limit {
 		return nil, fmt.Errorf("pricing response exceeds %d bytes", limit)
 	}
 	return data, err
 }
 
-func tierPrice(s string) float64 {
+// NOTE: Canonical decimal strings keep prices comparable without rounding to binary floats before division.
+type tierAmount string
+
+const invalidTierAmount tierAmount = "invalid"
+
+func tierPrice(s string) tierAmount {
 	if s == "" || s == "-" {
-		return 0
+		return ""
 	}
-	v, err := strconv.ParseFloat(s, 64)
-	if err != nil || v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
-		return -1
+	if len(s) > 80 {
+		return invalidTierAmount
 	}
-	return v
+	v, err := decimal.NewFromString(s)
+	if err != nil || !v.IsPositive() || v.Exponent() < -324 || v.Exponent() > 308 {
+		return invalidTierAmount
+	}
+	return tierAmount(v.String())
 }
 
 func (table publicTierTable) add(tier string, price publicTierPrices) {
@@ -112,40 +133,48 @@ func (table publicTierTable) add(tier string, price publicTierPrices) {
 		tier = "fast"
 	}
 	if previous, ok := table[tier]; ok && previous != price {
-		price = publicTierPrices{}
+		price = publicTierPrices{conflicting: true}
 	}
 	table[tier] = price
 }
 
 // NOTE: Divide decimal list prices before rounding; 1.20 / 0.40 must match 24 / 8 exactly.
-func tierPriceRatio(price, standard float64) float64 {
-	if price <= 0 || standard <= 0 {
+func tierPriceRatio(price, standard tierAmount) float64 {
+	if price == "" || standard == "" || price == invalidTierAmount || standard == invalidTierAmount {
 		return 0
 	}
-	ratio := decimal.NewFromFloat(price).Rat()
-	value, _ := ratio.Quo(ratio, decimal.NewFromFloat(standard).Rat()).Float64()
+	ratio := decimal.RequireFromString(string(price)).Rat()
+	value, _ := ratio.Quo(ratio, decimal.RequireFromString(string(standard)).Rat()).Float64()
 	return value
 }
 
-func (p publicTierPrices) relativeTo(base publicTierPrices) ratio_setting.ServiceTierRate {
-	input := tierPriceRatio(p.input, base.input)
-	cache := func(price, standard float64) float64 {
-		if price < 0 || standard < 0 {
-			return 0
+func (p publicTierPrices) relativeTo(base publicTierPrices) (ratio_setting.ServiceTierRate, string) {
+	const invalid = "invalid or non-positive prices"
+	if p.conflicting || base.conflicting {
+		return ratio_setting.ServiceTierRate{}, "conflicting prices within the same context or deployment"
+	}
+	for _, pair := range []struct{ price, standard tierAmount }{
+		{p.read, base.read}, {p.write, base.write}, {p.longWrite, base.longWrite},
+	} {
+		if pair.price == invalidTierAmount || pair.standard == invalidTierAmount {
+			return ratio_setting.ServiceTierRate{}, invalid
 		}
-		if price == 0 || standard == 0 {
+		if pair.price != "" && pair.standard == "" {
+			return ratio_setting.ServiceTierRate{}, "missing standard cache prices"
+		}
+	}
+	input := tierPriceRatio(p.input, base.input)
+	cache := func(price, standard tierAmount) float64 {
+		if price == "" {
 			return input
 		}
 		return tierPriceRatio(price, standard)
 	}
-	if p.longWrite < 0 || base.longWrite < 0 {
-		return ratio_setting.ServiceTierRate{}
-	}
 	write := cache(p.write, base.write)
-	if p.longWrite != 0 && base.longWrite != 0 {
-		longWrite := cache(p.longWrite, base.longWrite)
-		if p.write != 0 && base.write != 0 && longWrite != write {
-			return ratio_setting.ServiceTierRate{}
+	if p.longWrite != "" {
+		longWrite := tierPriceRatio(p.longWrite, base.longWrite)
+		if p.write != "" && longWrite != write {
+			return ratio_setting.ServiceTierRate{}, "conflicting prices for different cache write durations"
 		}
 		write = longWrite
 	}
@@ -153,36 +182,43 @@ func (p publicTierPrices) relativeTo(base publicTierPrices) ratio_setting.Servic
 	read := cache(p.read, base.read)
 	for _, v := range []float64{input, output, read, write} {
 		if !(v > 0) || math.IsInf(v, 0) {
-			return ratio_setting.ServiceTierRate{}
+			return ratio_setting.ServiceTierRate{}, invalid
 		}
 	}
-	return ratio_setting.ServiceTierRate{Input: input, Output: output, CacheRead: read, CacheWrite: write}
+	return ratio_setting.ServiceTierRate{Input: input, Output: output, CacheRead: read, CacheWrite: write}, ""
 }
 
-// NOTE: Compare ratios, never absolute prices, across independent provider/deployment tables.
+// NOTE: Compare ratios, never absolute prices, across deployments or context lengths.
 func resolvePublicTierRates(model string, tables []publicTierTable) (publicTierRates, []string) {
 	rates := make(publicTierRates)
 	var warnings []string
+	rejected := make(map[string]string)
 	for _, table := range tables {
+		base, hasBase := table["standard"]
 		for tier, price := range table {
-			if tier == "standard" {
+			if tier == "standard" || rejected[tier] != "" {
 				continue
 			}
-			rate := price.relativeTo(table["standard"])
-			if previous, ok := rates[tier]; ok && previous != rate {
-				rate = ratio_setting.ServiceTierRate{}
+			if !hasBase {
+				rejected[tier] = "missing standard prices for the same context or deployment"
+				continue
 			}
-			rates[tier] = rate
+			rate, reason := price.relativeTo(base)
+			if reason != "" {
+				rejected[tier] = reason
+			} else if previous, ok := rates[tier]; ok && previous != rate {
+				rejected[tier] = "conflicting prices: multipliers differ across context lengths or deployments"
+			} else {
+				rates[tier] = rate
+			}
 		}
 	}
-	if len(rates) == 0 {
+	if len(rates) == 0 && len(rejected) == 0 {
 		warnings = append(warnings, model+": no published service tier prices")
 	}
-	for tier, rate := range rates {
-		if rate.Input == 0 {
-			delete(rates, tier)
-			warnings = append(warnings, fmt.Sprintf("%s: skipped %s (missing, invalid or conflicting prices for the same provider and model version)", model, tier))
-		}
+	for tier, reason := range rejected {
+		delete(rates, tier)
+		warnings = append(warnings, fmt.Sprintf("%s: skipped %s (%s)", model, tier, reason))
 	}
 	if fast, ok := rates["fast"]; ok {
 		rates["priority"] = fast

@@ -81,18 +81,27 @@ func TestResponsesUpstreamSocketRepinsOnOtherChannelOrKey(t *testing.T) {
 	socket := NewResponsesUpstreamSocket()
 	defer socket.Close()
 
+	// NOTE: Dial can return before the server increments its post-upgrade counter.
+	checkEcho := func(conn *ResponsesUpstreamConn) {
+		t.Helper()
+		require.NoError(t, conn.Send([]byte("ping")))
+		require.Equal(t, "echo:ping", readEvent(t, conn))
+	}
 	first, _, err := socket.Acquire(1, "key-a", dialEchoSocket(url))
 	require.NoError(t, err)
+	checkEcho(first)
 
 	otherKey, reused, err := socket.Acquire(1, "key-b", dialEchoSocket(url))
 	require.NoError(t, err)
 	require.False(t, reused)
 	require.NotSame(t, first, otherKey)
+	checkEcho(otherKey)
 
 	otherChannel, reused, err := socket.Acquire(2, "key-b", dialEchoSocket(url))
 	require.NoError(t, err)
 	require.False(t, reused)
 	require.NotSame(t, otherKey, otherChannel)
+	checkEcho(otherChannel)
 	require.Equal(t, int32(3), accepted.Load())
 
 	channelID, ok := socket.GetPinnedChannelID()

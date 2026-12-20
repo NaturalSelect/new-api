@@ -66,6 +66,39 @@ func TestServiceTierSyncSnapshots(t *testing.T) {
 	require.Equal(t, 4.0, CurrentServiceTierRates().Ratio(0, "gpt-5.4", "fast", time.Time{}))
 }
 
+func TestServiceTierBidirectionalAliases(t *testing.T) {
+	old := CurrentServiceTierRates()
+	t.Cleanup(func() { serviceTierRates.Store(old); InvalidateExposedDataCache() })
+	require.NoError(t, UpdateServiceTierRatioByJSONString(`{"anthropic/claude-opus-5.5":{"premium":3},"openai/gpt-6.3-astra":{"flex":0.4}}`))
+	require.NoError(t, UpdateServiceTierSyncByJSONString(`{"rates":{"claude-opus-5-5":{"premium":9},"anthropic/claude-opus-5.5":{"custom":4}}}`))
+	rates := CurrentServiceTierRates()
+	for _, name := range []string{"anthropic/claude-opus-5.5", "claude-opus-5.5", "CLAUDE-OPUS-5-5", "claude-opus-5-5-20261220"} {
+		rate, manual := rates.ConfiguredRate(name, "premium")
+		require.True(t, manual, name)
+		require.Equal(t, 3.0, rate.Input)
+		require.Equal(t, 4.0, rates.ConfiguredTiers(name)["custom"].Input, name)
+	}
+	require.Equal(t, 0.4, rates.ConfiguredTiers("gpt-6.3-astra")["flex"].Input)
+	require.Empty(t, rates.ConfiguredTiers("other/claude-opus-5.5"))
+	require.Empty(t, rates.ConfiguredTiers("openai/claude-opus-5.5"))
+	require.Empty(t, rates.ConfiguredTiers("claude-opus-5-5:thinking"))
+}
+
+func TestServiceTierMappedPrecedenceAndExport(t *testing.T) {
+	rates, err := ParseServiceTierRates(`{"openai/*":{"fast":3},"local*":{"flex":4},"*":{"slow":5},"gpt-5.4":{"flex":2,"exact":7},"local":{"exact":8},"anthropic/claude-opus-5-5":{"custom":6}}`)
+	require.NoError(t, err)
+	rates.synced = ServiceTierRules{"local": {"fast": UniformServiceTierRate(9), "flex": UniformServiceTierRate(9), "slow": UniformServiceTierRate(9)}, "gpt-5.4": {"fast": UniformServiceTierRate(2)}, "o3-mini": {"fast": UniformServiceTierRate(2)}}
+	for tier, want := range map[string]float64{"fast": 3, "flex": 2, "slow": 5, "exact": 8} {
+		require.Equal(t, want, rates.RateForModels(0, "local", "gpt-5.4", tier, time.Time{}).Input, tier)
+	}
+	require.Equal(t, 6.0, rates.ConfiguredTiers("claude-opus-5.5")["custom"].Input)
+	peer, err := compileTierRules(rates.exposedRules())
+	require.NoError(t, err)
+	for _, name := range []string{"openai/gpt-5.4", "gpt-5.4", "o3-mini", "openai/o3-mini"} {
+		require.Equal(t, 3.0, peer.ConfiguredTiers(name)["fast"].Input, name)
+	}
+}
+
 func TestServiceTierRateJSON(t *testing.T) {
 	var rate ServiceTierRate
 	require.NoError(t, common.UnmarshalJsonStr(`{"input":3,"output":4,"cache_read":2}`, &rate))

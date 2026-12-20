@@ -23,7 +23,13 @@ type realtimeTier struct {
 }
 
 func (b *RealtimeBilling) Consume(info *relaycommon.RelayInfo, usage *dto.RealtimeUsage, requestedTier string) error {
-	if usage.TotalTokens == 0 {
+	u := *usage
+	in, out := &u.InputTokenDetails, &u.OutputTokenDetails
+	u.InputTokens = max(u.InputTokens, in.TextTokens+in.AudioTokens+in.ImageTokens)
+	u.OutputTokens = max(u.OutputTokens, out.TextTokens+out.AudioTokens+out.ImageTokens)
+	u.TotalTokens = max(u.TotalTokens, u.InputTokens+u.OutputTokens)
+	normalizeAudioDetails(u.InputTokens, u.OutputTokens, in, out)
+	if u.TotalTokens == 0 {
 		return nil
 	}
 	if b.TotalTokens == 0 {
@@ -31,7 +37,7 @@ func (b *RealtimeBilling) Consume(info *relaycommon.RelayInfo, usage *dto.Realti
 	} else if b.requestedTier != requestedTier {
 		b.requestedTier = ""
 	}
-	b.Add(usage)
+	b.Add(&u)
 	if b.tiers == nil {
 		b.tiers = make(map[string]*realtimeTier)
 		if info.ServiceTierRates == nil {
@@ -43,12 +49,12 @@ func (b *RealtimeBilling) Consume(info *relaycommon.RelayInfo, usage *dto.Realti
 		tier = &realtimeTier{}
 		b.tiers[info.UpstreamServiceTier] = tier
 	}
-	tier.Add(usage)
+	tier.Add(&u)
 	if info.PriceData.UsePrice || info.TieredBillingSnapshot != nil {
 		return nil
 	}
 
-	quota := calculateAudioQuota(audioPrices(info, info.UpstreamModelName), info.TokenPricing(), tier.InputTokenDetails, tier.OutputTokenDetails)
+	quota := calculateAudioQuota(info.PriceData, info.TokenPricing(), tier.InputTokenDetails, tier.OutputTokenDetails)
 	b.quota += quota - tier.quota
 	tier.quota = quota
 
@@ -114,5 +120,9 @@ func (b *RealtimeBilling) applyLogTier(other map[string]any) {
 		delete(other, "service_tier_ratio")
 		delete(other, "service_tier_ratios")
 		delete(other, "model_ratio")
+		delete(other, "completion_ratio")
+		delete(other, "audio_completion_ratio")
+		delete(other, "cache_ratio")
+		delete(other, "cache_creation_ratio")
 	}
 }

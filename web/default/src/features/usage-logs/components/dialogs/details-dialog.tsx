@@ -832,7 +832,8 @@ export function DetailsDialog(props: DetailsDialogProps) {
                   <StatusBadge
                     variant={tier.variant}
                     copyable={false}
-                    className='h-auto min-h-5 whitespace-normal'
+                    showDot={false}
+                    className='h-auto min-h-5 wrap-anywhere break-keep whitespace-normal'
                   >
                     {tier.label}
                   </StatusBadge>

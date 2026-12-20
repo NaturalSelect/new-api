@@ -55,6 +55,17 @@ func makeRelayInfo(expr string, groupRatio float64, estPrompt, estCompletion int
 // Existing tests (preserved)
 // ---------------------------------------------------------------------------
 
+func TestServiceTierClaudeCacheWriteExpression(t *testing.T) {
+	usage := &dto.Usage{UsageSemantic: "anthropic", PromptTokens: 10, PromptTokensDetails: dto.InputTokenDetails{CachedCreationTokens: 30}, ClaudeCacheCreation1hTokens: 10}
+	const expr = `param("service_tier") == "fast" ? tier("fast", p + cc * 2 + cc1h * 3) : tier("standard", p)`
+	params := BuildTieredTokenParams(usage, true, billingexpr.UsedVars(expr))
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{UpstreamServiceTier: "fast"}, TieredBillingSnapshot: makeSnapshot(expr, 1, 10, 0)}
+	_, quota, _ := TryTieredSettle(info, params)
+	if params.Len != 40 || params.CC != 20 || params.CC1h != 10 || quota != 40 {
+		t.Fatalf("unexpected cache accounting %+v, quota %d", params, quota)
+	}
+}
+
 func TestTieredSettlementUsesEffectiveServiceTier(t *testing.T) {
 	const original = `{"service_tier":"fast"}`
 	info := &relaycommon.RelayInfo{

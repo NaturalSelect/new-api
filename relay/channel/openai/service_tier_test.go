@@ -2,8 +2,10 @@ package openai
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -12,6 +14,95 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+func TestServiceTierFromConvertedStream(t *testing.T) {
+	for _, mode := range []int{relayconstant.RelayModeUnknown, relayconstant.RelayModeCompletions} {
+		info := &relaycommon.RelayInfo{RelayMode: mode, ChannelMeta: &relaycommon.ChannelMeta{UpstreamServiceTier: "priority"}}
+		var tools int
+		require.NoError(t, processTokenData(info, `{"service_tier":"default","choices":[]}`, &strings.Builder{}, &tools))
+		require.Equal(t, "default", info.UpstreamServiceTier)
+	}
+}
+
+func TestServiceTierResponsesToChatWire(t *testing.T) {
+	withStreamingTimeout(t)
+	for _, tier := range []string{"default", "priority", ""} {
+		c, recorder := newViaChatTestContext()
+		info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatOpenAI, ShouldIncludeUsage: true, ChannelMeta: &relaycommon.ChannelMeta{UpstreamServiceTier: "fast"}}
+		resp := responsesStreamEvents(`{"type":"response.completed","response":{"service_tier":"` + tier + `","usage":{"input_tokens":10,"total_tokens":10}}}`)
+		_, apiErr := OaiResponsesToChatStreamHandler(c, info, resp)
+		require.Nil(t, apiErr)
+		if tier == "" {
+			require.NotContains(t, recorder.Body.String(), "service_tier")
+		} else {
+			require.Equal(t, 2, strings.Count(recorder.Body.String(), `"service_tier":"`+tier+`"`))
+		}
+	}
+}
+
+func TestPoeServiceTierFilterAndCapture(t *testing.T) {
+	for _, allow := range []bool{false, true} {
+		info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypePoeOpenAI, ChannelOtherSettings: dto.ChannelOtherSettings{AllowServiceTier: allow}}}
+		body, err := relaycommon.RemoveDisabledFields([]byte(`{"extra_body":{"service_tier":"flex","other":false}}`), info.ChannelOtherSettings, false)
+		require.NoError(t, err)
+		info.CaptureUpstreamPricingTier(body)
+		if allow {
+			require.Equal(t, "flex", info.UpstreamServiceTier)
+		} else {
+			require.JSONEq(t, `{"extra_body":{"other":false}}`, string(body))
+			require.Empty(t, info.UpstreamServiceTier)
+		}
+	}
+}
+
+func TestPoeServiceTierOverrides(t *testing.T) {
+	for _, tc := range []struct{ path, mode, want string }{
+		{"service_tier", "set", "flex"}, {"service_tier", "delete", ""},
+		{"extra_body.service_tier", "set", "flex"}, {"extra_body.service_tier", "delete", ""},
+	} {
+		req := &dto.GeneralOpenAIRequest{ServiceTier: []byte(`"priority"`), Messages: []dto.Message{{Role: "user", Content: "hello"}}}
+		info := &relaycommon.RelayInfo{Request: req, ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypePoeOpenAI, ChannelOtherSettings: dto.ChannelOtherSettings{AllowServiceTier: true}, ParamOverride: map[string]any{"operations": []any{map[string]any{"path": tc.path, "mode": tc.mode, "value": "flex"}}}}}
+		preview := info.PricingPreview(nil)
+		preview.EstimatePricingOverride()
+		converted := *req
+		require.NoError(t, mergePoeUnsupportedParamsToExtraBody(&converted))
+		body, err := common.Marshal(converted)
+		require.NoError(t, err)
+		body, err = relaycommon.ApplyParamOverrideWithRelayInfo(body, info)
+		require.NoError(t, err)
+		info.CaptureUpstreamPricingTier(body)
+		require.Equal(t, "priority", info.RequestedServiceTier())
+		require.Equal(t, tc.want, info.UpstreamServiceTier, string(body))
+		require.Equal(t, tc.want, preview.UpstreamServiceTier, tc.path)
+		require.NotContains(t, string(body), "priority")
+		if tc.want != "" {
+			require.Equal(t, 2, strings.Count(string(body), `"flex"`))
+		}
+	}
+}
+
+func TestServiceTierResponsesCacheWrite(t *testing.T) {
+	withStreamingTimeout(t)
+	const response = `{"service_tier":"default","usage":{"input_tokens":10,"output_tokens":2,"input_tokens_details":{"cached_tokens":3,"cached_creation_tokens":4}}}`
+	const incomplete = `{"type":"response.incomplete","response":` + response + `}`
+	for _, tc := range []struct {
+		handler func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
+		resp    *http.Response
+	}{
+		{OaiResponsesHandler, chatJSONResponse(response)}, {OaiResponsesCompactionHandler, chatJSONResponse(response)},
+		{OaiResponsesToChatHandler, chatJSONResponse(response)}, {OaiResponsesStreamHandler, responsesStreamEvents(incomplete)},
+		{OaiResponsesToChatStreamHandler, responsesStreamEvents(incomplete)},
+	} {
+		c, _ := newViaChatTestContext()
+		info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatOpenAI, ChannelMeta: &relaycommon.ChannelMeta{UpstreamServiceTier: "priority"}}
+		usage, apiErr := tc.handler(c, info, tc.resp)
+		require.Nil(t, apiErr)
+		require.Equal(t, 12, usage.TotalTokens)
+		require.Equal(t, 3, usage.PromptTokensDetails.CachedTokens)
+		require.Equal(t, 4, usage.PromptTokensDetails.CachedCreationTokens)
+		require.Equal(t, "default", info.UpstreamServiceTier)
+	}
+}
 
 func TestOpenAIServiceTierFromUpstream(t *testing.T) {
 	withStreamingTimeout(t)

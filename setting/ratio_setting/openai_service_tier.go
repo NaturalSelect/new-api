@@ -5,6 +5,7 @@ import (
 	"iter"
 	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -211,25 +212,45 @@ func baseTierModel(model string) string {
 	return modelcatalog.TrimSnapshotSuffix(base)
 }
 
-func (rates *ServiceTierRates) matchingRules(model string) iter.Seq2[map[string]ServiceTierRate, bool] {
-	model = strings.ToLower(strings.TrimSpace(model))
-	base := baseTierModel(model)
-	names := []string{model}
-	if base != model {
-		names = append(names, base)
-	}
-	// NOTE: OpenRouter routes by full ID, but its price sync also accepts Claude's local dash spelling.
-	if strings.HasPrefix(base, "anthropic/claude-") || strings.HasPrefix(base, "claude-") {
-		if local, ok := modelcatalog.SimplifyOpenRouterID(base); ok {
-			slug := strings.TrimPrefix(base, "anthropic/")
-			if slug != base {
-				names = append(names, slug)
-			}
-			if local != slug {
-				names = append(names, local)
-			}
+var openAITierModel = regexp.MustCompile(`^(gpt-|o[0-9]+(-|$))`)
+var claudeDashVersion = regexp.MustCompile(`-([0-9]{1,2})-([0-9]{1,2})(-|$)`)
+
+func tierModelNames(model, upstream string) []string {
+	names := make([]string, 0, 6)
+	add := func(name string) {
+		if name != "" && !slices.Contains(names, name) {
+			names = append(names, name)
 		}
 	}
+	add(strings.ToLower(strings.TrimSpace(model)))
+	add(strings.ToLower(strings.TrimSpace(upstream)))
+	// NOTE: Prefer literal names to derived aliases, regardless of the direction of a channel mapping.
+	for _, name := range names {
+		if strings.Contains(name, ":") || strings.HasPrefix(name, "openai/claude-") {
+			continue
+		}
+		base := baseTierModel(name)
+		add(base)
+		if openAITierModel.MatchString(base) && !strings.ContainsAny(base, ":/") {
+			add("openai/" + base)
+		}
+		slug := strings.TrimPrefix(base, "anthropic/")
+		if !strings.HasPrefix(slug, "claude-") || strings.ContainsAny(slug, ":/") {
+			continue
+		}
+		local, _ := modelcatalog.SimplifyOpenRouterID(slug)
+		dotted := claudeDashVersion.ReplaceAllString(local, "-$1.$2$3")
+		add(slug)
+		add(local)
+		add(dotted)
+		add("anthropic/" + dotted)
+		add("anthropic/" + local)
+	}
+	return names
+}
+
+func (rates *ServiceTierRates) matchingRules(model, upstream string) iter.Seq2[map[string]ServiceTierRate, bool] {
+	names := tierModelNames(model, upstream)
 	return func(yield func(map[string]ServiceTierRate, bool) bool) {
 		for _, name := range names {
 			if !yield(rates.models[name], true) {
@@ -255,8 +276,11 @@ func (rates *ServiceTierRates) matchingRules(model string) iter.Seq2[map[string]
 }
 
 func (rates *ServiceTierRates) ConfiguredRate(model, tier string) (ServiceTierRate, bool) {
-	tier = NormalizeServiceTier(tier)
-	for rules, manual := range rates.matchingRules(model) {
+	return rates.configuredRate(model, "", NormalizeServiceTier(tier))
+}
+
+func (rates *ServiceTierRates) configuredRate(model, upstream, tier string) (ServiceTierRate, bool) {
+	for rules, manual := range rates.matchingRules(model, upstream) {
 		if rate, ok := rules[tier]; ok {
 			return rate, manual
 		}
@@ -266,7 +290,7 @@ func (rates *ServiceTierRates) ConfiguredRate(model, tier string) (ServiceTierRa
 
 func (rates *ServiceTierRates) ConfiguredTiers(model string) map[string]ServiceTierRate {
 	result := make(map[string]ServiceTierRate)
-	for rules := range rates.matchingRules(model) {
+	for rules := range rates.matchingRules(model, "") {
 		for tier, rate := range rules {
 			if _, found := result[tier]; !found {
 				result[tier] = rate
@@ -296,12 +320,20 @@ func (rates *ServiceTierRates) exposedRules() ServiceTierRules {
 }
 
 func (rates *ServiceTierRates) Rate(channelType int, model, tier string, startedAt time.Time) ServiceTierRate {
-	if rate, _ := rates.ConfiguredRate(model, tier); rate.Input > 0 {
+	return rates.RateForModels(channelType, model, "", tier, startedAt)
+}
+
+func (rates *ServiceTierRates) RateForModels(channelType int, model, upstream, tier string, startedAt time.Time) ServiceTierRate {
+	tier = NormalizeServiceTier(tier)
+	if rate, _ := rates.configuredRate(model, upstream, tier); rate.Input > 0 {
 		return rate
 	}
 	if channelType == constant.ChannelTypeOpenAI || channelType == constant.ChannelTypeCodex {
+		if upstream != "" {
+			model = upstream
+		}
 		base := baseTierModel(strings.ToLower(strings.TrimSpace(model)))
-		return UniformServiceTierRate(defaultOpenAIServiceTierRatio(base, NormalizeServiceTier(tier), startedAt))
+		return UniformServiceTierRate(defaultOpenAIServiceTierRatio(base, tier, startedAt))
 	}
 	return UniformServiceTierRate(1)
 }

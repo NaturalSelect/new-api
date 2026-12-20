@@ -21,8 +21,10 @@ func fetchOpenAITierRates(ctx context.Context, client *http.Client, selected map
 	rates := make(map[string]publicTierRates)
 	var warnings []string
 	for model, id := range selected {
-		table := tables[strings.TrimPrefix(id, "openai/")]
-		result, notes := resolvePublicTierRates(model, []publicTierTable{table})
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		result, notes := resolvePublicTierRates(model, tables[strings.TrimPrefix(id, "openai/")])
 		warnings = append(warnings, notes...)
 		if len(result) != 0 {
 			rates[model] = result
@@ -31,36 +33,92 @@ func fetchOpenAITierRates(ctx context.Context, client *http.Client, selected map
 	return rates, warnings, nil
 }
 
-// NOTE: Only text-token tables have these columns. Reject training, modality and conditional tables.
-func openAITierColumns(cells []string) map[string]int {
-	columns := make(map[string]int)
+const (
+	openAIShortContext = iota
+	openAILongContext
+	openAIContextCount
+)
+
+type openAITierHeader struct {
+	model  int
+	prices [openAIContextCount]map[string]int
+}
+
+// NOTE: Reject training, modality and conditional tables.
+func openAITierColumns(cells []string) *openAITierHeader {
+	columns := &openAITierHeader{model: -1}
 	for i, header := range cells {
-		if strings.HasPrefix(header, "long context ") {
-			continue
-		}
-		header = strings.TrimPrefix(header, "short context ")
 		switch header {
-		case "category", "model", "input", "output", "cached input", "30m write", "12h write":
-			if _, duplicate := columns[header]; duplicate {
+		case "category":
+			if i != 0 {
 				return nil
 			}
-			columns[header] = i
+			continue
+		case "model":
+			if columns.model != -1 {
+				return nil
+			}
+			columns.model = i
+			continue
+		}
+		scope := openAIShortContext
+		if name, long := strings.CutPrefix(header, "long context "); long {
+			scope, header = openAILongContext, name
+		} else {
+			header = strings.TrimPrefix(header, "short context ")
+		}
+		switch header {
+		case "input", "output", "cached input", "30m write", "12h write":
+			if columns.prices[scope] == nil {
+				columns.prices[scope] = make(map[string]int)
+			}
+			if _, duplicate := columns.prices[scope][header]; duplicate {
+				return nil
+			}
+			columns.prices[scope][header] = i
 		default:
 			return nil
 		}
 	}
-	for _, required := range []string{"model", "input", "output"} {
-		if _, ok := columns[required]; !ok {
+	if columns.model < 0 {
+		return nil
+	}
+	for _, group := range columns.prices {
+		if group == nil {
+			continue
+		}
+		if _, ok := group["input"]; !ok {
+			return nil
+		}
+		if _, ok := group["output"]; !ok {
 			return nil
 		}
 	}
 	return columns
 }
 
-func parseOpenAITierPrices(markdown string) map[string]publicTierTable {
-	tables := make(map[string]publicTierTable)
+func openAIContextPrices(cells []string, columns map[string]int) publicTierPrices {
+	price := func(column string) tierAmount {
+		i, ok := columns[column]
+		if !ok || cells[i] == "-" {
+			return ""
+		}
+		value, ok := strings.CutPrefix(cells[i], "$")
+		if !ok || value == "" || value == "-" {
+			return invalidTierAmount
+		}
+		return tierPrice(value)
+	}
+	return publicTierPrices{
+		input: price("input"), output: price("output"), read: price("cached input"),
+		write: price("30m write"), longWrite: price("12h write"),
+	}
+}
+
+func parseOpenAITierPrices(markdown string) map[string][]publicTierTable {
+	tables := make(map[string][]publicTierTable)
 	var tier string
-	var columns map[string]int
+	var columns *openAITierHeader
 	var width int
 	for raw := range strings.Lines(markdown) {
 		line := strings.ToLower(strings.TrimSpace(raw))
@@ -99,29 +157,38 @@ func parseOpenAITierPrices(markdown string) map[string]publicTierTable {
 		if columns == nil || len(cells) != width {
 			continue
 		}
-		model := strings.TrimSuffix(cells[columns["model"]], " (<272k context length)")
-		model = strings.TrimSuffix(model, " (short context)")
+		model, longRow := strings.CutSuffix(cells[columns.model], " (long context)")
+		if !longRow {
+			model, longRow = strings.CutSuffix(model, " (>272k context length)")
+			model = strings.TrimSuffix(model, " (<272k context length)")
+			model = strings.TrimSuffix(model, " (short context)")
+		}
 		if !publicTierModel.MatchString(model) || strings.Contains(model, "/") {
 			continue
 		}
-		price := func(column string) float64 {
-			i, ok := columns[column]
-			if !ok || cells[i] == "-" {
-				return 0
+		for scope, group := range columns.prices {
+			if group == nil {
+				continue
 			}
-			value, ok := strings.CutPrefix(cells[i], "$")
-			if !ok {
-				return -1
+			// NOTE: Grouped tables put context on the model row instead of the columns.
+			if longRow && scope == openAIShortContext {
+				if columns.prices[openAILongContext] != nil {
+					continue
+				}
+				scope = openAILongContext
 			}
-			return tierPrice(value)
+			price := openAIContextPrices(cells, group)
+			if price == (publicTierPrices{}) {
+				continue
+			}
+			if tables[model] == nil {
+				tables[model] = make([]publicTierTable, openAIContextCount)
+			}
+			if tables[model][scope] == nil {
+				tables[model][scope] = make(publicTierTable)
+			}
+			tables[model][scope].add(tier, price)
 		}
-		if tables[model] == nil {
-			tables[model] = make(publicTierTable)
-		}
-		tables[model].add(tier, publicTierPrices{
-			input: price("input"), output: price("output"), read: price("cached input"),
-			write: price("30m write"), longWrite: price("12h write"),
-		})
 	}
 	return tables
 }

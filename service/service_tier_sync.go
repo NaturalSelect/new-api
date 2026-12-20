@@ -107,13 +107,19 @@ func (source ServiceTierSource) fetch(ctx context.Context, models []string) (rat
 	var response struct {
 		Success bool `json:"success"`
 		Data    struct {
-			Rates json.RawMessage `json:"service_tier_ratio"`
+			Rates  json.RawMessage `json:"service_tier_ratio"`
+			Layers json.RawMessage `json:"service_tier_ratio_layers"`
 		} `json:"data"`
 	}
-	if err := common.Unmarshal(body, &response); err != nil || !response.Success || len(response.Data.Rates) == 0 {
+	if err := common.Unmarshal(body, &response); err != nil || !response.Success || (response.Data.Layers == nil && response.Data.Rates == nil) {
 		return nil, nil, errors.New("New API did not expose service tier prices")
 	}
-	table, err := ratio_setting.ParseServiceTierRates(string(response.Data.Rates))
+	var table *ratio_setting.ServiceTierRates
+	if response.Data.Layers != nil {
+		table, err = ratio_setting.ParseServiceTierRatioLayers(response.Data.Layers)
+	} else {
+		table, err = ratio_setting.ParseServiceTierRates(string(response.Data.Rates))
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("New API service tier prices: %w", err)
 	}

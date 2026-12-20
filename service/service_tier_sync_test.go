@@ -256,6 +256,74 @@ func TestServiceTierSyncLargeDocuments(t *testing.T) {
 	}
 }
 
+func TestServiceTierSyncPeerLayers(t *testing.T) {
+	var response atomic.Value
+	setupServiceTierPeer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/gateway/api/ratio_config" {
+			t.Errorf("unexpected peer path %s", r.URL.Path)
+		}
+		w.Write(response.Load().([]byte))
+	})
+	const snapshot = "gpt-5.4-2026-03-05"
+	const alias = "openai/gpt-5.4-2026-03-05-high"
+	require.NoError(t, ratio_setting.UpdateServiceTierRatioByJSONString(`{"gpt-5.4-2026*":{"priority":3},"openai/gpt-5.4-2026*":{"priority":4}}`))
+	require.NoError(t, ratio_setting.UpdateServiceTierSyncByJSONString(`{"rates":{"gpt-5.4":{"priority":2,"flex":{"input":0.5,"output":0.75}}}}`))
+	peer := ratio_setting.CurrentServiceTierRates()
+	require.Equal(t, 3.0, peer.ConfiguredTiers(snapshot)["priority"].Input)
+	require.Equal(t, 4.0, peer.ConfiguredTiers(alias)["priority"].Input)
+	data := ratio_setting.GetExposedData()
+
+	require.NoError(t, ratio_setting.UpdateServiceTierRatioByJSONString(`{"gpt-*":{"priority":9}}`))
+	require.NoError(t, ratio_setting.UpdateServiceTierSyncByJSONString(`{"rates":{"gpt-5.4":{"flex":8}}}`))
+	local := ratio_setting.CurrentServiceTierRates()
+	source := ServiceTierSource{Source: "newapi", ChannelID: 1}
+	models := []string{snapshot, alias, "gpt-5.4"}
+	fetch := func() ratio_setting.ServiceTierRules {
+		t.Helper()
+		body, err := common.Marshal(map[string]any{"success": true, "data": data})
+		require.NoError(t, err)
+		response.Store(body)
+		rates, warnings, err := source.fetch(t.Context(), models)
+		require.NoError(t, err)
+		require.Empty(t, warnings)
+		require.Same(t, local, ratio_setting.CurrentServiceTierRates())
+		return rates
+	}
+	rates := fetch()
+	for _, name := range models {
+		require.Equal(t, peer.ConfiguredTiers(name), rates[name], name)
+	}
+	delete(data, "service_tier_ratio_layers")
+	legacy := fetch()
+	require.Equal(t, 2.0, legacy[snapshot]["priority"].Input)
+	require.Equal(t, 0.75, legacy[snapshot]["flex"].Output)
+	require.Equal(t, 9.0, local.ConfiguredTiers(snapshot)["priority"].Input)
+	require.Equal(t, 8.0, local.ConfiguredTiers(snapshot)["flex"].Input)
+}
+
+func TestServiceTierSyncRejectsInvalidPeerLayers(t *testing.T) {
+	var layers atomic.Value
+	setupServiceTierPeer(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"success":true,"data":{"service_tier_ratio":{"m":{"fast":2}},"service_tier_ratio_layers":%s}}`, layers.Load())
+	})
+	source := ServiceTierSource{Source: "newapi", ChannelID: 1}
+	local := ratio_setting.CurrentServiceTierRates()
+	for _, raw := range []string{
+		`null`, `{"manual":{}}`, `{"synced":{}}`, `{"manual":{},"synced":null}`,
+		`{"manual":{"m*bad":{"fast":3}},"synced":{}}`,
+		`{"manual":{},"synced":{"m*":{"fast":3}}}`,
+		`{"manual":{},"synced":{"m?":{"fast":3}}}`,
+		`{"manual":{},"synced":{"m":{"fast":0}}}`,
+		`{"manual":{},"synced":{"m":{"fast":{"input":2,"output":-1}}}}`,
+		`{"manual":{},"synced":{"m":{"fast":3," FAST ":4}}}`,
+	} {
+		layers.Store(raw)
+		_, _, err := source.fetch(t.Context(), []string{"m"})
+		require.ErrorContains(t, err, "New API service tier prices:", raw)
+		require.Same(t, local, ratio_setting.CurrentServiceTierRates())
+	}
+}
+
 func TestServiceTierSyncPeerAndSchedule(t *testing.T) {
 	var calls atomic.Int32
 	setupServiceTierPeer(t, func(w http.ResponseWriter, r *http.Request) {

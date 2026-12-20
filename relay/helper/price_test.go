@@ -10,8 +10,10 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
@@ -91,6 +93,77 @@ func TestServiceTierLocalModelPrecharge(t *testing.T) {
 	price, err := ModelPriceHelper(ctx, info, 10000, &types.TokenCountMeta{MaxTokens: 100})
 	require.NoError(t, err)
 	require.Equal(t, 2929, price.QuotaToPreConsume)
+}
+
+func TestServiceTierPassthroughModelSelection(t *testing.T) {
+	rates, err := ratio_setting.ParseServiceTierRates(`{"target":{"priority":4}}`)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name    string
+		channel int
+		req     dto.Request
+		mapped  bool
+		ratio   float64
+	}{
+		{"Responses", constant.ChannelTypeOpenAI, &dto.OpenAIResponsesRequest{ServiceTier: "priority"}, false, 1},
+		{"Claude speed", constant.ChannelTypeAnthropic, &dto.ClaudeRequest{Speed: []byte(`"fast"`)}, false, 2},
+		{"Azure deployment", constant.ChannelTypeAzure, &dto.GeneralOpenAIRequest{ServiceTier: []byte(`"priority"`)}, true, 4},
+		{"Azure Responses", constant.ChannelTypeAzure, &dto.OpenAIResponsesRequest{ServiceTier: "priority"}, false, 1},
+		{"Vertex deployment", constant.ChannelTypeVertexAi, &dto.ClaudeRequest{ServiceTier: "priority"}, true, 4},
+		{"Baidu URL", constant.ChannelTypeBaidu, &dto.GeneralOpenAIRequest{ServiceTier: []byte(`"priority"`)}, true, 4},
+		{"Custom URL", constant.ChannelTypeCustom, &dto.OpenAIResponsesRequest{ServiceTier: "priority"}, true, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+			c.Set("model_mapping", `{"claude-opus-5-5":"target"}`)
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "/models/{model}")
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, "claude-opus-5-5")
+			common.SetContextKey(c, constant.ContextKeyChannelType, tc.channel)
+			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: true})
+			info := &relaycommon.RelayInfo{OriginModelName: "claude-opus-5-5", Request: tc.req, ServiceTierRates: rates}
+			preview := pricingPreview(c, info)
+			require.Equal(t, tc.ratio, preview.TokenPriceMultiplier())
+			require.Nil(t, info.ChannelMeta)
+			info.InitChannelMeta(c)
+			require.NoError(t, ModelMappedHelper(c, info, nil))
+			require.Equal(t, tc.mapped, info.IsModelMapped)
+			if !tc.mapped {
+				info.UpstreamModelName = "response-snapshot"
+			}
+			require.Equal(t, tc.ratio, info.TokenPriceMultiplier())
+		})
+	}
+}
+
+func TestServiceTierGlobalPassthroughCompact(t *testing.T) {
+	settings := model_setting.GetGlobalSettings()
+	old := settings.PassThroughRequestEnabled
+	t.Cleanup(func() { settings.PassThroughRequestEnabled = old })
+	settings.PassThroughRequestEnabled = true
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses/compact", nil)
+	c.Set("model_mapping", `{"gpt-4o":"gpt-5.5"}`)
+	local := ratio_setting.WithCompactModelSuffix("gpt-4o")
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, local)
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
+	req := &dto.OpenAIResponsesCompactionRequest{Model: "gpt-4o", ServiceTier: common.GetPointer("priority")}
+	info := &relaycommon.RelayInfo{RelayMode: relayconstant.RelayModeResponsesCompact, OriginModelName: local, Request: req}
+	preview := pricingPreview(c, info)
+	require.Equal(t, 1.7, preview.ServiceTierRatio())
+	require.Equal(t, "gpt-4o", req.Model)
+	info.InitChannelMeta(c)
+	require.NoError(t, ModelMappedHelper(c, info, nil))
+	require.Equal(t, local, info.OriginModelName)
+	require.Equal(t, "gpt-4o", info.UpstreamModelName)
+	require.False(t, info.IsModelMapped)
+
+	info.IsChannelTest = true
+	info.InitChannelMeta(c)
+	require.NoError(t, ModelMappedHelper(c, info, req))
+	require.Equal(t, "gpt-5.5", req.Model)
+	require.True(t, info.IsModelMapped)
+	require.Equal(t, 2.5, info.ServiceTierRatio())
 }
 
 func TestServiceTierNestedPreview(t *testing.T) {

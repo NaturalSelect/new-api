@@ -23,7 +23,6 @@ func strPtr(s string) *string {
 func TestResponseGeminiChat2OpenAIEmitsDeduplicatedAnnotations(t *testing.T) {
 	t.Parallel()
 
-	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 
@@ -141,7 +140,6 @@ func TestExtractGeminiAnnotationsOmitsWhenAbsent(t *testing.T) {
 func TestCovertOpenAI2GeminiMapsWebSearchOptionsToGoogleSearch(t *testing.T) {
 	t.Parallel()
 
-	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 

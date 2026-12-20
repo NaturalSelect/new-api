@@ -79,6 +79,11 @@ func (r *ServiceTierRate) UnmarshalJSON(data []byte) error {
 
 type ServiceTierRules map[string]map[string]ServiceTierRate
 
+type serviceTierRatioLayers struct {
+	Manual ServiceTierRules `json:"manual"`
+	Synced ServiceTierRules `json:"synced"`
+}
+
 // NOTE: A request keeps one immutable rate table across pre-consumption, retries and settlement.
 type ServiceTierRates struct {
 	models   ServiceTierRules
@@ -111,6 +116,22 @@ func ParseServiceTierRates(raw string) (*ServiceTierRates, error) {
 		return nil, fmt.Errorf("expected a JSON object of model patterns and service tier ratios")
 	}
 	return compileTierRules(rules)
+}
+
+func ParseServiceTierRatioLayers(raw []byte) (*ServiceTierRates, error) {
+	var layers serviceTierRatioLayers
+	if err := common.Unmarshal(raw, &layers); err != nil || layers.Manual == nil || layers.Synced == nil {
+		return nil, fmt.Errorf("expected manual and synced service tier rules")
+	}
+	rates, err := compileTierRules(layers.Manual)
+	if err != nil {
+		return nil, err
+	}
+	rates.synced, err = layers.Synced.ExactRules()
+	if err != nil {
+		return nil, err
+	}
+	return rates, nil
 }
 
 func compileTierRules(rules ServiceTierRules) (*ServiceTierRates, error) {
@@ -300,11 +321,16 @@ func (rates *ServiceTierRates) ConfiguredTiers(model string) map[string]ServiceT
 	return result
 }
 
-func (rates *ServiceTierRates) exposedRules() ServiceTierRules {
-	result := make(ServiceTierRules, len(rates.models))
-	for pattern, tiers := range rates.models {
+func (rules ServiceTierRules) clone() ServiceTierRules {
+	result := make(ServiceTierRules, len(rules))
+	for pattern, tiers := range rules {
 		result[pattern] = maps.Clone(tiers)
 	}
+	return result
+}
+
+func (rates *ServiceTierRates) exposedRules() ServiceTierRules {
+	result := rates.models.clone()
 	for model, tiers := range rates.synced {
 		for tier, rate := range tiers {
 			if _, manual := rates.ConfiguredRate(model, tier); manual {

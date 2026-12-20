@@ -35,6 +35,80 @@ func TestServiceTierMappedBilling(t *testing.T) {
 	require.Equal(t, 20, CalculateTextQuota(ctx, info, usage))
 }
 
+func TestServiceTierGeminiAudioInput(t *testing.T) {
+	ctx := newLogInfoContext(nil)
+	rates, err := ratio_setting.ParseServiceTierRates(`{"gemini-2.5-flash":{"priority":3,"burst":{"input":2,"output":4}}}`)
+	require.NoError(t, err)
+	info := &relaycommon.RelayInfo{
+		OriginModelName: "gemini-2.5-flash", ServiceTierRates: rates,
+		ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeGemini, ParamOverride: map[string]any{"service_tier": "priority"}},
+		PriceData:   types.PriceData{ModelRatio: 0.5, CompletionRatio: 3, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}},
+	}
+	usage := &dto.Usage{PromptTokens: 1000, PromptTokensDetails: dto.InputTokenDetails{AudioTokens: 1000}}
+	info.CaptureUpstreamPricingTier([]byte(`{"service_tier":"priority"}`))
+	priority := calculateTextQuotaSummary(ctx, info, usage)
+	require.Equal(t, 1500, priority.Quota)
+	require.Equal(t, 3.0, priority.AudioInputPrice)
+	info.RecordOpenAIServiceTier("default")
+	standard := calculateTextQuotaSummary(ctx, info, usage)
+	require.Equal(t, 500, standard.Quota)
+	require.Equal(t, 1.0, standard.AudioInputPrice)
+
+	info.RecordOpenAIServiceTier("burst")
+	info.PriceData.GroupRatioInfo.GroupRatio = 0.5
+	usage.PromptTokens += 100
+	usage.CompletionTokens = 10
+	mixed := calculateTextQuotaSummary(ctx, info, usage)
+	require.Equal(t, (500*2+50*2+15*4)/2, mixed.Quota)
+	require.Equal(t, 2.0, mixed.AudioInputPrice)
+	require.Equal(t, int64(500), mixed.AudioInputQuota.IntPart())
+
+	info.PriceData.UsePrice = true
+	info.PriceData.ModelPrice = 0.01
+	perCall := calculateTextQuotaSummary(ctx, info, usage)
+	require.Equal(t, 2500, perCall.Quota)
+	require.Zero(t, perCall.AudioInputPrice)
+	info.PriceData.UsePrice = false
+	info.TieredBillingSnapshot = makeSnapshot(`tier("base", p + ai * 3)`, 0.5, 1000, 0)
+	require.Zero(t, calculateTextQuotaSummary(ctx, info, usage).AudioInputPrice)
+	_, quota, result := TryTieredTextSettle(info, usage)
+	require.NotNil(t, result)
+	require.Equal(t, 775, quota)
+}
+
+func TestServiceTierOpenRouterClaudeExpressionInputs(t *testing.T) {
+	usage := &dto.Usage{
+		PromptTokens: 100, PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 50, CachedCreationTokens: 30},
+		ClaudeCacheCreation5mTokens: 5, ClaudeCacheCreation1hTokens: 10,
+	}
+	info := &relaycommon.RelayInfo{
+		FinalRequestRelayFormat: types.RelayFormatClaude,
+		ChannelMeta:             &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenRouter},
+	}
+	for _, tc := range []struct {
+		expr  string
+		quota int
+	}{
+		{`len == 100 ? tier("base", p * 2) : tier("wrong_length", p)`, 100},
+		{`len == 100 ? tier("base", p * 2 + cr + cc * 3 + cc1h * 4) : tier("wrong_length", p)`, 95},
+		{`tier("base", p * 2 + cc1h * 4)`, 110},
+	} {
+		info.TieredBillingSnapshot = makeSnapshot(tc.expr, 1, 100, 0)
+		ok, quota, result := TryTieredTextSettle(info, usage)
+		require.True(t, ok)
+		require.NotNil(t, result)
+		require.Equal(t, "base", result.MatchedTier)
+		require.Equal(t, tc.quota, quota, tc.expr)
+	}
+	require.Equal(t, 100, usage.PromptTokens)
+	info.ChannelType = constant.ChannelTypeAnthropic
+	info.TieredBillingSnapshot = makeSnapshot(`len == 180 ? tier("native", p * 2 + cr) : tier("wrong_length", p)`, 1, 100, 0)
+	_, quota, result := TryTieredTextSettle(info, usage)
+	require.NotNil(t, result)
+	require.Equal(t, "native", result.MatchedTier)
+	require.Equal(t, 125, quota)
+}
+
 func TestServiceTierClaudeCacheOnly(t *testing.T) {
 	rates, err := ratio_setting.ParseServiceTierRates(`{"*":{"priority":{"input":2,"cache_read":3,"cache_write":4}}}`)
 	require.NoError(t, err)

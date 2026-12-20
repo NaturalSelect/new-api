@@ -20,6 +20,35 @@ func (meta *ChannelMeta) passesRequestBody() bool {
 	return meta.ChannelSetting.PassThroughBodyEnabled || model_setting.GetGlobalSettings().PassThroughRequestEnabled
 }
 
+func (info *RelayInfo) UsePassthroughModel(model string) bool {
+	if info.IsChannelTest || !info.passesRequestBody() {
+		return false
+	}
+	switch info.Request.(type) {
+	case *dto.GeneralOpenAIRequest, *dto.ClaudeRequest:
+		if info.ChannelType == constant.ChannelTypeAzure {
+			return false
+		}
+	case *dto.OpenAIResponsesRequest, *dto.OpenAIResponsesCompactionRequest:
+	default:
+		return false
+	}
+	// NOTE: URL and SDK routes still use the mapped model when forwarding an unmodified body.
+	switch info.ChannelType {
+	case constant.ChannelTypeGemini, constant.ChannelTypeVertexAi, constant.ChannelTypeAws,
+		constant.ChannelCloudflare, constant.ChannelTypeBaidu, constant.ChannelTypeZhipu:
+		return false
+	case constant.ChannelTypeCustom:
+		if strings.Contains(info.ChannelBaseUrl, "{model}") {
+			return false
+		}
+	}
+	info.IsModelMapped = false
+	info.UpstreamModelName = model
+	info.serviceTierModel = model
+	return true
+}
+
 func (meta *ChannelMeta) AllowsServiceTier() bool {
 	return meta.ChannelOtherSettings.AllowServiceTier || meta.passesRequestBody()
 }

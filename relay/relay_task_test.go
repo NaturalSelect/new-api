@@ -22,7 +22,7 @@ import (
 
 func TestDoubaoTaskServiceTierSubmit(t *testing.T) {
 	oldDB, oldPrices := model.DB, ratio_setting.ModelPrice2JSONString()
-	oldRedis, oldBatch := common.RedisEnabled, common.BatchUpdateEnabled
+	oldBatch := common.BatchUpdateEnabled
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
 	sqlDB, err := db.DB()
@@ -30,12 +30,12 @@ func TestDoubaoTaskServiceTierSubmit(t *testing.T) {
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() {
 		model.DB = oldDB
-		common.RedisEnabled, common.BatchUpdateEnabled = oldRedis, oldBatch
+		common.BatchUpdateEnabled = oldBatch
 		_ = sqlDB.Close()
 		require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(oldPrices))
 	})
 	model.DB = db
-	common.RedisEnabled, common.BatchUpdateEnabled = false, false
+	common.BatchUpdateEnabled = false
 	require.NoError(t, db.AutoMigrate(&model.User{}))
 	service.InitHttpClient()
 	// NOTE: The video input discount reduces 2300 to 1400 before service tier pricing.

@@ -24,11 +24,9 @@ type realtimeTier struct {
 
 func (b *RealtimeBilling) Consume(info *relaycommon.RelayInfo, usage *dto.RealtimeUsage, requestedTier string) error {
 	u := *usage
-	in, out := &u.InputTokenDetails, &u.OutputTokenDetails
-	u.InputTokens = max(u.InputTokens, in.TextTokens+in.AudioTokens+in.ImageTokens)
-	u.OutputTokens = max(u.OutputTokens, out.TextTokens+out.AudioTokens+out.ImageTokens)
+	u.InputTokens, u.OutputTokens = u.BillableTokenCounts()
 	u.TotalTokens = max(u.TotalTokens, u.InputTokens+u.OutputTokens)
-	normalizeAudioDetails(u.InputTokens, u.OutputTokens, in, out)
+	normalizeAudioDetails(u.InputTokens, u.OutputTokens, &u.InputTokenDetails, &u.OutputTokenDetails)
 	if u.TotalTokens == 0 {
 		return nil
 	}

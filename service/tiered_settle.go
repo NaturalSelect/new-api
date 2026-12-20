@@ -18,17 +18,12 @@ type TieredResultWrapper = billingexpr.TieredResult
 // include all sub-categories (cache, image, audio). Claude-format APIs
 // report them as text-only. This function normalizes to text-only when
 // sub-categories are separately priced.
-func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVars map[string]bool) billingexpr.TokenParams {
+func BuildTieredTokenParams(usage *dto.Usage, promptExcludesCache bool, usedVars map[string]bool) billingexpr.TokenParams {
 	p := float64(usage.PromptTokens)
 	c := float64(usage.CompletionTokens)
 	cr := float64(usage.PromptTokensDetails.CachedTokens)
-	cc5m := float64(usage.PromptTokensDetails.CachedCreationTokens)
-	cc1h := float64(0)
-
-	if isClaudeUsageSemantic || usage.UsageSemantic == "anthropic" {
-		short, long := NormalizeCacheCreationSplit(usage.PromptTokensDetails.CachedCreationTokens, usage.ClaudeCacheCreation5mTokens, usage.ClaudeCacheCreation1hTokens)
-		cc5m, cc1h = float64(short), float64(long)
-	}
+	short, long := NormalizeCacheCreationSplit(usage.PromptTokensDetails.CachedCreationTokens, usage.ClaudeCacheCreation5mTokens, usage.ClaudeCacheCreation1hTokens)
+	cc5m, cc1h := float64(short), float64(long)
 
 	img := float64(usage.PromptTokensDetails.ImageTokens)
 	ai := float64(usage.PromptTokensDetails.AudioTokens)
@@ -39,11 +34,11 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 	// Non-Claude: prompt_tokens already includes everything.
 	// Claude: input_tokens is text-only, so add cache read + cache creation.
 	inputLen := p
-	if isClaudeUsageSemantic {
+	if promptExcludesCache {
 		inputLen = p + cr + cc5m + cc1h
 	}
 
-	if !isClaudeUsageSemantic {
+	if !promptExcludesCache {
 		if usedVars["cr"] {
 			p -= cr
 		}
@@ -89,6 +84,16 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 		AI:   ai,
 		AO:   ao,
 	}
+}
+
+func TryTieredTextSettle(info *relaycommon.RelayInfo, usage *dto.Usage) (bool, int, *billingexpr.TieredResult) {
+	snap := info.TieredBillingSnapshot
+	if snap == nil {
+		return false, 0, nil
+	}
+	promptExcludesCache := usageSemanticFromUsage(info, usage) == "anthropic" && !claudePromptIncludesCache(info)
+	params := BuildTieredTokenParams(usage, promptExcludesCache, billingexpr.UsedVars(snap.ExprString))
+	return TryTieredSettle(info, params)
 }
 
 // TryTieredSettle checks if the request uses tiered_expr billing and, if so,

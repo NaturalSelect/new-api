@@ -3,6 +3,7 @@ package openai
 import (
 	"cmp"
 	"errors"
+	"slices"
 	"sync"
 
 	"github.com/QuantumNous/new-api/common"
@@ -10,6 +11,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
 
@@ -19,8 +21,9 @@ type realtimeTiers struct {
 }
 
 type realtimeTurn struct {
-	tiers realtimeTiers
-	local dto.RealtimeUsage
+	eventID string
+	tiers   realtimeTiers
+	local   dto.RealtimeUsage
 }
 
 type realtimeState struct {
@@ -82,7 +85,9 @@ func (s *realtimeState) process(message []byte, fromClient bool) ([]byte, error)
 			}
 		}
 		if event.Type == dto.RealtimeEventTypeResponseCreate {
-			s.pending = append(s.pending, s.newTurn(realtimeResponseTier(event)))
+			turn := s.newTurn(realtimeResponseTier(event))
+			turn.eventID = event.EventId
+			s.pending = append(s.pending, turn)
 		}
 		return message, s.countLocal(event, true, nil)
 	}
@@ -103,15 +108,13 @@ func (s *realtimeState) process(message []byte, fromClient bool) ([]byte, error)
 			info.OutputAudioFormat = common.GetStringIfEmpty(session.OutputAudioFormat, info.OutputAudioFormat)
 		}
 	case dto.RealtimeEventTypeError:
-		if len(s.pending) > 0 {
-			turn := s.takeTurn()
-			s.sessionUsage(turn.tiers).Add(&turn.local)
-		}
+		// NOTE: Only error.event_id refers to the client event; the outer ID belongs to the server.
+		s.rejectPending(gjson.GetBytes(message, "error.event_id").Str)
 	case dto.RealtimeEventTypeResponseCreated:
 		turn := s.responseTurn(id)
 		turn.tiers.effective = provisionalResponseTier(realtimeResponseTier(event), turn.tiers.effective)
 	case dto.RealtimeEventTypeResponseDone:
-		return message, s.finishResponse(id, event)
+		return message, s.finishResponse(id, event, message)
 	case dto.RealtimeEventConversationItemCreated:
 		var turn *realtimeTurn
 		if len(s.pending) > 0 {
@@ -151,6 +154,22 @@ func (s *realtimeState) newTurn(override string) *realtimeTurn {
 	return turn
 }
 
+func (s *realtimeState) rejectPending(eventID string) {
+	if eventID == "" {
+		return
+	}
+	for i, turn := range s.pending {
+		if turn.eventID != eventID {
+			continue
+		}
+		s.pending = slices.Delete(s.pending, i, i+1)
+		if turn.local.TotalTokens > 0 {
+			s.sessionUsage(turn.tiers).Add(&turn.local)
+		}
+		return
+	}
+}
+
 // NOTE: Creation is ordered, but responses can finish out of order, even within one tier.
 func (s *realtimeState) takeTurn() *realtimeTurn {
 	if len(s.pending) == 0 {
@@ -177,11 +196,32 @@ func (s *realtimeState) onlyResponseID() string {
 	return ""
 }
 
-func (s *realtimeState) finishResponse(id string, event dto.RealtimeEvent) error {
+func realtimeResponseUsage(response *dto.RealtimeResponse, message []byte) *dto.RealtimeUsage {
+	if response == nil || response.Usage == nil {
+		return nil
+	}
+	u := response.Usage
+	if input, output := u.BillableTokenCounts(); input > 0 || output > 0 {
+		return u
+	}
+	if u.TotalTokens != 0 || u.InputTokens != 0 || u.OutputTokens != 0 {
+		return nil
+	}
+	// NOTE: Missing and null counts also decode to zero. Require an explicit zero total or both input and output.
+	raw := gjson.GetBytes(message, "response.usage")
+	if raw.Get("total_tokens").Type == gjson.Number ||
+		(raw.Get("input_tokens").Type == gjson.Number && raw.Get("output_tokens").Type == gjson.Number) {
+		return u
+	}
+	return nil
+}
+
+func (s *realtimeState) finishResponse(id string, event dto.RealtimeEvent, message []byte) error {
 	id = cmp.Or(id, s.onlyResponseID())
 	reported := realtimeResponseTier(event)
+	usage := realtimeResponseUsage(event.Response, message)
 	defer func() { s.info.IsFirstRequest = false }()
-	if s.active[id] == nil && len(s.pending) == 0 && reported == "" && (event.Response == nil || event.Response.Usage == nil) {
+	if s.active[id] == nil && len(s.pending) == 0 && reported == "" && usage == nil {
 		if err := s.countLocal(event, true, nil); err != nil {
 			return err
 		}
@@ -190,8 +230,8 @@ func (s *realtimeState) finishResponse(id string, event dto.RealtimeEvent) error
 	turn := s.responseTurn(id)
 	delete(s.active, id)
 	turn.tiers.effective = cmp.Or(reported, turn.tiers.effective)
-	if event.Response != nil && event.Response.Usage != nil {
-		return s.consume(turn.tiers, event.Response.Usage)
+	if usage != nil {
+		return s.consume(turn.tiers, usage)
 	}
 	if err := s.countLocal(event, true, turn); err != nil {
 		return err

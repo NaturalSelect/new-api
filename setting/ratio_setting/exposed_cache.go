@@ -29,7 +29,13 @@ func cloneGinH(src gin.H) gin.H {
 	for k, v := range src {
 		dst[k] = v
 	}
-	dst["service_tier_ratio"] = CurrentServiceTierRates().exposedRules()
+	rates := CurrentServiceTierRates()
+	dst["service_tier_ratio"] = rates.exposedRules()
+	// NOTE: In the legacy merged view, synced exact prices can shadow manual prefixes on snapshots and aliases.
+	dst["service_tier_ratio_layers"] = serviceTierRatioLayers{
+		Manual: rates.models.clone(),
+		Synced: rates.synced.clone(),
+	}
 	return dst
 }
 

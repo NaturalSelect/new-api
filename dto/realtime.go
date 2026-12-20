@@ -54,6 +54,13 @@ type RealtimeUsage struct {
 	OutputTokenDetails OutputTokenDetails `json:"output_token_details"`
 }
 
+// NOTE: A total alone cannot be priced, and cache and reasoning tokens are subsets of other counts.
+func (u *RealtimeUsage) BillableTokenCounts() (input, output int) {
+	in, out := &u.InputTokenDetails, &u.OutputTokenDetails
+	return max(u.InputTokens, in.TextTokens+in.AudioTokens+in.ImageTokens),
+		max(u.OutputTokens, out.TextTokens+out.AudioTokens+out.ImageTokens)
+}
+
 func (u *RealtimeUsage) Add(v *RealtimeUsage) {
 	u.TotalTokens += v.TotalTokens
 	u.InputTokens += v.InputTokens

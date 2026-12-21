@@ -80,7 +80,7 @@ func RequestResponses2ClaudeMessage(c *gin.Context, info *relaycommon.RelayInfo,
 	}
 	applyClaudeThinkingAndSampling(claudeReq, effort, summary, explicitMaxTokens)
 
-	builder := &claudeResponsesInputBuilder{
+	builder := &claudeInputBuilder{
 		c:              c,
 		thinkingActive: isClaudeThinkingActive(claudeReq),
 		targetModel:    claudeReq.Model,
@@ -92,39 +92,10 @@ func RequestResponses2ClaudeMessage(c *gin.Context, info *relaycommon.RelayInfo,
 	if err := builder.addInput(req.Input); err != nil {
 		return nil, err
 	}
-	builder.flush()
-
-	builder.messages = stripTrailingClaudeThinkingBlocks(builder.messages)
-	if len(builder.messages) == 0 {
-		if len(builder.system) == 0 {
-			return nil, errors.New("input is required")
-		}
-		placeholder := "..."
-		builder.messages = []dto.ClaudeMessage{{
-			Role: "user",
-			Content: []dto.ClaudeMediaMessage{{
-				Type: "text",
-				Text: &placeholder,
-			}},
-		}}
-	} else if builder.messages[0].Role != "user" {
-		placeholder := "..."
-		builder.messages = append([]dto.ClaudeMessage{{
-			Role: "user",
-			Content: []dto.ClaudeMediaMessage{{
-				Type: "text",
-				Text: &placeholder,
-			}},
-		}}, builder.messages...)
+	if err := builder.finish(claudeReq); err != nil {
+		return nil, err
 	}
-
-	if len(builder.system) > 0 {
-		claudeReq.System = builder.system
-	}
-	claudeReq.Messages = builder.messages
 	service.EnsureClaudeMetadataUserIDFromPromptCacheKey(claudeReq, common.JsonRawMessageToString(req.PromptCacheKey))
-
-	ensureClaudeThinkingReplayable(c, claudeReq)
 
 	if info != nil {
 		if isClaudeThinkingActive(claudeReq) {
@@ -372,7 +343,7 @@ func deleteClaudeOutputConfigField(claudeReq *dto.ClaudeRequest, key string) {
 	}
 }
 
-type claudeResponsesInputBuilder struct {
+type claudeInputBuilder struct {
 	c              *gin.Context
 	thinkingActive bool
 	targetModel    string
@@ -384,7 +355,27 @@ type claudeResponsesInputBuilder struct {
 	callIDs       map[string]struct{}
 }
 
-func (b *claudeResponsesInputBuilder) appendSystemText(text string) {
+func (b *claudeInputBuilder) finish(req *dto.ClaudeRequest) error {
+	b.flush()
+	req.Messages = stripTrailingClaudeThinkingBlocks(b.messages)
+	if len(req.Messages) == 0 && len(b.system) == 0 {
+		return errors.New("input is required")
+	}
+	if len(req.Messages) == 0 || req.Messages[0].Role != "user" {
+		first := dto.ClaudeMessage{
+			Role:    "user",
+			Content: []dto.ClaudeMediaMessage{{Type: "text", Text: common.GetPointer("...")}},
+		}
+		req.Messages = append([]dto.ClaudeMessage{first}, req.Messages...)
+	}
+	if len(b.system) > 0 {
+		req.System = b.system
+	}
+	ensureClaudeThinkingReplayable(b.c, req)
+	return nil
+}
+
+func (b *claudeInputBuilder) appendSystemText(text string) {
 	if text == "" {
 		return
 	}
@@ -394,7 +385,7 @@ func (b *claudeResponsesInputBuilder) appendSystemText(text string) {
 	})
 }
 
-func (b *claudeResponsesInputBuilder) flush() {
+func (b *claudeInputBuilder) flush() {
 	if b.pendingRole == "" || len(b.pendingBlocks) == 0 {
 		b.pendingRole = ""
 		b.pendingBlocks = nil
@@ -408,14 +399,14 @@ func (b *claudeResponsesInputBuilder) flush() {
 	b.pendingBlocks = nil
 }
 
-func (b *claudeResponsesInputBuilder) switchRole(role string) {
+func (b *claudeInputBuilder) switchRole(role string) {
 	if b.pendingRole != "" && b.pendingRole != role {
 		b.flush()
 	}
 	b.pendingRole = role
 }
 
-func (b *claudeResponsesInputBuilder) addInput(raw json.RawMessage) error {
+func (b *claudeInputBuilder) addInput(raw json.RawMessage) error {
 	switch common.GetJsonType(raw) {
 	case "string":
 		var text string
@@ -443,7 +434,7 @@ func (b *claudeResponsesInputBuilder) addInput(raw json.RawMessage) error {
 	return nil
 }
 
-func (b *claudeResponsesInputBuilder) addItem(item map[string]any) error {
+func (b *claudeInputBuilder) addItem(item map[string]any) error {
 	itemType := responsesAsString(item["type"])
 	role := responsesAsString(item["role"])
 	if itemType == "" && role != "" {
@@ -461,17 +452,17 @@ func (b *claudeResponsesInputBuilder) addItem(item map[string]any) error {
 	case "message":
 		return b.addMessage(role, item["content"])
 	case "function_call":
-		b.addToolCall(item, responsesAsString(item["arguments"]))
+		b.addToolCall(extractResponsesCallID(item), responsesAsString(item["name"]), responsesAsString(item["arguments"]))
 	case "custom_tool_call":
 		args, _ := common.Marshal(map[string]any{openaicompat.CustomToolInputKey: responsesAsString(item["input"])})
-		b.addToolCall(item, string(args))
+		b.addToolCall(extractResponsesCallID(item), responsesAsString(item["name"]), string(args))
 	case "function_call_output", "custom_tool_call_output":
-		b.addToolOutput(item)
+		b.addToolOutput(extractResponsesCallID(item), extractResponsesOutputText(item["output"]))
 	}
 	return nil
 }
 
-func (b *claudeResponsesInputBuilder) addReasoning(item map[string]any) {
+func (b *claudeInputBuilder) addReasoning(item map[string]any) {
 	if !b.thinkingActive {
 		return
 	}
@@ -490,16 +481,19 @@ func (b *claudeResponsesInputBuilder) addReasoning(item map[string]any) {
 	b.pendingBlocks = append(b.pendingBlocks, claudeBlock)
 }
 
-func (b *claudeResponsesInputBuilder) addMessage(role string, content any) error {
+func claudeMessageRole(role string) string {
 	switch strings.ToLower(role) {
 	case "assistant", "model":
-		role = "assistant"
+		return "assistant"
 	case "system", "developer":
-		role = "system"
+		return "system"
 	default:
-		role = "user"
+		return "user"
 	}
+}
 
+func (b *claudeInputBuilder) addMessage(role string, content any) error {
+	role = claudeMessageRole(role)
 	if role == "system" {
 		if text := strings.TrimSpace(extractResponsesPlainText(content)); text != "" {
 			b.appendSystemText(text)
@@ -519,19 +513,16 @@ func (b *claudeResponsesInputBuilder) addMessage(role string, content any) error
 	return nil
 }
 
-func (b *claudeResponsesInputBuilder) addToolCall(item map[string]any, arguments string) {
-	name := strings.TrimSpace(responsesAsString(item["name"]))
-	callID := extractResponsesCallID(item)
+func (b *claudeInputBuilder) addToolCall(callID, name, arguments string) {
+	name = strings.TrimSpace(name)
 	if name == "" || callID == "" {
 		return
 	}
 	b.callIDs[callID] = struct{}{}
 
 	inputObj := make(map[string]any)
-	if arguments != "" {
-		if err := common.UnmarshalJsonStr(arguments, &inputObj); err != nil {
-			common.SysLog("tool call function arguments is not a map[string]any: " + arguments)
-		}
+	if arguments != "" && (common.UnmarshalJsonStr(arguments, &inputObj) != nil || inputObj == nil) {
+		inputObj = map[string]any{}
 	}
 	b.switchRole("assistant")
 	b.pendingBlocks = append(b.pendingBlocks, dto.ClaudeMediaMessage{
@@ -542,9 +533,7 @@ func (b *claudeResponsesInputBuilder) addToolCall(item map[string]any, arguments
 	})
 }
 
-func (b *claudeResponsesInputBuilder) addToolOutput(item map[string]any) {
-	callID := extractResponsesCallID(item)
-	output := extractResponsesOutputText(item["output"])
+func (b *claudeInputBuilder) addToolOutput(callID string, output any) {
 	b.switchRole("user")
 	if _, paired := b.callIDs[callID]; paired && callID != "" {
 		b.pendingBlocks = append(b.pendingBlocks, dto.ClaudeMediaMessage{
@@ -557,7 +546,7 @@ func (b *claudeResponsesInputBuilder) addToolOutput(item map[string]any) {
 	// NOTE: An unpaired tool_result is rejected upstream, so preserve its text in the user turn.
 	b.pendingBlocks = append(b.pendingBlocks, dto.ClaudeMediaMessage{
 		Type: "text",
-		Text: common.GetPointer("[tool_output_missing_call] " + output),
+		Text: common.GetPointer("[tool_output_missing_call] " + extractResponsesOutputText(output)),
 	})
 }
 
@@ -625,26 +614,7 @@ func convertResponsesPartToClaudeBlock(c *gin.Context, role string, part map[str
 			Type:     dto.ContentTypeImageURL,
 			ImageUrl: &dto.MessageImageUrl{Url: url, Detail: responsesAsString(part["detail"])},
 		}
-		source := media.ToFileSource()
-		if source == nil {
-			return dto.ClaudeMediaMessage{}, false, nil
-		}
-		base64Data, mimeType, err := service.GetBase64Data(c, source, "formatting image for Claude")
-		if err != nil {
-			return dto.ClaudeMediaMessage{}, false, fmt.Errorf("get file data failed: %s", err.Error())
-		}
-		blockType := "image"
-		if strings.HasPrefix(mimeType, "application/pdf") {
-			blockType = "document"
-		}
-		return dto.ClaudeMediaMessage{
-			Type: blockType,
-			Source: &dto.ClaudeMessageSource{
-				Type:      "base64",
-				MediaType: mimeType,
-				Data:      base64Data,
-			},
-		}, true, nil
+		return claudeImageBlock(c, media)
 	case "input_file":
 		data := responsesAsString(part["file_data"])
 		if data == "" {
@@ -683,28 +653,10 @@ func convertResponsesToolsToClaude(raw json.RawMessage) ([]any, error) {
 			if name == "" {
 				continue
 			}
-			schema := make(map[string]any)
-			if params, ok := spec["parameters"].(map[string]any); ok {
-				if params["type"] != nil {
-					schema["type"] = params["type"]
-				} else {
-					schema["type"] = "object"
-				}
-				schema["properties"] = params["properties"]
-				schema["required"] = params["required"]
-				for k, v := range params {
-					if k == "type" || k == "properties" || k == "required" {
-						continue
-					}
-					schema[k] = v
-				}
-			} else {
-				schema["type"] = "object"
-			}
 			out = append(out, &dto.Tool{
 				Name:        name,
 				Description: responsesAsString(spec["description"]),
-				InputSchema: schema,
+				InputSchema: claudeToolInputSchema(spec["parameters"]),
 			})
 		case "custom":
 			name := strings.TrimSpace(responsesAsString(tool["name"]))
@@ -840,7 +792,7 @@ func ensureClaudeThinkingReplayable(c *gin.Context, claudeReq *dto.ClaudeRequest
 			deleteClaudeOutputConfigField(claudeReq, "effort")
 			stripClaudeThinkingBlocks(claudeReq)
 			if c != nil {
-				logger.LogInfo(c, "disabled claude thinking for responses tool loop without replayable thinking block")
+				logger.LogInfo(c, "disabled claude thinking for tool loop without replayable thinking block")
 			}
 			return
 		}

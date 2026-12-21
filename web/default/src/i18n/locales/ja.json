@@ -3659,7 +3659,7 @@
     "Registry username": "レジストリ ユーザー名",
     "Reject Chat Completions (/v1/chat/completions) requests on this channel (OpenAI channel only)": "このチャンネルでの Chat Completions (/v1/chat/completions) リクエストを拒否します (OpenAIチャンネルのみ)",
     "Reject Reason": "拒否理由",
-    "Reject requests on all relay endpoints when the User-Agent identifies Claude Code. No other headers or request content are checked.": "すべての中継エンドポイントで、User-Agent が Claude Code を示すリクエストを拒否します。他のヘッダーやリクエストの内容は確認しません。",
+    "Reject requests on all relay endpoints if User-Agent identifies Claude Code or Anthropic-Beta includes claude-code-20250219.": "User-Agent が Claude Code を示す場合、または Anthropic-Beta に claude-code-20250219 が含まれる場合、すべての中継エンドポイントでリクエストを拒否します。",
     "Release details": "リリース詳細",
     "Released": "公開日",
     "Relying Party Display Name": "依拠当事者表示名",

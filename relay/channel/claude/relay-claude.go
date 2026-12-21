@@ -49,25 +49,14 @@ func RequestOpenAI2ClaudeMessage(c *gin.Context, textRequest dto.GeneralOpenAIRe
 	claudeTools := make([]any, 0, len(textRequest.Tools))
 
 	for _, tool := range textRequest.Tools {
-		if params, ok := tool.Function.Parameters.(map[string]any); ok {
-			claudeTool := dto.Tool{
-				Name:        tool.Function.Name,
-				Description: tool.Function.Description,
-			}
-			claudeTool.InputSchema = make(map[string]interface{})
-			if params["type"] != nil {
-				claudeTool.InputSchema["type"] = params["type"].(string)
-			}
-			claudeTool.InputSchema["properties"] = params["properties"]
-			claudeTool.InputSchema["required"] = params["required"]
-			for s, a := range params {
-				if s == "type" || s == "properties" || s == "required" {
-					continue
-				}
-				claudeTool.InputSchema[s] = a
-			}
-			claudeTools = append(claudeTools, &claudeTool)
+		if tool.Function.Name == "" || (tool.Type != "" && tool.Type != "function") {
+			continue
 		}
+		claudeTools = append(claudeTools, &dto.Tool{
+			Name:        tool.Function.Name,
+			Description: tool.Function.Description,
+			InputSchema: claudeToolInputSchema(tool.Function.Parameters),
+		})
 	}
 
 	// Web search tool
@@ -127,7 +116,6 @@ func RequestOpenAI2ClaudeMessage(c *gin.Context, textRequest dto.GeneralOpenAIRe
 		ServiceTier:   common.JsonRawMessageToString(textRequest.ServiceTier),
 		StopSequences: nil,
 		Temperature:   textRequest.Temperature,
-		Tools:         claudeTools,
 		Metadata:      textRequest.Metadata,
 	}
 	explicitMaxTokens := false
@@ -146,7 +134,8 @@ func RequestOpenAI2ClaudeMessage(c *gin.Context, textRequest dto.GeneralOpenAIRe
 	}
 
 	// 处理 tool_choice 和 parallel_tool_calls
-	if textRequest.ToolChoice != nil || textRequest.ParallelTooCalls != nil {
+	if len(claudeTools) > 0 {
+		claudeRequest.Tools = claudeTools
 		claudeToolChoice := mapToolChoice(textRequest.ToolChoice, textRequest.ParallelTooCalls)
 		if claudeToolChoice != nil {
 			claudeRequest.ToolChoice = claudeToolChoice
@@ -190,214 +179,168 @@ func RequestOpenAI2ClaudeMessage(c *gin.Context, textRequest dto.GeneralOpenAIRe
 			claudeRequest.StopSequences = stopSequences
 		}
 	}
-	formatMessages := make([]dto.Message, 0)
-	lastMessage := dto.Message{
-		Role: "tool",
-	}
-	for i, message := range textRequest.Messages {
-		if message.Role == "" {
-			textRequest.Messages[i].Role = "user"
-		}
-		fmtMessage := dto.Message{
-			Role:    message.Role,
-			Content: message.Content,
-		}
-		if message.Role == "tool" {
-			fmtMessage.ToolCallId = message.ToolCallId
-		}
-		if message.Role == "assistant" && message.ToolCalls != nil {
-			fmtMessage.ToolCalls = message.ToolCalls
-		}
-		if lastMessage.Role == message.Role && lastMessage.Role != "tool" {
-			if lastMessage.IsStringContent() && message.IsStringContent() {
-				fmtMessage.SetStringContent(strings.Trim(fmt.Sprintf("%s %s", lastMessage.StringContent(), message.StringContent()), "\""))
-				// delete last message
-				formatMessages = formatMessages[:len(formatMessages)-1]
-			}
-		}
-		if fmtMessage.Content == nil || (fmtMessage.IsStringContent() && fmtMessage.StringContent() == "") {
-			fmtMessage.SetStringContent("...")
-		}
-		formatMessages = append(formatMessages, fmtMessage)
-		lastMessage = fmtMessage
-	}
 
-	claudeMessages := make([]dto.ClaudeMessage, 0)
-	isFirstMessage := true
-	// 初始化system消息数组，用于累积多个system消息
-	var systemMessages []dto.ClaudeMediaMessage
-
-	for _, message := range formatMessages {
-		if message.Role == "system" {
-			// 根据Claude API规范，system字段使用数组格式更有通用性
-			if message.IsStringContent() {
-				if text := message.StringContent(); text != "" {
-					systemMessages = append(systemMessages, dto.ClaudeMediaMessage{
-						Type: "text",
-						Text: common.GetPointer[string](text),
-					})
-				}
-			} else {
-				// 支持复合内容的system消息（虽然不常见，但需要考虑完整性）
-				for _, ctx := range message.ParseContent() {
-					if ctx.Type == "text" && ctx.Text != "" {
-						systemMessages = append(systemMessages, dto.ClaudeMediaMessage{
-							Type:         "text",
-							Text:         common.GetPointer[string](ctx.Text),
-							CacheControl: ctx.CacheControl,
-						})
-					}
-					// 未来可以在这里扩展对图片等其他类型的支持
-				}
-			}
-		} else {
-			if isFirstMessage {
-				isFirstMessage = false
-				if message.Role != "user" {
-					// fix: first message is assistant, add user message
-					claudeMessage := dto.ClaudeMessage{
-						Role: "user",
-						Content: []dto.ClaudeMediaMessage{
-							{
-								Type: "text",
-								Text: common.GetPointer[string]("..."),
-							},
-						},
-					}
-					claudeMessages = append(claudeMessages, claudeMessage)
-				}
-			}
-			claudeMessage := dto.ClaudeMessage{
-				Role: message.Role,
-			}
-			if message.Role == "tool" {
-				if len(claudeMessages) > 0 && claudeMessages[len(claudeMessages)-1].Role == "user" {
-					lastMessage := claudeMessages[len(claudeMessages)-1]
-					if content, ok := lastMessage.Content.(string); ok {
-						lastMessage.Content = []dto.ClaudeMediaMessage{
-							{
-								Type: "text",
-								Text: common.GetPointer[string](content),
-							},
-						}
-					}
-					lastMessage.Content = append(lastMessage.Content.([]dto.ClaudeMediaMessage), dto.ClaudeMediaMessage{
-						Type:      "tool_result",
-						ToolUseId: message.ToolCallId,
-						Content:   message.Content,
-					})
-					claudeMessages[len(claudeMessages)-1] = lastMessage
-					continue
-				} else {
-					claudeMessage.Role = "user"
-					claudeMessage.Content = []dto.ClaudeMediaMessage{
-						{
-							Type:      "tool_result",
-							ToolUseId: message.ToolCallId,
-							Content:   message.Content,
-						},
-					}
-				}
-			} else if message.IsStringContent() && message.ToolCalls == nil {
-				text := message.StringContent()
-				if text == "" {
-					text = "..."
-				}
-				claudeMessage.Content = text
-			} else {
-				claudeMediaMessages := make([]dto.ClaudeMediaMessage, 0)
-				if message.IsStringContent() {
-					if text := message.StringContent(); text != "" {
-						claudeMediaMessages = append(claudeMediaMessages, dto.ClaudeMediaMessage{
-							Type: "text",
-							Text: common.GetPointer[string](text),
-						})
-					}
-				} else {
-					for _, mediaMessage := range message.ParseContent() {
-						switch mediaMessage.Type {
-						case "text":
-							if mediaMessage.Text != "" {
-								claudeMediaMessages = append(claudeMediaMessages, dto.ClaudeMediaMessage{
-									Type:         "text",
-									Text:         common.GetPointer[string](mediaMessage.Text),
-									CacheControl: mediaMessage.CacheControl,
-								})
-							}
-						case dto.ContentTypeFile:
-							if block, ok := claudeFileBlock(c, mediaMessage); ok {
-								claudeMediaMessages = append(claudeMediaMessages, block)
-							}
-						default:
-							source := mediaMessage.ToFileSource()
-							if source == nil {
-								continue
-							}
-							base64Data, mimeType, err := service.GetBase64Data(c, source, "formatting image for Claude")
-							if err != nil {
-								return nil, fmt.Errorf("get file data failed: %s", err.Error())
-							}
-							claudeMediaMessage := dto.ClaudeMediaMessage{
-								Source: &dto.ClaudeMessageSource{
-									Type: "base64",
-								},
-							}
-							if strings.HasPrefix(mimeType, "application/pdf") {
-								claudeMediaMessage.Type = "document"
-							} else {
-								claudeMediaMessage.Type = "image"
-							}
-
-							claudeMediaMessage.Source.MediaType = mimeType
-							claudeMediaMessage.Source.Data = base64Data
-							claudeMediaMessages = append(claudeMediaMessages, claudeMediaMessage)
-							continue
-						}
-					}
-				}
-
-				if message.ToolCalls != nil {
-					for _, toolCall := range message.ParseToolCalls() {
-						inputObj := make(map[string]any)
-						if args := toolCall.Function.Arguments; args != "" {
-							if err := json.Unmarshal([]byte(args), &inputObj); err != nil {
-								common.SysLog("tool call function arguments is not a map[string]any: " + fmt.Sprintf("%v", toolCall.Function.Arguments))
-							}
-						}
-						claudeMediaMessages = append(claudeMediaMessages, dto.ClaudeMediaMessage{
-							Type:  "tool_use",
-							Id:    toolCall.ID,
-							Name:  toolCall.Function.Name,
-							Input: inputObj,
-						})
-					}
-				}
-				claudeMessage.Content = claudeMediaMessages
-			}
-			claudeMessages = append(claudeMessages, claudeMessage)
+	builder := claudeInputBuilder{c: c, callIDs: make(map[string]struct{})}
+	for _, message := range textRequest.Messages {
+		if err := builder.addChatMessage(message); err != nil {
+			return nil, err
 		}
 	}
-
-	// 设置累积的system消息
-	if len(systemMessages) > 0 {
-		claudeRequest.System = systemMessages
+	if err := builder.finish(&claudeRequest); err != nil {
+		return nil, err
 	}
-
-	claudeRequest.Prompt = ""
-	claudeRequest.Messages = claudeMessages
+	applyChatResponseFormat(&claudeRequest, textRequest.ResponseFormat)
 	service.EnsureClaudeMetadataUserIDFromPromptCacheKey(&claudeRequest, textRequest.PromptCacheKey)
 	return &claudeRequest, nil
 }
 
-// EffortFromRequest returns the reasoning effort level to record for a Claude-bound
-// request: the OpenAI-style reasoning_effort field when the client set it directly,
-// otherwise the effort resolved onto the converted request's output_config (e.g.
-// from a model-name suffix like claude-opus-4-6-high).
-func EffortFromRequest(textRequest dto.GeneralOpenAIRequest, claudeRequest *dto.ClaudeRequest) string {
-	if textRequest.ReasoningEffort != "" {
-		return textRequest.ReasoningEffort
+func ConvertChatRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.GeneralOpenAIRequest) (*dto.ClaudeRequest, error) {
+	if info.ChannelMeta != nil && info.ChannelSetting.SystemPrompt != "" {
+		hasSystem := false
+		for _, message := range request.Messages {
+			if claudeMessageRole(message.Role) == "system" {
+				hasSystem = true
+				break
+			}
+		}
+		if !hasSystem || info.ChannelSetting.SystemPromptOverride {
+			if hasSystem {
+				common.SetContextKey(c, constant.ContextKeySystemPromptOverride, true)
+			}
+			prompt := dto.Message{Role: "system", Content: info.ChannelSetting.SystemPrompt}
+			request.Messages = append([]dto.Message{prompt}, request.Messages...)
+		}
 	}
-	return claudeRequest.GetEfforts()
+	converted, err := RequestOpenAI2ClaudeMessage(c, request)
+	if err != nil {
+		return nil, err
+	}
+	info.ReasoningEffort = request.ReasoningEffort
+	if info.ReasoningEffort == "" {
+		info.ReasoningEffort = converted.GetEfforts()
+	}
+	return converted, nil
+}
+
+func claudeToolInputSchema(parameters any) map[string]any {
+	params, _ := parameters.(map[string]any)
+	schema := make(map[string]any, len(params)+2)
+	for key, value := range params {
+		if key == "required" && value == nil {
+			continue
+		}
+		schema[key] = value
+	}
+	schema["type"] = "object"
+	if schema["properties"] == nil {
+		schema["properties"] = map[string]any{}
+	}
+	return schema
+}
+
+func (b *claudeInputBuilder) addChatMessage(message dto.Message) error {
+	if message.Role == "tool" {
+		b.addToolOutput(message.ToolCallId, message.Content)
+		return nil
+	}
+	role := claudeMessageRole(message.Role)
+	for _, part := range message.ParseContent() {
+		if role == "system" && part.Type != dto.ContentTypeText {
+			continue
+		}
+		var block dto.ClaudeMediaMessage
+		var ok bool
+		switch part.Type {
+		case dto.ContentTypeText:
+			if part.Text == "" {
+				continue
+			}
+			block = dto.ClaudeMediaMessage{Type: "text", Text: common.GetPointer(part.Text)}
+		case dto.ContentTypeFile:
+			if block, ok = claudeFileBlock(b.c, part); !ok {
+				continue
+			}
+		default:
+			var err error
+			block, ok, err = claudeImageBlock(b.c, part)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				continue
+			}
+		}
+		block.CacheControl = part.CacheControl
+		if role == "system" {
+			b.system = append(b.system, block)
+			continue
+		}
+		b.switchRole(role)
+		b.pendingBlocks = append(b.pendingBlocks, block)
+	}
+	if role == "assistant" {
+		for _, call := range message.ParseToolCalls() {
+			b.addToolCall(call.ID, call.Function.Name, call.Function.Arguments)
+		}
+	}
+	return nil
+}
+
+func claudeImageBlock(c *gin.Context, media dto.MediaContent) (dto.ClaudeMediaMessage, bool, error) {
+	source := media.ToFileSource()
+	if source == nil {
+		return dto.ClaudeMediaMessage{}, false, nil
+	}
+	data, mimeType, err := service.GetBase64Data(c, source, "formatting image for Claude")
+	if err != nil {
+		return dto.ClaudeMediaMessage{}, false, fmt.Errorf("get file data failed: %w", err)
+	}
+	blockType := "image"
+	if strings.HasPrefix(mimeType, "application/pdf") {
+		blockType = "document"
+	}
+	return dto.ClaudeMediaMessage{
+		Type:   blockType,
+		Source: &dto.ClaudeMessageSource{Type: "base64", MediaType: mimeType, Data: data},
+	}, true, nil
+}
+
+func supportsClaudeOutputFormat(model string) bool {
+	model, _, _ = strings.Cut(model, "[")
+	name := canonicalClaudeModelName(model)
+	switch name {
+	case "claude-opus-4", "claude-opus-4-0", "claude-opus-4-1", "claude-sonnet-4", "claude-sonnet-4-0":
+		return false
+	}
+	return !strings.HasPrefix(name, "claude-3") && !strings.HasPrefix(name, "claude-2") && !strings.HasPrefix(name, "claude-instant")
+}
+
+func applyChatResponseFormat(req *dto.ClaudeRequest, format *dto.ResponseFormat) {
+	if format == nil || (format.Type != "json_schema" && format.Type != "json_object") {
+		return
+	}
+	instruction := "Return only a valid JSON object, without Markdown or explanatory text."
+	if format.Type == "json_schema" {
+		spec := gjson.ParseBytes(format.JsonSchema)
+		schema := spec.Get("schema")
+		description := spec.Get("description").String()
+		if schema.IsObject() && supportsClaudeOutputFormat(req.Model) {
+			setClaudeOutputConfigField(req, "format", map[string]any{"type": "json_schema", "schema": json.RawMessage(schema.Raw)})
+			if description == "" {
+				return
+			}
+			instruction = "Follow the supplied JSON schema."
+		} else if schema.Exists() {
+			instruction = "Return only valid JSON matching this schema, without Markdown or explanatory text:\n" + schema.Raw
+		}
+		if name := spec.Get("name").String(); name != "" {
+			instruction += "\nSchema name: " + name
+		}
+		if description != "" {
+			instruction += "\nSchema description: " + description
+		}
+	}
+	req.System = append(getTypedSystemEntries(req), dto.ClaudeMediaMessage{Type: "text", Text: &instruction})
 }
 
 // claudeFileBlock converts an OpenAI "file" content part into the matching Claude
@@ -492,16 +435,12 @@ func appendUniqueChatAnnotations(dst []dto.ChatAnnotation, seen map[string]struc
 	return dst
 }
 
-func StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCompletionsStreamResponse {
+func (r *ClaudeResponseInfo) StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCompletionsStreamResponse {
 	var response dto.ChatCompletionsStreamResponse
 	response.Object = "chat.completion.chunk"
 	response.Model = claudeResponse.Model
 	response.Choices = make([]dto.ChatCompletionsStreamResponseChoice, 0)
-	tools := make([]dto.ToolCallResponse, 0)
-	fcIdx := 0
-	if claudeResponse.Index != nil {
-		fcIdx = *claudeResponse.Index
-	}
+	blockIndex := claudeResponse.GetIndex()
 	var choice dto.ChatCompletionsStreamResponseChoice
 	if claudeResponse.Type == "message_start" {
 		if claudeResponse.Message != nil {
@@ -512,43 +451,56 @@ func StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCo
 		choice.Delta.SetContentString("")
 		choice.Delta.Role = "assistant"
 	} else if claudeResponse.Type == "content_block_start" {
-		if claudeResponse.ContentBlock != nil {
-			// 如果是文本块，尽可能发送首段文本（若存在）
-			if claudeResponse.ContentBlock.Type == "text" && claudeResponse.ContentBlock.Text != nil {
-				choice.Delta.SetContentString(*claudeResponse.ContentBlock.Text)
-			}
-			if claudeResponse.ContentBlock.Type == "tool_use" {
-				tools = append(tools, dto.ToolCallResponse{
-					Index: common.GetPointer(fcIdx),
-					ID:    claudeResponse.ContentBlock.Id,
-					Type:  "function",
-					Function: dto.FunctionResponse{
-						Name:      claudeResponse.ContentBlock.Name,
-						Arguments: "",
-					},
-				})
-			} else if claudeResponse.ContentBlock.Type == "web_search_tool_result" {
-				if anns := extractClaudeWebSearchResultAnnotations(claudeResponse.ContentBlock.Content); len(anns) > 0 {
-					choice.Delta.Annotations = anns
-				}
-			}
-		} else {
+		block := claudeResponse.ContentBlock
+		if block == nil {
 			return nil
 		}
+		switch block.Type {
+		case "text":
+			choice.Delta.Content = block.Text
+		case "server_tool_use":
+			return nil
+		case "tool_use":
+			// NOTE: Claude numbers all content blocks, but Chat numbers only client tool calls.
+			if r.chatTools == nil {
+				r.chatTools = make(map[int]*claudeChatTool)
+			}
+			tool := &claudeChatTool{index: r.nextToolIndex, initialInput: block.Input}
+			r.nextToolIndex++
+			r.chatTools[blockIndex] = tool
+			choice.Delta.ToolCalls = []dto.ToolCallResponse{{
+				Index:    &tool.index,
+				ID:       block.Id,
+				Type:     "function",
+				Function: dto.FunctionResponse{Name: block.Name},
+			}}
+		case "web_search_tool_result":
+			choice.Delta.Annotations = extractClaudeWebSearchResultAnnotations(block.Content)
+		}
+	} else if claudeResponse.Type == "content_block_stop" {
+		tool := r.chatTools[blockIndex]
+		delete(r.chatTools, blockIndex)
+		if tool == nil || tool.sentArguments {
+			return nil
+		}
+		arguments := "{}"
+		if tool.initialInput != nil {
+			encoded, _ := common.Marshal(tool.initialInput)
+			arguments = string(encoded)
+		}
+		choice.Delta.ToolCalls = tool.argumentsDelta(arguments)
 	} else if claudeResponse.Type == "content_block_delta" {
 		if claudeResponse.Delta != nil {
 			choice.Delta.Content = claudeResponse.Delta.Text
 			switch claudeResponse.Delta.Type {
 			case "input_json_delta":
-				if claudeResponse.Delta.PartialJson != nil {
-					tools = append(tools, dto.ToolCallResponse{
-						Type:  "function",
-						Index: common.GetPointer(fcIdx),
-						Function: dto.FunctionResponse{
-							Arguments: *claudeResponse.Delta.PartialJson,
-						},
-					})
+				tool := r.chatTools[blockIndex]
+				partial := claudeResponse.Delta.PartialJson
+				if tool == nil || partial == nil || *partial == "" {
+					return nil
 				}
+				choice.Delta.Content = nil
+				choice.Delta.ToolCalls = tool.argumentsDelta(*partial)
 			case "signature_delta":
 				// 加密的不处理
 				signatureContent := "\n"
@@ -581,10 +533,6 @@ func StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCo
 		return nil
 	} else {
 		return nil
-	}
-	if len(tools) > 0 {
-		choice.Delta.Content = nil // compatible with other OpenAI derivative applications, like LobeOpenAICompatibleFactory ...
-		choice.Delta.ToolCalls = tools
 	}
 	response.Choices = append(response.Choices, choice)
 
@@ -675,16 +623,32 @@ func ResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.OpenAITextRe
 	return &fullTextResponse
 }
 
+type claudeChatTool struct {
+	index         int
+	initialInput  any
+	sentArguments bool
+}
+
+func (t *claudeChatTool) argumentsDelta(fragment string) []dto.ToolCallResponse {
+	t.sentArguments = true
+	return []dto.ToolCallResponse{{
+		Index:    &t.index,
+		Type:     "function",
+		Function: dto.FunctionResponse{Arguments: fragment},
+	}}
+}
+
 type ClaudeResponseInfo struct {
-	ResponseId           string
-	Created              int64
-	Model                string
-	ResponseText         strings.Builder
-	Usage                *dto.Usage
-	Done                 bool
-	responses            *claudeResponsesTranscoder
-	serverToolUseIndices map[int]struct{}
-	reportedTier         string
+	ResponseId    string
+	Created       int64
+	Model         string
+	ResponseText  strings.Builder
+	Usage         *dto.Usage
+	Done          bool
+	responses     *claudeResponsesTranscoder
+	chatTools     map[int]*claudeChatTool
+	nextToolIndex int
+	reportedTier  string
 }
 
 func (r *ClaudeResponseInfo) recordPricing(info *relaycommon.RelayInfo, usage *dto.ClaudeUsage) {
@@ -885,8 +849,7 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 
 		// 判断是否完整
 		claudeInfo.Done = true
-	} else if claudeResponse.Type == "content_block_start" {
-	} else {
+	} else if claudeResponse.Type != "content_block_start" && claudeResponse.Type != "content_block_stop" {
 		return false
 	}
 	if oaiResponse != nil {
@@ -940,27 +903,7 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		}
 		helper.ClaudeChunkData(c, claudeResponse, data)
 	} else if info.RelayFormat == types.RelayFormatOpenAI {
-		// NOTE: Skip input_json_delta chunks from Anthropic server_tool_use blocks (e.g. web_search) so they are not emitted as client function tool calls.
-		if claudeResponse.Index != nil {
-			idx := *claudeResponse.Index
-			switch claudeResponse.Type {
-			case "content_block_start":
-				if claudeResponse.ContentBlock != nil && claudeResponse.ContentBlock.Type == "server_tool_use" {
-					if claudeInfo.serverToolUseIndices == nil {
-						claudeInfo.serverToolUseIndices = make(map[int]struct{})
-					}
-					claudeInfo.serverToolUseIndices[idx] = struct{}{}
-					return nil
-				}
-			case "content_block_delta":
-				if _, isServerTool := claudeInfo.serverToolUseIndices[idx]; isServerTool {
-					return nil
-				}
-			case "content_block_stop":
-				delete(claudeInfo.serverToolUseIndices, idx)
-			}
-		}
-		response := StreamResponseClaude2OpenAI(&claudeResponse)
+		response := claudeInfo.StreamResponseClaude2OpenAI(&claudeResponse)
 
 		if !FormatClaudeResponseInfo(&claudeResponse, response, claudeInfo) || response == nil {
 			return nil

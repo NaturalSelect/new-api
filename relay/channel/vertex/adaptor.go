@@ -288,11 +288,10 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 		return a.ConvertImageRequest(c, info, imgReq)
 	}
 	if a.RequestMode == RequestModeClaude {
-		claudeReq, err := claude.RequestOpenAI2ClaudeMessage(c, *request)
+		claudeReq, err := claude.ConvertChatRequest(c, info, *request)
 		if err != nil {
 			return nil, err
 		}
-		info.ReasoningEffort = claude.EffortFromRequest(*request, claudeReq)
 		vertexClaudeReq := copyRequest(claudeReq, anthropicVersion)
 		c.Set("request_model", claudeReq.Model)
 		info.UpstreamModelName = claudeReq.Model

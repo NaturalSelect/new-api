@@ -6,7 +6,9 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -380,6 +382,149 @@ func TestRequestOpenAI2ClaudeMessage_ConvertsTextFileContentToText(t *testing.T)
 	require.Equal(t, "text", content[0].Type)
 	require.NotNil(t, content[0].Text)
 	require.Equal(t, "alpha\nbeta", *content[0].Text)
+}
+
+func TestChatClaudeMessages(t *testing.T) {
+	var req dto.GeneralOpenAIRequest
+	require.NoError(t, common.UnmarshalJsonStr(`{"messages":[
+		{"role":"system","content":"S"},
+		{"role":"developer","content":[{"type":"text","text":"D1"},{"type":"text","text":"D2"}]},
+		{"role":"user","content":"\"first\""},
+		{"role":"user","content":"\"second\""},
+		{"role":"user","content":[{"type":"text","text":"third"}]}
+	]}`, &req))
+	out, err := RequestOpenAI2ClaudeMessage(nil, req)
+	require.NoError(t, err)
+	system := out.ParseSystem()
+	require.Len(t, system, 3)
+	require.Equal(t, "S", system[0].GetText())
+	require.Equal(t, "D1", system[1].GetText())
+	require.Equal(t, "D2", system[2].GetText())
+	require.Len(t, out.Messages, 1)
+	require.Equal(t, "user", out.Messages[0].Role)
+	blocks, err := out.Messages[0].ParseContent()
+	require.NoError(t, err)
+	require.Len(t, blocks, 3)
+	require.Equal(t, `"first"`, blocks[0].GetText())
+	require.Equal(t, `"second"`, blocks[1].GetText())
+	require.Equal(t, "third", blocks[2].GetText())
+
+	req.Messages = req.Messages[:1]
+	out, err = RequestOpenAI2ClaudeMessage(nil, req)
+	require.NoError(t, err)
+	require.Len(t, out.Messages, 1)
+	require.Equal(t, "user", out.Messages[0].Role)
+	require.NotEmpty(t, out.Messages[0].Content)
+}
+
+func TestChatClaudeToolSchema(t *testing.T) {
+	var req dto.GeneralOpenAIRequest
+	require.NoError(t, common.UnmarshalJsonStr(`{
+		"messages":[{"role":"user","content":"time?"}],
+		"tools":[
+			{"type":"function","function":{"name":"time"}},
+			{"type":"function","function":{"name":"weather","parameters":{"properties":{"city":{"type":"string"}},"additionalProperties":false}}},
+			{"type":"function","function":{"name":"echo","parameters":{"type":"object","properties":{"s":{"type":"string"}},"required":["s"]}}}
+		],"tool_choice":{"type":"function","function":{"name":"time"}}
+	}`, &req))
+	out, err := RequestOpenAI2ClaudeMessage(nil, req)
+	require.NoError(t, err)
+	tools, err := common.Marshal(out.Tools)
+	require.NoError(t, err)
+	require.JSONEq(t, `[
+		{"name":"time","input_schema":{"type":"object","properties":{}}},
+		{"name":"weather","input_schema":{"type":"object","properties":{"city":{"type":"string"}},"additionalProperties":false}},
+		{"name":"echo","input_schema":{"type":"object","properties":{"s":{"type":"string"}},"required":["s"]}}
+	]`, string(tools))
+	require.Equal(t, &dto.ClaudeToolChoice{Type: "tool", Name: "time"}, out.ToolChoice)
+}
+
+func TestChatClaudeToolHistory(t *testing.T) {
+	var req dto.GeneralOpenAIRequest
+	require.NoError(t, common.UnmarshalJsonStr(`{"messages":[
+		{"role":"user","content":"check"},
+		{"role":"assistant","content":null,"tool_calls":[{"id":"A","type":"function","function":{"name":"time","arguments":"{}"}}]},
+		{"role":"assistant","content":"","tool_calls":[{"id":"B","type":"function","function":{"name":"echo","arguments":"{\"s\":\"ok\"}"}}]},
+		{"role":"tool","tool_call_id":"A","content":""},
+		{"role":"tool","tool_call_id":"B","content":"ok"},
+		{"role":"user","content":"continue"}
+	]}`, &req))
+	out, err := RequestOpenAI2ClaudeMessage(nil, req)
+	require.NoError(t, err)
+	require.Len(t, out.Messages, 3)
+	history, err := common.Marshal(out.Messages[1:])
+	require.NoError(t, err)
+	require.JSONEq(t, `[
+		{"role":"assistant","content":[{"type":"tool_use","id":"A","name":"time","input":{}},{"type":"tool_use","id":"B","name":"echo","input":{"s":"ok"}}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"A","content":""},{"type":"tool_result","tool_use_id":"B","content":"ok"},{"type":"text","text":"continue"}]}
+	]`, string(history))
+}
+
+func TestChatClaudeResponseFormat(t *testing.T) {
+	const schema = `{"type":"object","properties":{"z":{"type":"string"},"a":{"type":"string"}},"required":["z","a"],"additionalProperties":false}`
+	req := dto.GeneralOpenAIRequest{
+		Model: "claude-sonnet-4-6", ReasoningEffort: "high",
+		Messages:       []dto.Message{{Role: "system", Content: "Keep it short."}, {Role: "user", Content: "answer"}},
+		ResponseFormat: &dto.ResponseFormat{Type: "json_schema", JsonSchema: []byte(`{"name":"result","description":"Use metric units","strict":true,"schema":` + schema + `}`)},
+	}
+	out, err := RequestOpenAI2ClaudeMessage(nil, req)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"effort":"high","format":{"type":"json_schema","schema":`+schema+`}}`, string(out.OutputConfig))
+	require.Contains(t, string(out.OutputConfig), schema)
+	system := out.ParseSystem()
+	require.Len(t, system, 2)
+	require.Equal(t, "Keep it short.", system[0].GetText())
+	require.Contains(t, system[1].GetText(), "Use metric units")
+	require.NotContains(t, system[1].GetText(), schema)
+
+	req.Model, req.ReasoningEffort = "anthropic/claude-opus-4-1-20250805", ""
+	out, err = RequestOpenAI2ClaudeMessage(nil, req)
+	require.NoError(t, err)
+	require.Empty(t, out.OutputConfig)
+	system = out.ParseSystem()
+	require.Len(t, system, 2)
+	require.Contains(t, system[1].GetText(), schema)
+
+	req.ResponseFormat = &dto.ResponseFormat{Type: "json_object"}
+	out, err = RequestOpenAI2ClaudeMessage(nil, req)
+	require.NoError(t, err)
+	system = out.ParseSystem()
+	require.Len(t, system, 2)
+	require.Contains(t, system[1].GetText(), "JSON object")
+}
+
+func TestChatClaudeChannelSystemPrompt(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		role     string
+		override bool
+		want     []string
+	}{
+		{"default", "", false, []string{"channel"}},
+		{"client", "system", false, []string{"client"}},
+		{"developer", "developer", false, []string{"client"}},
+		{"override", "developer", true, []string{"channel", "client"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(nil)
+			info := makeRelayInfo(false)
+			info.ChannelSetting = dto.ChannelSettings{SystemPrompt: "channel", SystemPromptOverride: tc.override}
+			req := &dto.GeneralOpenAIRequest{Model: "claude-sonnet-4-6", ResponseFormat: &dto.ResponseFormat{Type: "json_object"}}
+			if tc.role != "" {
+				req.Messages = append(req.Messages, dto.Message{Role: tc.role, Content: "client"})
+			}
+			req.Messages = append(req.Messages, dto.Message{Role: "user", Content: "hi"})
+			converted, err := (&Adaptor{}).ConvertOpenAIRequest(c, info, req)
+			require.NoError(t, err)
+			system := converted.(*dto.ClaudeRequest).ParseSystem()
+			require.Len(t, system, len(tc.want)+1)
+			for i, text := range tc.want {
+				require.Equal(t, text, system[i].GetText())
+			}
+			require.Contains(t, system[len(tc.want)].GetText(), "JSON object")
+			require.Equal(t, tc.override, common.GetContextKeyBool(c, constant.ContextKeySystemPromptOverride))
+		})
+	}
 }
 
 func TestRequestOpenAI2ClaudeMessageServiceTier(t *testing.T) {

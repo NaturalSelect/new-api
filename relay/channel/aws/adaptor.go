@@ -123,11 +123,10 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 	}
 
 	// 原有的Claude模型处理逻辑
-	claudeReq, err := claude.RequestOpenAI2ClaudeMessage(c, *request)
+	claudeReq, err := claude.ConvertChatRequest(c, info, *request)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to convert openai request to claude request")
 	}
-	info.ReasoningEffort = claude.EffortFromRequest(*request, claudeReq)
 	info.UpstreamModelName = claudeReq.Model
 	return claudeReq, err
 }

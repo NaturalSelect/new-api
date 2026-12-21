@@ -3659,7 +3659,7 @@
     "Registry username": "注册表用户名",
     "Reject Chat Completions (/v1/chat/completions) requests on this channel (OpenAI channel only)": "拒绝该渠道处理 Chat Completions（/v1/chat/completions）请求（仅限 OpenAI 渠道）",
     "Reject Reason": "拒绝原因",
-    "Reject requests on all relay endpoints when the User-Agent identifies Claude Code. No other headers or request content are checked.": "所有中转接口均拒绝 User-Agent 标识为 Claude Code 的请求。仅检查 User-Agent，不检查其他请求头或请求内容。",
+    "Reject requests on all relay endpoints if User-Agent identifies Claude Code or Anthropic-Beta includes claude-code-20250219.": "如果 User-Agent 标识为 Claude Code，或 Anthropic-Beta 包含 claude-code-20250219，所有中转接口都会拒绝该请求。",
     "Release details": "版本详情",
     "Released": "发布于",
     "Relying Party Display Name": "依赖方显示名称",

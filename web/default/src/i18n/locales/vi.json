@@ -3659,7 +3659,7 @@
     "Registry username": "Tên người dùng Registry",
     "Reject Chat Completions (/v1/chat/completions) requests on this channel (OpenAI channel only)": "Từ chối các yêu cầu Chat Completions (/v1/chat/completions) trên kênh này (chỉ kênh OpenAI)",
     "Reject Reason": "Lý do từ chối",
-    "Reject requests on all relay endpoints when the User-Agent identifies Claude Code. No other headers or request content are checked.": "Từ chối yêu cầu trên mọi điểm cuối chuyển tiếp nếu User-Agent cho biết yêu cầu đến từ Claude Code. Không kiểm tra các tiêu đề khác hoặc nội dung yêu cầu.",
+    "Reject requests on all relay endpoints if User-Agent identifies Claude Code or Anthropic-Beta includes claude-code-20250219.": "Từ chối yêu cầu trên mọi điểm cuối chuyển tiếp nếu User-Agent cho biết yêu cầu đến từ Claude Code hoặc Anthropic-Beta chứa claude-code-20250219.",
     "Release details": "Chi tiết phiên bản",
     "Released": "Phát hành",
     "Relying Party Display Name": "Tên Hiển Thị của Bên Tin Cậy",

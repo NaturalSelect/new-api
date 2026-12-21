@@ -217,7 +217,7 @@ export function GlobalSettingsCard({ defaultValues }: GlobalSettingsCardProps) {
                   </FormLabel>
                   <FormDescription>
                     {t(
-                      'Reject requests on all relay endpoints when the User-Agent identifies Claude Code. No other headers or request content are checked.'
+                      'Reject requests on all relay endpoints if User-Agent identifies Claude Code or Anthropic-Beta includes claude-code-20250219.'
                     )}
                   </FormDescription>
                 </SettingsSwitchContent>

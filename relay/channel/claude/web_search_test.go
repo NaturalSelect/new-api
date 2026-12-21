@@ -3,6 +3,7 @@ package claude
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -79,6 +80,59 @@ func TestResponseClaude2OpenAIAccumulatesMultiBlockTextAndCitations(t *testing.T
 	require.Equal(t, "https://go.dev/dl", anns[2].URLCitation.URL)
 }
 
+func TestChatClaudeStreamToolCalls(t *testing.T) {
+	const model = "claude-sonnet-4-6"
+	c, rec := newClaudeResponsesTestCtx(t, model)
+	info := newClaudeResponsesTestInfo(model, nil)
+	info.RelayFormat, info.IsStream = types.RelayFormatOpenAI, true
+	resp := claudeHTTPSSEResponse(
+		`{"type":"message_start","message":{"id":"msg_1","model":"claude-sonnet-4-6","usage":{"input_tokens":12}}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"content_block_start","index":1,"content_block":{"type":"server_tool_use","name":"web_search"}}`,
+		`{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{}"}}`,
+		`{"type":"content_block_stop","index":1}`,
+		`{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"A","name":"echo","input":{}}}`,
+		`{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"s\":"}}`,
+		`{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"\"ok\"}"}}`,
+		`{"type":"content_block_stop","index":2}`,
+		`{"type":"content_block_start","index":3,"content_block":{"type":"text","text":"checking"}}`,
+		`{"type":"content_block_stop","index":3}`,
+		`{"type":"content_block_start","index":4,"content_block":{"type":"tool_use","id":"B","name":"time","input":{}}}`,
+		`{"type":"content_block_delta","index":4,"delta":{"type":"input_json_delta","partial_json":""}}`,
+		`{"type":"content_block_stop","index":4}`,
+		`{"type":"content_block_start","index":5,"content_block":{"type":"tool_use","id":"C","name":"echo","input":{"s":"initial"}}}`,
+		`{"type":"content_block_stop","index":5}`,
+		`{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":15}}`,
+		`{"type":"message_stop"}`,
+	)
+	_, apiErr := (&Adaptor{}).DoResponse(c, resp, info)
+	require.Nil(t, apiErr)
+	var indices []int
+	var ids []string
+	arguments := make(map[int]string)
+	for _, line := range strings.Split(rec.Body.String(), "\n") {
+		if !strings.Contains(line, `"tool_calls":[`) {
+			continue
+		}
+		var chunk dto.ChatCompletionsStreamResponse
+		require.NoError(t, common.UnmarshalJsonStr(strings.TrimPrefix(line, "data: "), &chunk))
+		require.Equal(t, "msg_1", chunk.Id)
+		call := chunk.GetFirstToolCall()
+		require.NotNil(t, call)
+		require.NotNil(t, call.Index)
+		if call.ID != "" {
+			ids = append(ids, call.ID)
+		}
+		indices = append(indices, *call.Index)
+		arguments[*call.Index] += call.Function.Arguments
+	}
+	require.Equal(t, []string{"A", "B", "C"}, ids)
+	require.Equal(t, []int{0, 0, 0, 1, 1, 2, 2}, indices)
+	require.Equal(t, map[int]string{0: `{"s":"ok"}`, 1: `{}`, 2: `{"s":"initial"}`}, arguments)
+	require.Contains(t, rec.Body.String(), `"finish_reason":"tool_calls"`)
+}
+
 func TestStreamResponseClaude2OpenAIEmitsCitationsAndSkipsServerToolUse(t *testing.T) {
 	t.Parallel()
 
@@ -118,7 +172,7 @@ func TestStreamResponseClaude2OpenAIEmitsCitationsAndSkipsServerToolUse(t *testi
 	// Also verify StreamResponseClaude2OpenAI directly handles citations_delta.
 	var deltaEvent dto.ClaudeResponse
 	require.NoError(t, common.UnmarshalJsonStr(events[4], &deltaEvent))
-	chunk := StreamResponseClaude2OpenAI(&deltaEvent)
+	chunk := claudeInfo.StreamResponseClaude2OpenAI(&deltaEvent)
 	require.NotNil(t, chunk)
 	require.Len(t, chunk.Choices, 1)
 	require.Len(t, chunk.Choices[0].Delta.Annotations, 1)

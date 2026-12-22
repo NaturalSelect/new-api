@@ -16,22 +16,48 @@ import (
 )
 
 func TestServiceTierFromConvertedStream(t *testing.T) {
-	for _, mode := range []int{relayconstant.RelayModeUnknown, relayconstant.RelayModeCompletions} {
-		info := &relaycommon.RelayInfo{RelayMode: mode, ChannelMeta: &relaycommon.ChannelMeta{UpstreamServiceTier: "priority"}}
+	for _, mode := range []int{relayconstant.RelayModeChatCompletions, relayconstant.RelayModeCompletions} {
+		info := &relaycommon.RelayInfo{RelayMode: mode, ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, UpstreamServiceTier: "priority"}}
 		var tools int
 		require.NoError(t, processTokenData(info, `{"service_tier":"default","choices":[]}`, &strings.Builder{}, &tools))
-		require.Equal(t, "default", info.UpstreamServiceTier)
+		require.Equal(t, "priority", info.UpstreamServiceTier)
 	}
+}
+
+func TestServiceTierResponsesStreamPreservesReportedTier(t *testing.T) {
+	withStreamingTimeout(t)
+	c, recorder := newViaChatTestContext()
+	info := &relaycommon.RelayInfo{
+		RelayMode:   relayconstant.RelayModeResponses,
+		RelayFormat: types.RelayFormatOpenAIResponses,
+		ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeCodex, ChannelOtherSettings: dto.ChannelOtherSettings{AllowServiceTier: true}},
+	}
+	info.CaptureUpstreamPricingTier([]byte(`{"service_tier":"priority"}`))
+	resp := responsesStreamEvents(
+		`{"type":"response.created","response":{"service_tier":"auto"}}`,
+		`{"type":"response.in_progress","response":{"service_tier":"auto"}}`,
+		`{"type":"response.completed","response":{"service_tier":"default","usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}`,
+	)
+	usage, apiErr := OaiResponsesStreamHandler(c, info, resp)
+	require.Nil(t, apiErr)
+	require.Equal(t, 12, usage.TotalTokens)
+	require.Equal(t, "priority", info.UpstreamServiceTier)
+	require.Contains(t, recorder.Body.String(), `"service_tier":"default"`)
+	require.NotContains(t, recorder.Body.String(), `"service_tier":"priority"`)
 }
 
 func TestServiceTierResponsesToChatWire(t *testing.T) {
 	withStreamingTimeout(t)
 	for _, tier := range []string{"default", "priority", ""} {
 		c, recorder := newViaChatTestContext()
-		info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatOpenAI, ShouldIncludeUsage: true, ChannelMeta: &relaycommon.ChannelMeta{UpstreamServiceTier: "fast"}}
+		info := &relaycommon.RelayInfo{
+			RelayFormat: types.RelayFormatOpenAI, RelayMode: relayconstant.RelayModeResponses, ShouldIncludeUsage: true,
+			ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, UpstreamServiceTier: "fast"},
+		}
 		resp := responsesStreamEvents(`{"type":"response.completed","response":{"service_tier":"` + tier + `","usage":{"input_tokens":10,"total_tokens":10}}}`)
 		_, apiErr := OaiResponsesToChatStreamHandler(c, info, resp)
 		require.Nil(t, apiErr)
+		require.Equal(t, "fast", info.UpstreamServiceTier)
 		if tier == "" {
 			require.NotContains(t, recorder.Body.String(), "service_tier")
 		} else {
@@ -88,23 +114,29 @@ func TestServiceTierResponsesCacheWrite(t *testing.T) {
 	for _, tc := range []struct {
 		handler func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
 		resp    *http.Response
+		mode    int
 	}{
-		{OaiResponsesHandler, chatJSONResponse(response)}, {OaiResponsesCompactionHandler, chatJSONResponse(response)},
-		{OaiResponsesToChatHandler, chatJSONResponse(response)}, {OaiResponsesStreamHandler, responsesStreamEvents(incomplete)},
-		{OaiResponsesToChatStreamHandler, responsesStreamEvents(incomplete)},
+		{OaiResponsesHandler, chatJSONResponse(response), relayconstant.RelayModeResponses},
+		{OaiResponsesCompactionHandler, chatJSONResponse(response), relayconstant.RelayModeResponsesCompact},
+		{OaiResponsesToChatHandler, chatJSONResponse(response), relayconstant.RelayModeResponses},
+		{OaiResponsesStreamHandler, responsesStreamEvents(incomplete), relayconstant.RelayModeResponses},
+		{OaiResponsesToChatStreamHandler, responsesStreamEvents(incomplete), relayconstant.RelayModeResponses},
 	} {
 		c, _ := newViaChatTestContext()
-		info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatOpenAI, ChannelMeta: &relaycommon.ChannelMeta{UpstreamServiceTier: "priority"}}
+		info := &relaycommon.RelayInfo{
+			RelayFormat: types.RelayFormatOpenAI, RelayMode: tc.mode,
+			ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, UpstreamServiceTier: "priority"},
+		}
 		usage, apiErr := tc.handler(c, info, tc.resp)
 		require.Nil(t, apiErr)
 		require.Equal(t, 12, usage.TotalTokens)
 		require.Equal(t, 3, usage.PromptTokensDetails.CachedTokens)
 		require.Equal(t, 4, usage.PromptTokensDetails.CachedCreationTokens)
-		require.Equal(t, "default", info.UpstreamServiceTier)
+		require.Equal(t, "priority", info.UpstreamServiceTier)
 	}
 }
 
-func TestOpenAIServiceTierFromUpstream(t *testing.T) {
+func TestOpenAIServiceTierFromUpstreamForCompatibleChannel(t *testing.T) {
 	withStreamingTimeout(t)
 	const response = `{"id":"resp_1","model":"gpt-6-astra","service_tier":"ultrafast","usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}`
 	const completed = `{"type":"response.completed","response":` + response + `}`
@@ -148,7 +180,7 @@ func TestOpenAIServiceTierFromUpstream(t *testing.T) {
 				RelayFormat: types.RelayFormatOpenAI,
 				RelayMode:   relayconstant.RelayModeChatCompletions,
 				ChannelMeta: &relaycommon.ChannelMeta{
-					ChannelType:          constant.ChannelTypeOpenAI,
+					ChannelType:          constant.ChannelTypeOpenRouter,
 					ChannelOtherSettings: dto.ChannelOtherSettings{AllowServiceTier: true},
 					UpstreamModelName:    "gpt-6-astra",
 				},

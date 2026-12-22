@@ -88,6 +88,8 @@ func TestChatViaResponsesRetainsOnlyAllowedServiceTier(t *testing.T) {
 		{false, nil, ""},
 		{true, nil, "priority"},
 		{false, map[string]any{"service_tier": "flex"}, "flex"},
+		{true, map[string]any{"service_tier": "auto"}, "auto"},
+		{true, map[string]any{"operations": []any{map[string]any{"mode": "delete", "path": "service_tier"}}}, ""},
 	} {
 		info := newTransportTestInfo(appconstant.APITypeOpenAI)
 		info.ChannelType = appconstant.ChannelTypeOpenAI
@@ -96,7 +98,7 @@ func TestChatViaResponsesRetainsOnlyAllowedServiceTier(t *testing.T) {
 		info.IsStream = false
 		adaptor := &fakeTransportAdaptor{
 			Adaptor:     GetAdaptor(info.ApiType),
-			httpPayload: &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"output":[],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}`))},
+			httpPayload: &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"service_tier":"priority","output":[],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}`))},
 		}
 		req := &dto.GeneralOpenAIRequest{Model: "gpt-5.4", ServiceTier: []byte(`"priority"`), Messages: []dto.Message{{Role: "user", Content: "hi"}}}
 		_, apiErr := chatCompletionsViaResponses(newTransportTestContext(nil), info, adaptor, req)
@@ -130,33 +132,34 @@ func TestRealtimeServiceTierHandshakeAndRetry(t *testing.T) {
 	require.Equal(t, "Fast", c.Query("service_tier"))
 }
 
-func TestResponsesSocketFastTierLog(t *testing.T) {
+func TestResponsesSocketRequestServiceTierLog(t *testing.T) {
 	oldTimeout := appconstant.StreamingTimeout
 	appconstant.StreamingTimeout = 30
 	t.Cleanup(func() { appconstant.StreamingTimeout = oldTimeout })
 	for _, tc := range []struct {
-		name  string
-		allow bool
-		final string
-		want  string
-		ratio float64
+		name    string
+		channel int
+		allow   bool
+		final   string
 	}{
-		{"fast retained", true, "", "fast", 2},
-		{"upstream downgrade", true, "default", "default", 1},
-		{"fast filtered", false, "", "default", 1},
+		{"missing final tier", appconstant.ChannelTypeOpenAI, true, ""},
+		{"upstream downgrade", appconstant.ChannelTypeOpenAI, true, "default"},
+		{"codex downgrade", appconstant.ChannelTypeCodex, true, "default"},
+		{"filtered tier", appconstant.ChannelTypeCodex, false, "priority"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			const frame = `{"type":"response.create","model":"gpt-5.4","input":"hi","service_tier":"fast"}`
+			const frame = `{"type":"response.create","model":"gpt-6.3-astra","input":"hi","service_tier":"priority"}`
 			turn, body, err := relaycommon.ParseResponsesSocketCreate([]byte(frame), relaycommon.NewResponsesUpstreamSocket())
 			require.NoError(t, err)
 			defer turn.Upstream.Close()
 			c := newTransportTestContext(turn)
-			info := newTransportTestInfo(appconstant.APITypeOpenAI)
+			apiType, _ := common.ChannelType2APIType(tc.channel)
+			info := newTransportTestInfo(apiType)
 			var req dto.OpenAIResponsesRequest
 			require.NoError(t, common.Unmarshal(body, &req))
 			info.Request = &req
 			info.RelayFormat = types.RelayFormatOpenAIResponses
-			info.ChannelType = appconstant.ChannelTypeOpenAI
+			info.ChannelType = tc.channel
 			info.UpstreamModelName = req.Model
 			info.ChannelOtherSettings.AllowServiceTier = tc.allow
 			body, err = relaycommon.RemoveDisabledFields(body, info.ChannelOtherSettings, false)
@@ -175,7 +178,8 @@ func TestResponsesSocketFastTierLog(t *testing.T) {
 					return
 				}
 				sent <- upstream.ServiceTier
-				_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"service_tier":"default"}}`))
+				_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"service_tier":"auto"}}`))
+				_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.in_progress","response":{"service_tier":"auto"}}`))
 				_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"id":"resp_log","service_tier":"`+tc.final+`","usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}`))
 			}))
 			defer server.Close()
@@ -185,20 +189,20 @@ func TestResponsesSocketFastTierLog(t *testing.T) {
 			require.NotNil(t, resp)
 			_, apiErr = adaptor.DoResponse(c, resp, info)
 			require.Nil(t, apiErr)
-			if tc.allow {
-				require.Equal(t, "fast", <-sent)
-			} else {
-				require.Empty(t, <-sent)
-			}
+			require.Len(t, sent, 1)
 			other := service.GenerateTextOtherInfo(c, info, 1, 1, 1, 0, 0, 0, -1)
 			require.Equal(t, "client_and_upstream", other["responses_ws"])
-			require.Equal(t, "fast", other["requested_service_tier"])
-			require.Equal(t, tc.want, other["service_tier"])
-			require.Equal(t, tc.ratio, info.TokenPriceMultiplier())
-			if tc.ratio == 1 {
-				require.NotContains(t, other, "service_tier_ratio")
+			require.Equal(t, "priority", other["requested_service_tier"])
+			if tc.allow {
+				require.Equal(t, "priority", <-sent)
+				require.Equal(t, "priority", other["service_tier"])
+				require.Equal(t, 2.0, other["service_tier_ratio"])
+				require.Equal(t, 2.0, info.TokenPriceMultiplier())
 			} else {
-				require.Equal(t, tc.ratio, other["service_tier_ratio"])
+				require.Empty(t, <-sent)
+				require.NotContains(t, other, "service_tier")
+				require.NotContains(t, other, "service_tier_ratio")
+				require.Equal(t, 1.0, info.TokenPriceMultiplier())
 			}
 		})
 	}

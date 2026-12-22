@@ -7,6 +7,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
@@ -109,7 +110,7 @@ func (info *RelayInfo) PricingPreview(c *gin.Context) *RelayInfo {
 	preview.UpstreamServiceTier, preview.UpstreamSpeed, preview.serviceTierModel = "", "", ""
 	passThrough := preview.passesRequestBody()
 	if preview.ChannelOtherSettings.AllowServiceTier || passThrough {
-		preview.RecordOpenAIServiceTier(preview.RequestedServiceTier())
+		preview.UpstreamServiceTier = preview.RequestedServiceTier()
 	}
 	if preview.ChannelOtherSettings.AllowSpeed || passThrough {
 		preview.RecordClaudeSpeed(info.requestedClaudeSpeed())
@@ -182,16 +183,21 @@ func (info *RelayInfo) applyChannelOverrides(body []byte, ctx map[string]any) ([
 	return sjson.SetRawBytes(result, target, []byte(tier.Raw))
 }
 
+func (meta *ChannelMeta) setBillingServiceTier(tier string) {
+	// NOTE: An empty forwarded tier must mask the original request in billing expressions.
+	meta.UpstreamServiceTier = tier
+	meta.serviceTierCaptured = true
+}
+
 func (info *RelayInfo) CaptureUpstreamPricingTier(body []byte) {
-	info.serviceTierCaptured = true
-	info.UpstreamServiceTier = ""
-	if info.ChannelOtherSettings.AllowServiceTier || len(info.ParamOverride) > 0 || info.passesRequestBody() {
-		tier := gjson.GetBytes(body, "service_tier").Str
+	var tier string
+	if len(info.ParamOverride) > 0 || info.AllowsServiceTier() {
+		tier = gjson.GetBytes(body, "service_tier").Str
 		if tier == "" && info.ChannelType == constant.ChannelTypePoeOpenAI {
 			tier = gjson.GetBytes(body, "extra_body.service_tier").Str
 		}
-		info.RecordOpenAIServiceTier(tier)
 	}
+	info.setBillingServiceTier(ratio_setting.NormalizeServiceTier(tier))
 	// NOTE: Streaming adapters may replace UpstreamModelName with a response snapshot after dispatch.
 	info.serviceTierModel = info.UpstreamModelName
 	if len(info.ParamOverride) > 0 {
@@ -203,14 +209,25 @@ func (info *RelayInfo) CaptureUpstreamPricingTier(body []byte) {
 	}
 }
 
+func (info *RelayInfo) billsByRequestServiceTier() bool {
+	if info.ChannelType != constant.ChannelTypeOpenAI && info.ChannelType != constant.ChannelTypeCodex {
+		return false
+	}
+	switch info.RelayMode {
+	case relayconstant.RelayModeChatCompletions, relayconstant.RelayModeCompletions,
+		relayconstant.RelayModeResponses, relayconstant.RelayModeResponsesCompact:
+		return true
+	}
+	return false
+}
+
 func (info *RelayInfo) RecordOpenAIServiceTier(tier string) {
-	tier = ratio_setting.NormalizeServiceTier(tier)
-	if info.ChannelMeta == nil || tier == "" {
+	if info.ChannelMeta == nil || info.billsByRequestServiceTier() {
 		return
 	}
-	// NOTE: A valid response tier supersedes the request, including a downgrade to default.
-	info.UpstreamServiceTier = tier
-	info.serviceTierCaptured = true
+	if tier = ratio_setting.NormalizeServiceTier(tier); tier != "" {
+		info.setBillingServiceTier(tier)
+	}
 }
 
 func (info *RelayInfo) BillingServiceTier() *string {

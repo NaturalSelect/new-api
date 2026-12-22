@@ -297,8 +297,10 @@ func channelMetaFromContext(c *gin.Context) *ChannelMeta {
 
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.ChannelMeta = channelMetaFromContext(c)
-	if info.passesRequestBody() {
-		info.RecordOpenAIServiceTier(info.RequestedServiceTier())
+	if info.Request != nil && info.passesRequestBody() {
+		if tier := info.RequestedServiceTier(); tier != "" || info.billsByRequestServiceTier() {
+			info.setBillingServiceTier(tier)
+		}
 		info.RecordClaudeSpeed(info.requestedClaudeSpeed())
 	}
 

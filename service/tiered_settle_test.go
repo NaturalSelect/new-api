@@ -6,9 +6,11 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/shopspring/decimal"
 )
 
@@ -71,7 +73,8 @@ func TestTieredSettlementUsesEffectiveServiceTier(t *testing.T) {
 	info := &relaycommon.RelayInfo{
 		TieredBillingSnapshot: makeSnapshot(probeExpr, 1, 100, 0),
 		BillingRequestInput:   &billingexpr.RequestInput{Body: []byte(original)},
-		ChannelMeta:           &relaycommon.ChannelMeta{ParamOverride: map[string]any{"service_tier": "fast"}},
+		RelayMode:             relayconstant.RelayModeResponses,
+		ChannelMeta:           &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeCodex, ChannelOtherSettings: dto.ChannelOtherSettings{AllowServiceTier: true}},
 	}
 	check := func(want int) {
 		t.Helper()
@@ -81,9 +84,17 @@ func TestTieredSettlementUsesEffectiveServiceTier(t *testing.T) {
 		}
 	}
 	info.CaptureUpstreamPricingTier([]byte(`{}`))
+	info.RecordOpenAIServiceTier("fast")
 	check(100)
 	info.CaptureUpstreamPricingTier([]byte(original))
 	check(200)
+	info.RecordOpenAIServiceTier("default")
+	check(200)
+	info.CaptureUpstreamPricingTier([]byte(`{"service_tier":"auto"}`))
+	info.RecordOpenAIServiceTier("fast")
+	check(100)
+	info.ChannelType = constant.ChannelTypeOpenRouter
+	info.CaptureUpstreamPricingTier([]byte(original))
 	info.RecordOpenAIServiceTier("default")
 	check(100)
 }

@@ -110,7 +110,7 @@ func checkTierSettlement(t *testing.T, quota, promptTokens int) map[string]any {
 
 func TestServiceTierPassthroughModelBilling(t *testing.T) {
 	const body = `{"model":"gpt-4o","service_tier":"priority","messages":[{"role":"user","content":"hi"}]}`
-	const response = `{"id":"chatcmpl_test","service_tier":"priority","choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"total_tokens":100}}`
+	const response = `{"id":"chatcmpl_test","service_tier":"default","choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"total_tokens":100}}`
 	saved := ratio_setting.ModelRatio2JSONString()
 	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(saved)) })
 	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"gpt-4o":1}`))

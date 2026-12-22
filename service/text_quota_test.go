@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 
@@ -18,21 +19,32 @@ import (
 
 func TestServiceTierMappedBilling(t *testing.T) {
 	ctx := newLogInfoContext(nil)
-	rates, err := ratio_setting.ParseServiceTierRates(`{"local-gpt":{"priority":{"input":3,"output":4}},"gpt-6.3-astra":{"flex":0.5}}`)
+	rates, err := ratio_setting.ParseServiceTierRates(`{"local-gpt":{"priority":{"input":3,"output":4},"auto":1.5},"gpt-6.3-astra":{"flex":0.5}}`)
 	require.NoError(t, err)
 	info := &relaycommon.RelayInfo{
 		OriginModelName: "local-gpt", ServiceTierRates: rates,
-		ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, UpstreamModelName: "gpt-6.3-astra", ChannelOtherSettings: dto.ChannelOtherSettings{AllowServiceTier: true}},
+		RelayMode:   relayconstant.RelayModeChatCompletions,
+		ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, ChannelOtherSettings: dto.ChannelOtherSettings{AllowServiceTier: true}},
 		PriceData:   types.PriceData{ModelRatio: 1, CompletionRatio: 2, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}},
 	}
 	usage := &dto.Usage{PromptTokens: 10, CompletionTokens: 5}
-	info.CaptureUpstreamPricingTier([]byte(`{"service_tier":"priority"}`))
-	require.Equal(t, 70, CalculateTextQuota(ctx, info, usage))
-	info.UpstreamModelName = "response-snapshot"
-	info.RecordOpenAIServiceTier("flex")
-	require.Equal(t, 10, CalculateTextQuota(ctx, info, usage))
-	info.RecordOpenAIServiceTier("default")
-	require.Equal(t, 20, CalculateTextQuota(ctx, info, usage))
+	for _, tc := range []struct {
+		body     string
+		reported string
+		quota    int
+	}{
+		{`{"service_tier":"priority"}`, "flex", 70},
+		{`{"service_tier":"flex"}`, "priority", 10},
+		{`{"service_tier":"default"}`, "priority", 20},
+		{`{"service_tier":"auto"}`, "priority", 30},
+		{`{}`, "priority", 20},
+	} {
+		info.UpstreamModelName = "gpt-6.3-astra"
+		info.CaptureUpstreamPricingTier([]byte(tc.body))
+		info.UpstreamModelName = "response-snapshot"
+		info.RecordOpenAIServiceTier(tc.reported)
+		require.Equal(t, tc.quota, CalculateTextQuota(ctx, info, usage), tc.body)
+	}
 }
 
 func TestServiceTierGeminiAudioInput(t *testing.T) {
@@ -130,7 +142,7 @@ func TestServiceTierHTTPDowngradeLog(t *testing.T) {
 		&dto.OpenAIResponsesCompactionRequest{ServiceTier: &priority},
 		&dto.ClaudeRequest{ServiceTier: priority},
 	} {
-		info := &relaycommon.RelayInfo{Request: req, ChannelMeta: &relaycommon.ChannelMeta{}}
+		info := &relaycommon.RelayInfo{Request: req, RelayMode: relayconstant.RelayModeResponses, ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenRouter}}
 		info.CaptureUpstreamPricingTier([]byte(`{}`))
 		log := func() map[string]any { return GenerateTextOtherInfo(ctx, info, 1, 1, 1, 0, 0, 0, -1) }
 		require.Equal(t, "priority", log()["requested_service_tier"], "%T", req)
@@ -211,6 +223,7 @@ func TestOpenAIServiceTierChargesTokensButNotToolCalls(t *testing.T) {
 	ctx := newLogInfoContext(nil)
 	info := &relaycommon.RelayInfo{
 		OriginModelName: "alias",
+		RelayMode:       relayconstant.RelayModeResponses,
 		ChannelMeta: &relaycommon.ChannelMeta{
 			ChannelType:       constant.ChannelTypeOpenAI,
 			UpstreamModelName: "gpt-6-astra",
@@ -237,11 +250,12 @@ func TestOpenAIServiceTierChargesTokensButNotToolCalls(t *testing.T) {
 	require.Equal(t, 6.0, other["service_tier_ratio"])
 	require.Equal(t, 6.0, other["model_ratio"])
 
-	info.RecordOpenAIServiceTier("fast")
-	require.Equal(t, 660*2+625, calculateTextQuotaSummary(ctx, info, usage).Quota)
+	info.CaptureUpstreamPricingTier([]byte(`{"service_tier":"fast"}`))
 	info.RecordOpenAIServiceTier("default")
+	require.Equal(t, 660*2+625, calculateTextQuotaSummary(ctx, info, usage).Quota)
+	info.CaptureUpstreamPricingTier([]byte(`{"service_tier":"default"}`))
 	require.Equal(t, 660+625, calculateTextQuotaSummary(ctx, info, usage).Quota)
-	info.RecordOpenAIServiceTier("fast")
+	info.CaptureUpstreamPricingTier([]byte(`{"service_tier":"fast"}`))
 	info.PriceData.UsePrice = true
 	info.PriceData.ModelPrice = 0.01
 	require.Equal(t, 2500+625, calculateTextQuotaSummary(ctx, info, usage).Quota)

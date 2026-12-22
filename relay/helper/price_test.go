@@ -47,7 +47,10 @@ func TestModelPriceHelperOpenAIServiceTier(t *testing.T) {
 			common.SetContextKey(ctx, constant.ContextKeyChannelType, tc.channel)
 			common.SetContextKey(ctx, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{AllowServiceTier: tc.allowed})
 			common.SetContextKey(ctx, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: tc.passThrough})
-			info := &relaycommon.RelayInfo{OriginModelName: "gpt-6-astra", UsingGroup: "default", Request: tc.request}
+			info := &relaycommon.RelayInfo{OriginModelName: "gpt-6-astra", UsingGroup: "default", Request: tc.request, RelayMode: relayconstant.RelayModeResponses}
+			if _, chat := tc.request.(*dto.GeneralOpenAIRequest); chat {
+				info.RelayMode = relayconstant.RelayModeChatCompletions
+			}
 			prompt := max(common.PreConsumedQuota, 1000)
 			price, err := ModelPriceHelper(ctx, info, prompt, &types.TokenCountMeta{MaxTokens: 100})
 			require.NoError(t, err)
@@ -56,9 +59,13 @@ func TestModelPriceHelperOpenAIServiceTier(t *testing.T) {
 			require.Equal(t, 0.5, price.ModelRatio)
 			if tc.passThrough {
 				info.InitChannelMeta(ctx)
+				info.RecordOpenAIServiceTier("default")
 				require.Equal(t, 6.0, info.TokenPriceMultiplier())
 				common.SetContextKey(ctx, constant.ContextKeyChannelSetting, dto.ChannelSettings{})
 				info.InitChannelMeta(ctx)
+				info.CaptureUpstreamPricingTier([]byte(`{}`))
+				info.RecordOpenAIServiceTier("priority")
+				require.Empty(t, info.UpstreamServiceTier)
 				require.Equal(t, 1.0, info.TokenPriceMultiplier())
 			}
 		})

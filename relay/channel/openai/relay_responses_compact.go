@@ -29,7 +29,6 @@ func OaiResponsesCompactionHandler(c *gin.Context, info *relaycommon.RelayInfo, 
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
 
-	info.RecordOpenAIServiceTier(compactResp.ServiceTier)
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 
 	return compactResp.Usage.ResponsesBillingUsage(), nil

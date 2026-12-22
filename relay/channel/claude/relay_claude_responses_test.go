@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -96,58 +97,63 @@ func TestClaudeServiceTierConvertedResponse(t *testing.T) {
 			c, rec := newClaudeResponsesTestCtx(t, model)
 			info := newClaudeResponsesTestInfo(model, nil)
 			info.RelayFormat, info.IsStream, info.ShouldIncludeUsage = format, stream, true
-			info.UpstreamServiceTier = "priority"
+			info.ChannelOtherSettings.AllowServiceTier = true
+			info.CaptureUpstreamPricingTier([]byte(`{"service_tier":"priority"}`))
 			resp := claudeHTTPJSONResponse(`{"type":"message","usage":{"input_tokens":12,"output_tokens":2,"cache_creation_input_tokens":3,"service_tier":"standard"}}`)
 			if stream {
 				resp = claudeHTTPSSEResponse(`{"type":"message_start","message":{"id":"msg_1","usage":{"input_tokens":12,"cache_creation_input_tokens":3,"service_tier":"priority"}}}`, `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2,"service_tier":"standard"}}`, `{"type":"message_stop"}`)
 			}
 			_, apiErr := (&Adaptor{}).DoResponse(c, resp, info)
 			require.Nil(t, apiErr)
-			require.Equal(t, "standard", info.UpstreamServiceTier)
+			require.Equal(t, "priority", info.UpstreamServiceTier)
 			require.Contains(t, rec.Body.String(), `"service_tier":"standard"`)
 			require.Contains(t, rec.Body.String(), `"cached_creation_tokens":3`)
 		}
 	}
 }
 
-func TestClaudeSpeedFromUsage(t *testing.T) {
+func TestClaudePricingIgnoresReportedSpeedAndTier(t *testing.T) {
 	const model = "claude-opus-5-5"
-	const fastStart = `{"type":"message_start","message":{"id":"msg_1","model":"claude-opus-5-5","usage":{"speed":"fast","input_tokens":10}}}`
+	rates, err := ratio_setting.ParseServiceTierRates(`{"claude-opus-5-5":{"priority":3}}`)
+	require.NoError(t, err)
+	const fastStart = `{"type":"message_start","message":{"id":"msg_1","model":"snapshot","usage":{"speed":"fast","input_tokens":10}}}`
 	const delta = `{"type":"message_delta","usage":{"output_tokens":2}}`
 	const stop = `{"type":"message_stop"}`
 	for _, tc := range []struct {
-		name     string
-		request  string
-		resp     *http.Response
-		want     string
-		wantTier string
+		name    string
+		request string
+		resp    *http.Response
+		speed   string
+		tier    string
+		ratio   float64
 	}{
-		{"response fast", `{}`, claudeHTTPJSONResponse(`{"usage":{"speed":"fast","service_tier":"standard"}}`), "fast", "standard"},
-		{"response downgrade", `{"speed":"fast"}`, claudeHTTPJSONResponse(`{"usage":{"speed":"standard"}}`), "standard", ""},
-		{"request fallback", `{"speed":"fast"}`, claudeHTTPJSONResponse(`{"usage":{"output_tokens":2}}`), "fast", ""},
-		{"unknown speed", `{"speed":"fast"}`, claudeHTTPJSONResponse(`{"usage":{"speed":"other"}}`), "", ""},
-		{"independent tier", `{"service_tier":"fast"}`, claudeHTTPJSONResponse(`{"usage":{"service_tier":"priority"}}`), "", "priority"},
-		{"stream start", `{}`, claudeHTTPSSEResponse(fastStart, delta, stop), "fast", ""},
-		{"stream downgrade", `{"speed":"fast"}`, claudeHTTPSSEResponse(fastStart, `{"type":"message_delta","usage":{"speed":"standard","output_tokens":2}}`, stop), "standard", ""},
-		{"stream delta", `{}`, claudeHTTPSSEResponse(`{"type":"message_start","message":{"usage":{"input_tokens":10,"service_tier":"priority"}}}`, `{"type":"message_delta","usage":{"speed":"fast","service_tier":"standard","output_tokens":2}}`, stop), "fast", "standard"},
+		{"response upgrade", `{}`, claudeHTTPJSONResponse(`{"usage":{"speed":"fast","service_tier":"priority"}}`), "", "", 1},
+		{"response downgrade", `{"speed":"fast"}`, claudeHTTPJSONResponse(`{"usage":{"speed":"standard"}}`), "fast", "", 2},
+		{"missing speed", `{"speed":"fast"}`, claudeHTTPJSONResponse(`{"usage":{"output_tokens":2}}`), "fast", "", 2},
+		{"unknown speed", `{"speed":"fast"}`, claudeHTTPJSONResponse(`{"usage":{"speed":"other"}}`), "fast", "", 2},
+		{"independent tier", `{"service_tier":"priority"}`, claudeHTTPJSONResponse(`{"usage":{"service_tier":"standard","speed":"fast"}}`), "", "priority", 3},
+		{"stream start", `{}`, claudeHTTPSSEResponse(fastStart, delta, stop), "", "", 1},
+		{"stream downgrade", `{"speed":"fast","service_tier":"priority"}`, claudeHTTPSSEResponse(fastStart, `{"type":"message_delta","usage":{"speed":"standard","service_tier":"standard","output_tokens":2}}`, stop), "fast", "priority", 6},
+		{"stream delta", `{"service_tier":"auto","speed":"standard"}`, claudeHTTPSSEResponse(`{"type":"message_start","message":{"usage":{"input_tokens":10,"service_tier":"priority"}}}`, `{"type":"message_delta","usage":{"speed":"fast","service_tier":"standard","output_tokens":2}}`, stop), "standard", "auto", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, rec := newClaudeResponsesTestCtx(t, model)
 			info := newClaudeResponsesTestInfo(model, nil)
 			info.RelayFormat = types.RelayFormatClaude
-			info.ChannelOtherSettings.AllowSpeed = true
+			info.ServiceTierRates = rates
+			info.ChannelOtherSettings = dto.ChannelOtherSettings{AllowServiceTier: true, AllowSpeed: true}
 			info.CaptureUpstreamPricingTier([]byte(tc.request))
 			info.IsStream = tc.resp.Header.Get("Content-Type") == "text/event-stream"
 			_, apiErr := (&Adaptor{}).DoResponse(c, tc.resp, info)
 			require.Nil(t, apiErr)
-			require.Equal(t, tc.want, info.UpstreamSpeed)
-			require.Equal(t, tc.wantTier, info.UpstreamServiceTier)
-			if tc.want == "fast" {
-				require.Equal(t, 2.0, info.TokenPriceMultiplier())
-			} else {
-				require.Equal(t, 1.0, info.TokenPriceMultiplier())
-			}
+			require.Equal(t, tc.speed, info.UpstreamSpeed)
+			require.Equal(t, tc.tier, info.UpstreamServiceTier)
+			require.Equal(t, tc.ratio, info.TokenPriceMultiplier())
 			require.NotEmpty(t, rec.Body.String())
+			if tc.speed == "fast" && tc.tier == "priority" {
+				require.Contains(t, rec.Body.String(), `"speed":"standard"`)
+				require.Contains(t, rec.Body.String(), `"service_tier":"standard"`)
+			}
 		})
 	}
 }

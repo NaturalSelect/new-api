@@ -121,7 +121,7 @@ type ChannelMeta struct {
 
 	// NOTE: A retry on another channel must not inherit the previous attempt's state.
 	UpstreamServiceTier  string
-	serviceTierCaptured  bool
+	serviceTierSource    serviceTierSource
 	serviceTierModel     string
 	UpstreamSpeed        string
 	UpstreamWebSocket    bool
@@ -298,10 +298,7 @@ func channelMetaFromContext(c *gin.Context) *ChannelMeta {
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.ChannelMeta = channelMetaFromContext(c)
 	if info.Request != nil && info.passesRequestBody() {
-		if tier := info.RequestedServiceTier(); tier != "" || info.billsByRequestServiceTier() {
-			info.setBillingServiceTier(tier)
-		}
-		info.RecordClaudeSpeed(info.requestedClaudeSpeed())
+		info.captureRequestPricing()
 	}
 
 	// reset some fields based on channel meta

@@ -186,6 +186,22 @@ func TestSystemOneRequestBodyByChannel(t *testing.T) {
 		require.Equal(t, int64(len(want)), info.UpstreamRequestBodySize)
 	})
 
+	t.Run("gemini pricing follows the converted request override", func(t *testing.T) {
+		c, request := newRequest(t)
+		info := newInfo(constant.APITypeGemini)
+		info.Request = request
+		info.ParamOverride = map[string]any{"service_tier": "priority"}
+		preview := info.PricingPreview(c)
+		preview.EstimatePricingOverride()
+		require.Equal(t, "priority", preview.UpstreamServiceTier)
+		require.Empty(t, info.UpstreamServiceTier)
+		reader, closer, apiErr := systemOneRequestBody(c, info, request)
+		require.Nil(t, apiErr)
+		defer closer.Close()
+		require.Contains(t, readAll(t, reader), `"service_tier":"priority"`)
+		require.Equal(t, "priority", info.UpstreamServiceTier)
+	})
+
 	t.Run("a request Google cannot take is a 400 that is not retried", func(t *testing.T) {
 		c := newTypeSafeHelperContext(t, "application/json", []byte(`{"model":"jev-latest","state":"s","questions":{"q":{"type":"box","instructions":"find it"}}}`))
 		request, err := dto.ParseTypeSafeRequest(c)

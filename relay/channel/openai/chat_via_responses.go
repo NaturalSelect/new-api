@@ -59,7 +59,6 @@ func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
 
-	info.RecordOpenAIServiceTier(responsesResp.ServiceTier)
 	chatId := helper.GetResponseID(c)
 	chatResp, usage, err := service.ResponsesResponseToChatCompletionsResponse(&responsesResp, chatId)
 	if err != nil {
@@ -350,7 +349,6 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			return
 		}
 
-		recordResponsesStreamTier(info, &streamResp)
 		switch streamResp.Type {
 		case "response.created":
 			if streamResp.Response != nil {

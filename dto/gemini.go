@@ -20,6 +20,8 @@ type GeminiChatRequest struct {
 	ToolConfig         *ToolConfig                `json:"toolConfig,omitempty"`
 	SystemInstructions *GeminiChatContent         `json:"systemInstruction,omitempty"`
 	CachedContent      string                     `json:"cachedContent,omitempty"`
+	// NOTE: Only raw passthrough forwards service_tier. Converting to Gemini must not add it.
+	PassthroughServiceTier json.RawMessage `json:"-"`
 }
 
 // UnmarshalJSON allows GeminiChatRequest to accept both snake_case and camelCase fields.
@@ -28,6 +30,7 @@ func (r *GeminiChatRequest) UnmarshalJSON(data []byte) error {
 	var aux struct {
 		Alias
 		SystemInstructionSnake *GeminiChatContent `json:"system_instruction,omitempty"`
+		ServiceTier            json.RawMessage    `json:"service_tier"`
 	}
 
 	if err := common.Unmarshal(data, &aux); err != nil {
@@ -35,6 +38,7 @@ func (r *GeminiChatRequest) UnmarshalJSON(data []byte) error {
 	}
 
 	*r = GeminiChatRequest(aux.Alias)
+	r.PassthroughServiceTier = aux.ServiceTier
 
 	if aux.SystemInstructionSnake != nil {
 		r.SystemInstructions = aux.SystemInstructionSnake

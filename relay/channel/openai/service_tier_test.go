@@ -72,6 +72,7 @@ func TestPoeServiceTierFilterAndCapture(t *testing.T) {
 		body, err := relaycommon.RemoveDisabledFields([]byte(`{"extra_body":{"service_tier":"flex","other":false}}`), info.ChannelOtherSettings, false)
 		require.NoError(t, err)
 		info.CaptureUpstreamPricingTier(body)
+		info.RecordOpenAIServiceTier("priority")
 		if allow {
 			require.Equal(t, "flex", info.UpstreamServiceTier)
 		} else {
@@ -97,6 +98,7 @@ func TestPoeServiceTierOverrides(t *testing.T) {
 		body, err = relaycommon.ApplyParamOverrideWithRelayInfo(body, info)
 		require.NoError(t, err)
 		info.CaptureUpstreamPricingTier(body)
+		info.RecordOpenAIServiceTier("default")
 		require.Equal(t, "priority", info.RequestedServiceTier())
 		require.Equal(t, tc.want, info.UpstreamServiceTier, string(body))
 		require.Equal(t, tc.want, preview.UpstreamServiceTier, tc.path)
@@ -136,46 +138,47 @@ func TestServiceTierResponsesCacheWrite(t *testing.T) {
 	}
 }
 
-func TestOpenAIServiceTierFromUpstreamForCompatibleChannel(t *testing.T) {
+func TestCompatibleChannelBillsForwardedTierAndReturnsReportedTier(t *testing.T) {
 	withStreamingTimeout(t)
 	const response = `{"id":"resp_1","model":"gpt-6-astra","service_tier":"ultrafast","usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}`
 	const completed = `{"type":"response.completed","response":` + response + `}`
 	for _, tc := range []struct {
-		name    string
-		handler func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
-		resp    *http.Response
-		want    string
+		name      string
+		handler   func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
+		resp      *http.Response
+		forwarded string
+		reported  string
 	}{
-		{"chat downgrade", OpenaiHandler, chatJSONResponse(`{"service_tier":"default","usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`), "default"},
+		{"chat downgrade", OpenaiHandler, chatJSONResponse(`{"service_tier":"default","usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`), "fast", "default"},
 		{"chat tier before usage", OaiStreamHandler, chatSSEResponse(
 			`{"service_tier":"priority","choices":[{"delta":{"content":"hi"}}]}`,
 			`{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`,
-		), "priority"},
-		{"responses", OaiResponsesHandler, chatJSONResponse(response), "ultrafast"},
-		{"responses compact", OaiResponsesCompactionHandler, chatJSONResponse(response), "ultrafast"},
+		), "", "priority"},
+		{"responses", OaiResponsesHandler, chatJSONResponse(response), "auto", "ultrafast"},
+		{"responses compact", OaiResponsesCompactionHandler, chatJSONResponse(response), "fast", "ultrafast"},
 		{"responses stream", OaiResponsesStreamHandler, responsesStreamEvents(
 			`{"type":"response.created","response":{"service_tier":"default"}}`, completed,
-		), "ultrafast"},
+		), "fast", "ultrafast"},
 		{"provisional standard does not replace fast", OaiResponsesStreamHandler, responsesStreamEvents(
 			`{"type":"response.created","response":{"service_tier":"default"}}`,
 			`{"type":"response.in_progress","response":{"service_tier":"default"}}`,
 			`{"type":"response.completed","response":{"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}`,
-		), "fast"},
-		{"completed standard replaces fast", OaiResponsesStreamHandler, responsesStreamEvents(
+		), "fast", "default"},
+		{"completed standard does not replace fast", OaiResponsesStreamHandler, responsesStreamEvents(
 			`{"type":"response.created","response":{"service_tier":"fast"}}`,
 			`{"type":"response.completed","response":{"service_tier":"default","usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}`,
-		), "default"},
-		{"chat via responses", OaiResponsesToChatHandler, chatJSONResponse(response), "ultrafast"},
-		{"chat via responses stream", OaiResponsesToChatStreamHandler, responsesStreamEvents(completed), "ultrafast"},
-		{"responses via chat", OaiChatToResponsesHandler, chatJSONResponse(`{"service_tier":"economy","choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`), "economy"},
+		), "fast", "default"},
+		{"chat via responses", OaiResponsesToChatHandler, chatJSONResponse(response), "fast", "ultrafast"},
+		{"chat via responses stream", OaiResponsesToChatStreamHandler, responsesStreamEvents(completed), "fast", "ultrafast"},
+		{"responses via chat", OaiChatToResponsesHandler, chatJSONResponse(`{"service_tier":"economy","choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`), "fast", "economy"},
 		{"responses via chat stream", OaiChatToResponsesStreamHandler, chatSSEResponse(
 			`{"service_tier":"priority","choices":[{"delta":{"content":"hi"}}]}`,
 			`{"service_tier":"flex","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`,
-		), "flex"},
-		{"missing tier", OaiResponsesHandler, chatJSONResponse(`{"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}`), "fast"},
+		), "fast", "flex"},
+		{"missing tier", OaiResponsesHandler, chatJSONResponse(`{"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}`), "fast", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, _ := newViaChatTestContext()
+			c, rec := newViaChatTestContext()
 			info := &relaycommon.RelayInfo{
 				RelayFormat: types.RelayFormatOpenAI,
 				RelayMode:   relayconstant.RelayModeChatCompletions,
@@ -185,11 +188,20 @@ func TestOpenAIServiceTierFromUpstreamForCompatibleChannel(t *testing.T) {
 					UpstreamModelName:    "gpt-6-astra",
 				},
 			}
-			info.CaptureUpstreamPricingTier([]byte(`{"service_tier":"fast"}`))
+			body := `{}`
+			if tc.forwarded != "" {
+				body = `{"service_tier":"` + tc.forwarded + `"}`
+			}
+			info.CaptureUpstreamPricingTier([]byte(body))
 			usage, apiErr := tc.handler(c, info, tc.resp)
 			require.Nil(t, apiErr)
 			require.Equal(t, 12, usage.TotalTokens)
-			require.Equal(t, tc.want, info.UpstreamServiceTier)
+			require.Equal(t, tc.forwarded, info.UpstreamServiceTier)
+			if tc.reported == "" {
+				require.NotContains(t, rec.Body.String(), "service_tier")
+			} else {
+				require.Contains(t, rec.Body.String(), `"service_tier":"`+tc.reported+`"`)
+			}
 		})
 	}
 }

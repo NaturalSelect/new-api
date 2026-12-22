@@ -12,7 +12,6 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
@@ -36,7 +35,6 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	}
 
 	if info != nil {
-		info.RecordOpenAIServiceTier(responsesResponse.ServiceTier)
 		info.ImageGenerationUsage.RecordOutputs(responsesResponse.Output)
 	}
 
@@ -59,32 +57,6 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	return usage, nil
 }
 
-// NOTE: A standard placeholder before completion is not confirmation of a downgrade.
-func provisionalResponseTier(reported, forwarded string) string {
-	tier := ratio_setting.NormalizeServiceTier(reported)
-	switch tier {
-	case "":
-		return forwarded
-	case "default", "standard":
-		if forwarded != "" && forwarded != "auto" {
-			return forwarded
-		}
-	}
-	return tier
-}
-
-func recordResponsesStreamTier(info *relaycommon.RelayInfo, event *dto.ResponsesStreamResponse) {
-	if event.Response == nil || info.ChannelMeta == nil {
-		return
-	}
-	tier := event.Response.ServiceTier
-	switch event.Type {
-	case "response.created", "response.queued", "response.in_progress":
-		tier = provisionalResponseTier(tier, info.UpstreamServiceTier)
-	}
-	info.RecordOpenAIServiceTier(tier)
-}
-
 func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	if resp == nil || resp.Body == nil {
 		logger.LogError(c, "invalid response or response body")
@@ -105,7 +77,6 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			sr.Error(err)
 			return
 		}
-		recordResponsesStreamTier(info, &streamResponse)
 		sendResponsesStreamData(c, streamResponse, data)
 		switch streamResponse.Type {
 		case "response.completed", "response.incomplete":

@@ -14,6 +14,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -71,16 +72,17 @@ func TestServiceTierSyncOpenRouterClaude(t *testing.T) {
 	_, err = ApplyServiceTierSync(update)
 	require.NoError(t, err)
 	info := &relaycommon.RelayInfo{
-		ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenRouter, UpstreamModelName: fullID, UpstreamServiceTier: "priority"},
+		ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenRouter, UpstreamModelName: fullID, ChannelOtherSettings: dto.ChannelOtherSettings{AllowServiceTier: true}},
 		PriceData:   types.PriceData{ModelRatio: 2}, ServiceTierRates: ratio_setting.CurrentServiceTierRates(),
 	}
+	info.CaptureUpstreamPricingTier([]byte(`{"service_tier":"priority"}`))
 	require.NoError(t, runServiceTierSync(t.Context(), time.Now().Add(2*time.Hour)))
 	require.Equal(t, 3.0, info.EffectiveModelRatio())
 	info.ServiceTierRates = ratio_setting.CurrentServiceTierRates()
 	require.Equal(t, 4.0, info.EffectiveModelRatio())
-	info.RecordOpenAIServiceTier("fast")
+	info.CaptureUpstreamPricingTier([]byte(`{"service_tier":"fast"}`))
 	require.Equal(t, 6.0, info.EffectiveModelRatio())
-	info.RecordOpenAIServiceTier("standard")
+	info.CaptureUpstreamPricingTier([]byte(`{"service_tier":"standard"}`))
 	require.Equal(t, 2.0, info.EffectiveModelRatio())
 	state, err := GetServiceTierSync()
 	require.NoError(t, err)

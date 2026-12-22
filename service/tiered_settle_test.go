@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/shopspring/decimal"
 )
 
@@ -83,20 +84,22 @@ func TestTieredSettlementUsesEffectiveServiceTier(t *testing.T) {
 			t.Fatalf("quota = %d, want %d, frozen body = %s", quota, want, info.BillingRequestInput.Body)
 		}
 	}
-	info.CaptureUpstreamPricingTier([]byte(`{}`))
-	info.RecordOpenAIServiceTier("fast")
-	check(100)
-	info.CaptureUpstreamPricingTier([]byte(original))
-	check(200)
-	info.RecordOpenAIServiceTier("default")
-	check(200)
-	info.CaptureUpstreamPricingTier([]byte(`{"service_tier":"auto"}`))
-	info.RecordOpenAIServiceTier("fast")
-	check(100)
-	info.ChannelType = constant.ChannelTypeOpenRouter
-	info.CaptureUpstreamPricingTier([]byte(original))
-	info.RecordOpenAIServiceTier("default")
-	check(100)
+	for _, channel := range []int{constant.ChannelTypeCodex, constant.ChannelTypeOpenRouter, constant.ChannelTypeAnthropic} {
+		info.ChannelType = channel
+		if channel == constant.ChannelTypeAnthropic {
+			info.RelayFormat, info.RelayMode = types.RelayFormatClaude, relayconstant.RelayModeUnknown
+		}
+		info.CaptureUpstreamPricingTier([]byte(`{}`))
+		info.RecordOpenAIServiceTier("fast")
+		check(100)
+		info.CaptureUpstreamPricingTier([]byte(original))
+		check(200)
+		info.RecordOpenAIServiceTier("default")
+		check(200)
+		info.CaptureUpstreamPricingTier([]byte(`{"service_tier":"auto"}`))
+		info.RecordOpenAIServiceTier("fast")
+		check(100)
+	}
 }
 
 func TestTryTieredSettleUsesFrozenRequestInput(t *testing.T) {

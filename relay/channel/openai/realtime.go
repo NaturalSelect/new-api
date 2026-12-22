@@ -127,6 +127,20 @@ func (s *realtimeState) process(message []byte, fromClient bool) ([]byte, error)
 	return message, nil
 }
 
+// NOTE: A standard placeholder before completion is not confirmation of a downgrade.
+func provisionalResponseTier(reported, forwarded string) string {
+	tier := ratio_setting.NormalizeServiceTier(reported)
+	switch tier {
+	case "":
+		return forwarded
+	case "default", "standard":
+		if forwarded != "" && forwarded != "auto" {
+			return forwarded
+		}
+	}
+	return tier
+}
+
 func (s *realtimeState) requestTiers(override string) realtimeTiers {
 	tiers := realtimeTiers{requested: cmp.Or(override, s.requestedSession), effective: s.info.UpstreamServiceTier}
 	if s.allowTier {

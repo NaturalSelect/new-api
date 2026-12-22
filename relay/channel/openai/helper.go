@@ -97,7 +97,6 @@ func processTokenData(info *relaycommon.RelayInfo, data string, responseTextBuil
 		if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
 			return err
 		}
-		info.RecordOpenAIServiceTier(streamResponse.ServiceTier)
 		processCompletionsStreamResponse(streamResponse, responseTextBuilder)
 		return nil
 	}
@@ -106,7 +105,6 @@ func processTokenData(info *relaycommon.RelayInfo, data string, responseTextBuil
 	if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
 		return err
 	}
-	info.RecordOpenAIServiceTier(streamResponse.ServiceTier)
 	return ProcessStreamResponse(streamResponse, responseTextBuilder, toolCount)
 }
 

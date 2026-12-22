@@ -19,11 +19,10 @@ func (info *RelayInfo) requestedClaudeSpeed() string {
 	return ""
 }
 
-func (info *RelayInfo) RecordClaudeSpeed(speed string) {
-	if speed == "" || !info.usesClaudeSpeed() {
+func (info *RelayInfo) captureClaudeSpeed(speed string) {
+	if !info.usesClaudeSpeed() {
 		return
 	}
-	// NOTE: Anthropic's usage.speed can downgrade a fast request independently of service_tier.
 	speed = strings.ToLower(strings.TrimSpace(speed))
 	switch speed {
 	case "fast", "standard":

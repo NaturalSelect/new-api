@@ -85,6 +85,7 @@ func systemOneRequestBody(c *gin.Context, info *relaycommon.RelayInfo, request *
 		if err != nil {
 			return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
+		info.CaptureUpstreamPricingTier(request.RequestJSON)
 		return body, closer, nil
 	case constant.APITypeGemini:
 		// NOTE: A conversion error comes from the client's request, so no other channel can serve it either.
@@ -98,6 +99,7 @@ func systemOneRequestBody(c *gin.Context, info *relaycommon.RelayInfo, request *
 				return nil, nil, newAPIErrorFromParamOverride(err)
 			}
 		}
+		info.CaptureUpstreamPricingTier(data)
 		body, closer, err := outboundBody(info, data)
 		if err != nil {
 			return nil, nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())

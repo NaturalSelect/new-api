@@ -60,13 +60,17 @@ func TestServiceTierCapturesFinalBedrockBody(t *testing.T) {
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
 	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
-		ChannelOtherSettings: dto.ChannelOtherSettings{AllowServiceTier: true}, UpstreamServiceTier: "priority",
+		ChannelOtherSettings: dto.ChannelOtherSettings{AllowServiceTier: true},
 	}}
+	info.CaptureUpstreamPricingTier([]byte(`{"service_tier":"priority"}`))
+	require.Equal(t, "priority", info.UpstreamServiceTier)
 	body, err := buildAwsRequestBody(ctx, info, map[string]any{"max_tokens": 1})
 	require.NoError(t, err)
 	require.NotContains(t, string(body), "service_tier")
+	info.RecordOpenAIServiceTier("priority")
 	require.Empty(t, info.UpstreamServiceTier)
 	require.NotNil(t, info.BillingServiceTier())
+	require.Empty(t, *info.BillingServiceTier())
 }
 
 func TestAdaptorConvertOpenAIResponsesRequest(t *testing.T) {

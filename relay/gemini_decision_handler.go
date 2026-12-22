@@ -46,6 +46,7 @@ func GeminiDecisionHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIEr
 			return newAPIErrorFromParamOverride(err)
 		}
 	}
+	info.CaptureUpstreamPricingTier(jsonData)
 	logger.LogDebug(c, "Gemini decision request body: %s", jsonData)
 
 	requestBody, size, closer, err := relaycommon.NewOutboundJSONBody(jsonData)

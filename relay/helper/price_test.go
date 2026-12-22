@@ -135,9 +135,10 @@ func TestServiceTierPassthroughModelSelection(t *testing.T) {
 			info.InitChannelMeta(c)
 			require.NoError(t, ModelMappedHelper(c, info, nil))
 			require.Equal(t, tc.mapped, info.IsModelMapped)
-			if !tc.mapped {
-				info.UpstreamModelName = "response-snapshot"
-			}
+			_, err := info.PassthroughBody(c)
+			require.NoError(t, err)
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			info.UpstreamModelName = "response-snapshot"
 			require.Equal(t, tc.ratio, info.TokenPriceMultiplier())
 		})
 	}
@@ -264,7 +265,9 @@ func TestModelPriceHelperClaudeSpeed(t *testing.T) {
 			require.Equal(t, 2.0, price.ModelRatio)
 			info.InitChannelMeta(ctx)
 			if !tc.passThrough {
-				info.CaptureUpstreamPricingTier([]byte(`{"speed":"fast"}`))
+				body, err := relaycommon.RemoveDisabledFields([]byte(`{"speed":"fast"}`), info.ChannelOtherSettings, false)
+				require.NoError(t, err)
+				info.CaptureUpstreamPricingTier(body)
 			}
 			require.Equal(t, float64(tc.multiplier), info.TokenPriceMultiplier())
 			common.SetContextKey(ctx, constant.ContextKeyChannelSetting, dto.ChannelSettings{})

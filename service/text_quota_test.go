@@ -62,11 +62,13 @@ func TestServiceTierGeminiAudioInput(t *testing.T) {
 	require.Equal(t, 1500, priority.Quota)
 	require.Equal(t, 3.0, priority.AudioInputPrice)
 	info.RecordOpenAIServiceTier("default")
+	require.Equal(t, priority.Quota, CalculateTextQuota(ctx, info, usage))
+	info.CaptureUpstreamPricingTier([]byte(`{"service_tier":"default"}`))
 	standard := calculateTextQuotaSummary(ctx, info, usage)
 	require.Equal(t, 500, standard.Quota)
 	require.Equal(t, 1.0, standard.AudioInputPrice)
 
-	info.RecordOpenAIServiceTier("burst")
+	info.CaptureUpstreamPricingTier([]byte(`{"service_tier":"burst"}`))
 	info.PriceData.GroupRatioInfo.GroupRatio = 0.5
 	usage.PromptTokens += 100
 	usage.CompletionTokens = 10
@@ -133,7 +135,7 @@ func TestServiceTierClaudeCacheOnly(t *testing.T) {
 	require.Equal(t, 35, CalculateTextQuota(newLogInfoContext(nil), info, usage))
 }
 
-func TestServiceTierHTTPDowngradeLog(t *testing.T) {
+func TestServiceTierHTTPLogUsesForwardedTier(t *testing.T) {
 	ctx := newLogInfoContext(nil)
 	priority := " Priority "
 	for _, req := range []dto.Request{
@@ -148,6 +150,10 @@ func TestServiceTierHTTPDowngradeLog(t *testing.T) {
 		require.Equal(t, "priority", log()["requested_service_tier"], "%T", req)
 		require.NotContains(t, log(), "service_tier")
 		info.RecordOpenAIServiceTier("default")
+		require.NotContains(t, log(), "service_tier")
+		info.ParamOverride = map[string]any{"service_tier": "default"}
+		info.CaptureUpstreamPricingTier([]byte(`{"service_tier":"default"}`))
+		info.RecordOpenAIServiceTier("priority")
 		other := log()
 		require.Equal(t, "priority", other["requested_service_tier"])
 		require.Equal(t, "default", other["service_tier"])
@@ -176,7 +182,11 @@ func TestServiceTierRatesFrozenAndLoggedSeparately(t *testing.T) {
 	require.Equal(t, 2.0, other["speed_ratio"])
 	require.Equal(t, 0.4, other["service_tier_ratio"])
 	info.RecordOpenAIServiceTier("standard")
+	require.Equal(t, 0.8, info.EffectiveModelRatio())
+	info.CaptureUpstreamPricingTier([]byte(`{"service_tier":"standard","speed":"fast"}`))
 	require.Equal(t, 2.0, info.EffectiveModelRatio())
+	info.CaptureUpstreamPricingTier([]byte(`{}`))
+	require.Equal(t, 1.0, info.EffectiveModelRatio())
 }
 
 func TestServiceTierSplitChargesAndLogs(t *testing.T) {
@@ -303,9 +313,9 @@ func TestClaudeSpeedChargesTokensAndCacheButNotWebSearch(t *testing.T) {
 	require.Equal(t, "auto", other["service_tier"])
 	require.NotContains(t, other, "service_tier_ratio")
 
-	info.RecordClaudeSpeed("standard")
+	info.CaptureUpstreamPricingTier([]byte(`{"speed":"standard"}`))
 	require.Equal(t, tokens+2500, calculateTextQuotaSummary(ctx, info, usage).Quota)
-	info.RecordClaudeSpeed("fast")
+	info.CaptureUpstreamPricingTier([]byte(`{"speed":"fast"}`))
 	info.PriceData.UsePrice = true
 	require.Equal(t, 1.0, info.TokenPriceMultiplier())
 	info.PriceData.UsePrice = false

@@ -2,12 +2,12 @@ package common
 
 import (
 	"cmp"
+	"encoding/json"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
-	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
@@ -15,6 +15,14 @@ import (
 	"github.com/shopspring/decimal"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
+)
+
+type serviceTierSource uint8
+
+const (
+	tierUnset serviceTierSource = iota
+	tierFromRequest
+	tierDynamic
 )
 
 func (meta *ChannelMeta) passesRequestBody() bool {
@@ -50,6 +58,21 @@ func (info *RelayInfo) UsePassthroughModel(model string) bool {
 	return true
 }
 
+func (info *RelayInfo) PassthroughBody(c *gin.Context) (common.BodyStorage, error) {
+	// NOTE: OpenAI request types omit speed, but the raw body can still carry it to Claude.
+	if _, native := info.Request.(*dto.ClaudeRequest); !native && info.usesClaudeSpeed() {
+		var fields struct {
+			Speed json.RawMessage `json:"speed"`
+		}
+		if err := common.UnmarshalBodyReusable(c, &fields); err != nil {
+			return nil, err
+		}
+		info.captureClaudeSpeed(common.JsonRawMessageToString(fields.Speed))
+	}
+	info.serviceTierModel = cmp.Or(info.serviceTierModel, info.UpstreamModelName)
+	return common.GetBodyStorage(c)
+}
+
 func (meta *ChannelMeta) AllowsServiceTier() bool {
 	return meta.ChannelOtherSettings.AllowServiceTier || meta.passesRequestBody()
 }
@@ -66,6 +89,10 @@ func (info *RelayInfo) RequestedServiceTier() string {
 		tier = req.ServiceTier
 	case *dto.ClaudeRequest:
 		tier = req.ServiceTier
+	case *dto.GeminiChatRequest:
+		tier = gjson.ParseBytes(req.PassthroughServiceTier).Str
+	case *dto.GeminiDecisionRequest:
+		tier = gjson.GetBytes(req.RequestJSON, "service_tier").Str
 	case *dto.OpenAIResponsesCompactionRequest:
 		if req.ServiceTier != nil {
 			tier = *req.ServiceTier
@@ -108,23 +135,46 @@ func (info *RelayInfo) PricingPreview(c *gin.Context) *RelayInfo {
 	}
 	preview.UpstreamModelName = cmp.Or(preview.UpstreamModelName, info.OriginModelName)
 	preview.UpstreamServiceTier, preview.UpstreamSpeed, preview.serviceTierModel = "", "", ""
-	passThrough := preview.passesRequestBody()
-	if preview.ChannelOtherSettings.AllowServiceTier || passThrough {
-		preview.UpstreamServiceTier = preview.RequestedServiceTier()
+	preview.serviceTierSource = tierUnset
+	if info.Request != nil {
+		preview.captureRequestPricing()
 	}
-	if preview.ChannelOtherSettings.AllowSpeed || passThrough {
-		preview.RecordClaudeSpeed(info.requestedClaudeSpeed())
-	}
-	preview.serviceTierCaptured = info.Request != nil
 	return &preview
 }
 
+func (info *RelayInfo) captureRequestPricing() {
+	forwardTier := info.AllowsServiceTier()
+	switch info.Request.(type) {
+	case *dto.GeminiChatRequest:
+		forwardTier = info.passesRequestBody()
+	case *dto.GeminiDecisionRequest:
+		forwardTier = true
+	}
+	var tier string
+	if forwardTier {
+		tier = info.RequestedServiceTier()
+	}
+	info.captureRequestServiceTier(tier)
+	if info.ChannelOtherSettings.AllowSpeed || info.passesRequestBody() {
+		info.captureClaudeSpeed(info.requestedClaudeSpeed())
+	}
+}
+
 func (info *RelayInfo) EstimatePricingOverride() {
-	if len(info.ParamOverride) == 0 || info.passesRequestBody() {
+	if len(info.ParamOverride) == 0 {
 		return
 	}
+	filterFields := true
 	switch info.Request.(type) {
 	case *dto.GeneralOpenAIRequest, *dto.OpenAIResponsesRequest, *dto.OpenAIResponsesCompactionRequest, *dto.ClaudeRequest, *dto.GeminiChatRequest:
+		if info.passesRequestBody() {
+			return
+		}
+	case *dto.GeminiDecisionRequest, *dto.TypeSafeRequest:
+		if info.ApiType != constant.APITypeGemini {
+			return
+		}
+		filterFields = false
 	default:
 		return
 	}
@@ -136,9 +186,11 @@ func (info *RelayInfo) EstimatePricingOverride() {
 	if err != nil {
 		return
 	}
-	body, err = RemoveDisabledFields(body, info.ChannelOtherSettings, false)
-	if err != nil {
-		return
+	if filterFields {
+		body, err = RemoveDisabledFields(body, info.ChannelOtherSettings, false)
+		if err != nil {
+			return
+		}
 	}
 	// NOTE: Only the actual relay can return override errors against the converted request.
 	body, err = info.applyChannelOverrides(body, BuildParamOverrideContext(info))
@@ -183,55 +235,41 @@ func (info *RelayInfo) applyChannelOverrides(body []byte, ctx map[string]any) ([
 	return sjson.SetRawBytes(result, target, []byte(tier.Raw))
 }
 
-func (meta *ChannelMeta) setBillingServiceTier(tier string) {
+func (meta *ChannelMeta) captureRequestServiceTier(tier string) {
 	// NOTE: An empty forwarded tier must mask the original request in billing expressions.
 	meta.UpstreamServiceTier = tier
-	meta.serviceTierCaptured = true
+	meta.serviceTierSource = tierFromRequest
 }
 
 func (info *RelayInfo) CaptureUpstreamPricingTier(body []byte) {
-	var tier string
-	if len(info.ParamOverride) > 0 || info.AllowsServiceTier() {
-		tier = gjson.GetBytes(body, "service_tier").Str
-		if tier == "" && info.ChannelType == constant.ChannelTypePoeOpenAI {
-			tier = gjson.GetBytes(body, "extra_body.service_tier").Str
-		}
+	tier := gjson.GetBytes(body, "service_tier").Str
+	if tier == "" && info.ChannelType == constant.ChannelTypePoeOpenAI {
+		tier = gjson.GetBytes(body, "extra_body.service_tier").Str
 	}
-	info.setBillingServiceTier(ratio_setting.NormalizeServiceTier(tier))
+	info.captureRequestServiceTier(ratio_setting.NormalizeServiceTier(tier))
 	// NOTE: Streaming adapters may replace UpstreamModelName with a response snapshot after dispatch.
 	info.serviceTierModel = info.UpstreamModelName
 	if len(info.ParamOverride) > 0 {
 		info.serviceTierModel = cmp.Or(gjson.GetBytes(body, "model").Str, info.serviceTierModel)
 	}
-	if info.usesClaudeSpeed() && (info.ChannelOtherSettings.AllowSpeed || len(info.ParamOverride) > 0) {
-		info.UpstreamSpeed = ""
-		info.RecordClaudeSpeed(gjson.GetBytes(body, "speed").Str)
+	if info.usesClaudeSpeed() {
+		info.captureClaudeSpeed(gjson.GetBytes(body, "speed").Str)
 	}
 }
 
-func (info *RelayInfo) billsByRequestServiceTier() bool {
-	if info.ChannelType != constant.ChannelTypeOpenAI && info.ChannelType != constant.ChannelTypeCodex {
-		return false
-	}
-	switch info.RelayMode {
-	case relayconstant.RelayModeChatCompletions, relayconstant.RelayModeCompletions,
-		relayconstant.RelayModeResponses, relayconstant.RelayModeResponsesCompact:
-		return true
-	}
-	return false
-}
-
+// NOTE: Only Realtime sessions and asynchronous tasks can change tiers after dispatch.
 func (info *RelayInfo) RecordOpenAIServiceTier(tier string) {
-	if info.ChannelMeta == nil || info.billsByRequestServiceTier() {
+	if info.ChannelMeta == nil || info.serviceTierSource == tierFromRequest {
 		return
 	}
 	if tier = ratio_setting.NormalizeServiceTier(tier); tier != "" {
-		info.setBillingServiceTier(tier)
+		info.UpstreamServiceTier = tier
+		info.serviceTierSource = tierDynamic
 	}
 }
 
 func (info *RelayInfo) BillingServiceTier() *string {
-	if info.ChannelMeta == nil || (!info.serviceTierCaptured && info.UpstreamServiceTier == "") {
+	if info.ChannelMeta == nil || (info.serviceTierSource == tierUnset && info.UpstreamServiceTier == "") {
 		return nil
 	}
 	tier := info.UpstreamServiceTier

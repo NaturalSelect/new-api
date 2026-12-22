@@ -651,11 +651,9 @@ type ClaudeResponseInfo struct {
 	reportedTier  string
 }
 
-func (r *ClaudeResponseInfo) recordPricing(info *relaycommon.RelayInfo, usage *dto.ClaudeUsage) {
-	info.RecordClaudeSpeed(usage.Speed)
+func (r *ClaudeResponseInfo) recordReportedTier(usage *dto.ClaudeUsage) {
 	if usage.ServiceTier != "" {
 		r.reportedTier = usage.ServiceTier
-		info.RecordOpenAIServiceTier(usage.ServiceTier)
 	}
 }
 
@@ -875,10 +873,10 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		return apiErr
 	}
 	if claudeResponse.Message != nil && claudeResponse.Message.Usage != nil {
-		claudeInfo.recordPricing(info, claudeResponse.Message.Usage)
+		claudeInfo.recordReportedTier(claudeResponse.Message.Usage)
 	}
 	if claudeResponse.Usage != nil {
-		claudeInfo.recordPricing(info, claudeResponse.Usage)
+		claudeInfo.recordReportedTier(claudeResponse.Usage)
 	}
 	if claudeResponse.StopReason != "" {
 		maybeMarkClaudeRefusal(c, claudeResponse.StopReason)
@@ -1013,7 +1011,7 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		claudeInfo.Usage = &dto.Usage{}
 	}
 	if claudeResponse.Usage != nil {
-		claudeInfo.recordPricing(info, claudeResponse.Usage)
+		claudeInfo.recordReportedTier(claudeResponse.Usage)
 		claudeInfo.Usage.PromptTokens = claudeResponse.Usage.InputTokens
 		claudeInfo.Usage.CompletionTokens = claudeResponse.Usage.OutputTokens
 		claudeInfo.Usage.TotalTokens = claudeResponse.Usage.InputTokens + claudeResponse.Usage.OutputTokens

@@ -186,8 +186,10 @@ export interface CPAUsageItem {
   id: string
   name: string
   type: string
+  group?: string
   usage_7d?: CPAUsageWindow
   usage_5h?: CPAUsageWindow
+  usage_monthly?: CPAUsageWindow
   observed_at: string
 }
 
@@ -206,7 +208,6 @@ export interface OCGOUsageItem {
   monthly?: OCGOUsageWindow
   error?: string
 }
-
 
 // ============================================================================
 // Announcement Types

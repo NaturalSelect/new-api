@@ -25,9 +25,9 @@ import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import { TruncatedText } from '@/components/truncated-text'
 import { getCPAUsage, refreshCPAUsage } from '@/features/dashboard/api'
 import type { CPAUsageItem } from '@/features/dashboard/types'
-import { TruncatedText } from '@/components/truncated-text'
 import { PanelWrapper } from '../ui/panel-wrapper'
 import { CPAUsageBar } from './cpa-usage-bar'
 
@@ -74,9 +74,20 @@ function CredentialRow(props: { item: CPAUsageItem }) {
   const observedDisplay = dayjs(props.item.observed_at).isValid()
     ? dayjs(props.item.observed_at).fromNow()
     : null
+  const usageWindowCount = [
+    props.item.usage_7d,
+    props.item.usage_5h,
+    props.item.usage_monthly,
+  ].filter(Boolean).length
+  const usageGridClass =
+    usageWindowCount === 1
+      ? 'sm:grid-cols-1'
+      : usageWindowCount === 3
+        ? 'sm:grid-cols-3'
+        : 'sm:grid-cols-2'
 
   return (
-    <div className='hover:bg-muted/40 flex flex-col gap-3 px-3 py-3 transition-colors sm:px-5 sm:flex-row sm:items-center sm:gap-6'>
+    <div className='hover:bg-muted/40 flex flex-col gap-3 px-3 py-3 transition-colors sm:flex-row sm:items-center sm:gap-6 sm:px-5'>
       <div className='flex min-w-0 items-center gap-2 sm:w-40 sm:shrink-0 md:w-48'>
         <TruncatedText
           text={props.item.name}
@@ -84,7 +95,7 @@ function CredentialRow(props: { item: CPAUsageItem }) {
           maxWidth='max-w-full'
         />
       </div>
-      <div className='grid flex-1 grid-cols-1 gap-3 sm:grid-cols-2'>
+      <div className={cn('grid flex-1 grid-cols-1 gap-3', usageGridClass)}>
         {props.item.usage_7d && (
           <CPAUsageBar
             label={t('7-day')}
@@ -97,6 +108,13 @@ function CredentialRow(props: { item: CPAUsageItem }) {
             label={t('5-hour')}
             percent={props.item.usage_5h.percent}
             resetAt={props.item.usage_5h.reset_at}
+          />
+        )}
+        {props.item.usage_monthly && (
+          <CPAUsageBar
+            label={t('Monthly')}
+            percent={props.item.usage_monthly.percent}
+            resetAt={props.item.usage_monthly.reset_at}
           />
         )}
       </div>
@@ -149,7 +167,9 @@ export function CPAUsagePanel() {
   const updatedAtDisplay = updatedAt ? dayjs.unix(updatedAt).fromNow() : null
 
   const emptyMessage = configured
-    ? t('No usage data available. Data appears after CPA receives upstream responses.')
+    ? t(
+        'No usage data available. Data appears after CPA receives upstream responses.'
+      )
     : t('CPA service is not configured. Go to Settings to set it up.')
 
   return (
@@ -161,9 +181,7 @@ export function CPAUsagePanel() {
         </span>
       }
       description={
-        updatedAtDisplay
-          ? `${t('Last synced')} ${updatedAtDisplay}`
-          : undefined
+        updatedAtDisplay ? `${t('Last synced')} ${updatedAtDisplay}` : undefined
       }
       loading={isLoading}
       empty={usage.length === 0}

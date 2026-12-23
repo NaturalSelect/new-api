@@ -22,10 +22,9 @@ const (
 	cpaMaxBodyBytes = 5 << 20 // 5MB
 )
 
-// CPAUsageWindow is one usage window (7-day or 5-hour) reported by CPA for a
-// single auth credential. A nil *CPAUsageWindow on CPAUsageItem means CPA
-// never received an upstream response header for that window, which is
-// distinct from an explicit 0% usage.
+// CPAUsageWindow is one usage window reported by CPA for a single auth
+// credential. A nil *CPAUsageWindow on CPAUsageItem means CPA never received
+// usage data for that window, which is distinct from an explicit 0% usage.
 type CPAUsageWindow struct {
 	Percent int    `json:"percent"`
 	ResetAt string `json:"reset_at"`
@@ -34,12 +33,14 @@ type CPAUsageWindow struct {
 // CPAUsageItem is one auth credential's usage snapshot, as reported by
 // GET {CPAUrl}/v0/management/auth-files/usage.
 type CPAUsageItem struct {
-	ID         string          `json:"id"`
-	Name       string          `json:"name"`
-	Type       string          `json:"type"`
-	Usage7D    *CPAUsageWindow `json:"usage_7d,omitempty"`
-	Usage5H    *CPAUsageWindow `json:"usage_5h,omitempty"`
-	ObservedAt string          `json:"observed_at"`
+	ID           string          `json:"id"`
+	Name         string          `json:"name"`
+	Type         string          `json:"type"`
+	Group        string          `json:"group,omitempty"`
+	Usage7D      *CPAUsageWindow `json:"usage_7d,omitempty"`
+	Usage5H      *CPAUsageWindow `json:"usage_5h,omitempty"`
+	UsageMonthly *CPAUsageWindow `json:"usage_monthly,omitempty"`
+	ObservedAt   string          `json:"observed_at"`
 }
 
 // cpaUsageAPIResponse mirrors the response body of the CPA usage endpoint.

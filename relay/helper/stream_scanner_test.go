@@ -101,6 +101,24 @@ func TestStreamScannerHandler_EmptyBody(t *testing.T) {
 	assert.False(t, called.Load(), "handler should not be called for empty body")
 }
 
+func TestScanStreamWithFirstResponseFilter(t *testing.T) {
+	t.Parallel()
+	c, resp, _ := setupStreamTest(t, strings.NewReader("data: setup\ndata: first\ndata: second\ndata: [DONE]\n"))
+	info := relaycommon.GenRelayInfoOpenAI(c, nil)
+	var checked, forwarded []string
+	ScanStreamWithFirstResponseFilter(c, resp, info, func(data string) bool {
+		checked = append(checked, data)
+		return data == "first"
+	}, func(data string, _ *StreamResult) {
+		forwarded = append(forwarded, data)
+	})
+
+	require.True(t, info.HasSendResponse())
+	require.Equal(t, []string{"setup", "first"}, checked)
+	require.Equal(t, []string{"setup", "first", "second"}, forwarded)
+	require.Equal(t, len(forwarded), info.ReceivedResponseCount)
+}
+
 func TestStreamScannerHandler_1000Chunks(t *testing.T) {
 	t.Parallel()
 

@@ -33,7 +33,13 @@ func getScannerBufferSize() int {
 }
 
 func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(data string, sr *StreamResult)) {
+	ScanStreamWithFirstResponseFilter(c, resp, info, nil, dataHandler)
+}
 
+func ScanStreamWithFirstResponseFilter(
+	c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo,
+	countsAsFirstResponse func(string) bool, dataHandler func(data string, sr *StreamResult),
+) {
 	if resp == nil || dataHandler == nil {
 		return
 	}
@@ -179,7 +185,9 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 				continue
 			}
 			if data != "[DONE]" {
-				info.SetFirstResponseTime()
+				if !info.HasSendResponse() && (countsAsFirstResponse == nil || countsAsFirstResponse(data)) {
+					info.SetFirstResponseTime()
+				}
 				info.ReceivedResponseCount++
 
 				select {

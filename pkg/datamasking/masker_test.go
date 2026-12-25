@@ -79,6 +79,8 @@ func TestMasker_AccessCredentials(t *testing.T) {
 		{"api-key: ", "example_value", ""},
 		{"accessToken=", "example_value", ""},
 		{"dbPassword=", "opaque[value]", ""},
+		{"DB_PASSWORD=", "=abc123", ""},
+		{"DB_PASSWORD=", ":abc123", " next=keep"},
 		{`asynqRedisPassword = "`, strings.Repeat("test", 16) + "+/=", `"`},
 		{"clientSecret: ", "example_value", ""},
 		{`accessKey="`, "prefix " + sample + " suffix", `"`},
@@ -118,6 +120,8 @@ func TestMasker_CredentialFieldNames(t *testing.T) {
 		"connectionString", "redis-url", "webhookUrl", "webhook_secret", "bot_token",
 		"signature", "X-Amz-Signature", "presigned_url", "kubeconfig", "client-key-data",
 		"serviceAccountToken", "sk",
+		"app.api_key", "auth:apiKey", "myAccess_token", "app.secret_key", "db.password",
+		"db.PASSWD", "db/pWd", "custom.secret",
 	} {
 		t.Run(name, func(t *testing.T) {
 			const value = "123"
@@ -140,6 +144,7 @@ func TestMasker_CredentialFieldNames(t *testing.T) {
 		"key", "id", "code", "token", "name", "url", "path", "value", "username", "email",
 		"sessionTimeout", "public_key", "signatureAlgorithm", "thoughtSignature", "thought_signature",
 		"thought-signature", "token_count", "max_tokens", "cookie_policy", "requestId", "key_id",
+		"db.password_hint", "app.api_key_count", "myAccess_token_expiry",
 	} {
 		_, changed, err := m.MaskField(name, "keep_me")
 		require.NoError(t, err)
@@ -159,6 +164,11 @@ func TestMasker_CredentialContexts(t *testing.T) {
 		{"Cookie: a=foo; b=bar\nSet-Cookie: c=baz; HttpOnly", "Cookie: *\nSet-Cookie: *"},
 		{`Cookie="a=foo; b=bar"`, `Cookie="*"`},
 		{`Cookie: sid="quoted"; second=abc`, `Cookie: *`},
+		{`curl -H 'Cookie: sid="example"; second=foo' /test`, `curl -H 'Cookie: *' /test`},
+		{`curl -H 'Cookie: sid="a"; tail=\' -H 'Accept: text/plain' /test`, `curl -H 'Cookie: *' -H 'Accept: text/plain' /test`},
+		{`curl -H "Cookie: sid=\"example\"; second=foo" /test`, `curl -H "Cookie: *" /test`},
+		{`curl --header 'Authorization: Digest username="user", response="value"' -H 'Accept: text/plain'`, `curl --header 'Authorization: *' -H 'Accept: text/plain'`},
+		{`curl -H 'X-Api-Key: "abc" def' -H "Set-Cookie: sid='foo'; Secure" /test`, `curl -H 'X-Api-Key: *' -H "Set-Cookie: *" /test`},
 		{`Authorization: Digest username="user", response="value"`, `Authorization: *`},
 		{`redis-cli -a localhost ping`, `redis-cli -a * ping`},
 		{"Basic dTpw", "Basic *"},
@@ -201,6 +211,7 @@ func TestMasker_CandidateBoundaries(t *testing.T) {
 		{"longer digits", "0" + phone + " " + id + "1", "0" + phone + " " + id + "1"},
 		{"addresses", "1.2.3.4 127.0.0.1 1.2.3.4.5 ::1 ::ab 2001:abcd:0:1:2:3:4:5", "* 127.0.0.1 1.2.3.4.5 ::1 * *"},
 		{"shortest key", "xoxb-" + "abcdefghij", "*"},
+		{"nested JSON text", `  [{"app.api_key":[{"v":"part\"one"},"two"],"phone":` + phone + `}]`, `  [{"app.api_key":[{"v":"*"},"*"],"phone":*}]`},
 		{"quoted field", prefix + `请求: {"sk" : "123", "status":200}`, prefix + `请求: {"sk" : "*", "status":200}`},
 		{"indented header", prefix + "  Cookie: a=1; b=2\nnext", prefix + "  Cookie: *\nnext"},
 		{"inline header", `info Cookie: a=1' next`, `info Cookie: *' next`},

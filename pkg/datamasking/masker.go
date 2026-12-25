@@ -19,13 +19,15 @@ import (
 	"github.com/betterleaks/betterleaks/v2/config"
 	"github.com/betterleaks/betterleaks/v2/scan"
 	"github.com/betterleaks/betterleaks/v2/sources"
+	"github.com/tidwall/gjson"
 	"github.com/tink-crypto/tink-go/v2/daead/subtle"
 	"golang.org/x/crypto/hkdf"
 )
 
 const (
-	TokenPrefix = "[~1P"
-	TokenSuffix = "]"
+	TokenPrefix  = "[~1P"
+	TokenSuffix  = "]"
+	MaxJSONDepth = 64
 
 	aesSIVKeySize = 64
 	aesSIVTagSize = 16
@@ -88,17 +90,21 @@ var (
 
 const (
 	credentialPrefix   = `(?:[a-z0-9]+[-_])*`
+	credentialSuffix   = `(?:password|passwd|pwd|secret|api_?key|secret_key|access_token)`
 	compoundCredential = `(?:(?:proxy[-_]?)?authorization|(?:set[-_]?)?cookie|dsn|connection[-_]?string)`
 	credentialURL      = `(?:database|redis|webhook|presigned)[-_]?url`
 	credentialName     = `(?:` + credentialPrefix + `(?:` + compoundCredential + `|` + credentialURL + `|` +
-		`[a-z0-9]*(?:password|passwd|pwd|secret)|ak|sk|access[-_]?key(?:[-_]?(?:id|secret))?|` +
+		`ak|sk|access[-_]?key(?:[-_]?(?:id|secret))?|` +
 		`(?:api|secret(?:[-_]?access)?|private|signing|encryption|master)[-_]?key|` +
 		`(?:access|auth|session|refresh|id|security|sts|bot|service[-_]?account)[-_]?token|` +
 		`session[-_]?id|kube[-_]?config|client[-_]?key[-_]?data)|signature|x[-_]?(?:amz|goog)[-_]?(?:signature|credential))`
-	assignmentStart = `(?:^|[^a-z0-9_?&-]|--)`
-	assignmentSep   = `["']?[ \t]*[:=][ \t]*`
-	quotedValue     = `"((?:\\.|[^"\\\r\n])+)"|'((?:\\.|[^'\\\r\n])+)'`
-	commandValue    = `(?:` + quotedValue + `|([^\s"';&|]+))`
+	assignmentName   = `(?:` + credentialName + `|[a-z0-9_-]*` + credentialSuffix + `)`
+	assignmentStart  = `(?:^|[^a-z0-9_?&-]|--)`
+	assignmentSep    = `["']?[ \t]*[:=][ \t]*`
+	headerPrefix     = `[ \t]*` + assignmentName + `[ \t]*:[ \t]*`
+	doubleQuotedText = `((?:\\.|[^"\\\r\n])+)`
+	quotedValue      = `"` + doubleQuotedText + `"|'((?:\\.|[^'\\\r\n])+)'`
+	commandValue     = `(?:` + quotedValue + `|([^\s"';&|]+))`
 )
 
 var (
@@ -114,9 +120,11 @@ var (
 	reJWT    = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)
 	reBearer = regexp.MustCompile(`(?i)\bBearer\s+([A-Za-z0-9._~+/=-]{16,})`)
 
-	reCredentialField      = regexp.MustCompile(`(?i)^` + credentialName + `$`)
-	reCredentialAssignment = regexp.MustCompile(`(?i)(?:` + assignmentStart + credentialName + assignmentSep + `|--` + credentialName + `[ \t]+)` +
-		`(?:` + quotedValue + `|([^\s"',;&{}\[\]=:][^\s"',;&{}]*))`)
+	reCredentialField      = regexp.MustCompile(`(?i)(?:^` + credentialName + `|` + credentialSuffix + `)$`)
+	reCredentialAssignment = regexp.MustCompile(`(?i)(?:` + assignmentStart + assignmentName + assignmentSep + `|--` + assignmentName + `[ \t]+)` +
+		`(?:` + quotedValue + `|([^\s"',;&{}\[\]][^\s"',;&{}]*))`)
+	// NOTE: Shell single quotes are literal; only double quotes allow escaped delimiters.
+	reQuotedHeader       = regexp.MustCompile(`(?i)'` + headerPrefix + `([^'\r\n]+)'|"` + headerPrefix + doubleQuotedText + `"`)
 	reCompoundAssignment = regexp.MustCompile(`(?im)(?:^[ \t]*` + credentialPrefix + compoundCredential + assignmentSep + `([^\s"'{}\[\]][^\r\n]*)|` +
 		assignmentStart + credentialPrefix + compoundCredential + assignmentSep + `([^\s"'{}\[\]][^"'\r\n{}]*))`)
 	reCredentialURL     = regexp.MustCompile(`(?i)` + assignmentStart + credentialPrefix + credentialURL + assignmentSep + `([^\s"'{}\[\]]+)`)
@@ -251,6 +259,39 @@ func IsCredentialQueryParam(name string) bool {
 		return true
 	}
 	return IsCredentialField(name)
+}
+
+func IsJSONContainer(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	return len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') && gjson.Valid(text)
+}
+
+func VisitJSONStrings(root gjson.Result, visit func(name string, value gjson.Result) error) error {
+	var walk func(string, gjson.Result, int) error
+	walk = func(name string, v gjson.Result, depth int) error {
+		if depth > MaxJSONDepth {
+			return fmt.Errorf("JSON nesting depth exceeds limit (%d)", MaxJSONDepth)
+		}
+		switch v.Type {
+		case gjson.String:
+			return visit(name, v)
+		case gjson.JSON:
+			var err error
+			// NOTE: Names inside a credential object, such as kubeconfig, can be arbitrary.
+			credential := IsCredentialField(name)
+			v.ForEach(func(key, child gjson.Result) bool {
+				field := name
+				if !credential && key.Type == gjson.String {
+					field = key.String()
+				}
+				err = walk(field, child, depth+1)
+				return err == nil
+			})
+			return err
+		}
+		return nil
+	}
+	return walk("", root, 0)
 }
 
 func (m *Masker) MaskText(text string) (string, bool, error) {
@@ -474,6 +515,18 @@ func findAllHits(name, text string) ([]hit, error) {
 	addHit := func(start, end, priority int, cat string) {
 		candidates = append(candidates, hit{start: start, end: end, priority: priority, category: cat})
 	}
+	if IsJSONContainer(text) {
+		// NOTE: Keep the raw escapes and merge these spans with ordinary text detections.
+		err := VisitJSONStrings(gjson.Parse(text), func(field string, value gjson.Result) error {
+			if value.Str != "" && IsCredentialField(field) {
+				addHit(value.Index+1, value.Index+len(value.Raw)-1, 104, catPASSWORD)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
 	for _, loc := range reLiteral.FindAllStringIndex(text, -1) {
 		enc := text[loc[0]+len(TokenPrefix) : loc[1]-len(TokenSuffix)]
 		if raw, err := base64.RawURLEncoding.DecodeString(enc); err == nil && len(raw) >= aesSIVTagSize {
@@ -520,6 +573,9 @@ func findAllHits(name, text string) ([]hit, error) {
 			if offset := firstCredentialOffset(line, nonCredentials); offset >= 0 {
 				// NOTE: assignmentStart consumes the byte preceding the key, including a newline.
 				from := max(0, start+offset-1)
+				if strings.ContainsAny(line, `"'`) {
+					addCaptures(reQuotedHeader, 125, catPASSWORD, from, end)
+				}
 				addCaptures(reCompoundAssignment, 124, catPASSWORD, from, end)
 				addCaptures(reCredentialURL, 123, catPASSWORD, from, end)
 				addCaptures(reCredentialAssignment, 104, catPASSWORD, from, end)

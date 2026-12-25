@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/pkg/datamasking"
 	"github.com/QuantumNous/new-api/pkg/trafficcapture"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/stretchr/testify/require"
@@ -180,6 +181,8 @@ func TestRelayMasking_ToolCredentials(t *testing.T) {
 		body   string
 	}{
 		{"chat result", types.RelayFormatOpenAI, `{"messages":[{"role":"tool","tool_call_id":"call_1","content":"{\"access-key\":\"opaque value\",\"requestId\":\"keep_me\"}"}]}`},
+		{"nested credential suffix", types.RelayFormatOpenAI, `{"messages":[{"role":"tool","tool_call_id":"call_1","content":"{\"app.secret_key\":{\"items\":[\"opaque one\",{\"value\":\"opaque two\"}]},\"requestId\":\"keep_me\"}"}]}`},
+		{"chat JSON text", types.RelayFormatOpenAI, `{"messages":[{"role":"user","content":"{\"myAccess_token\":\"opaque one\",\"db.password\":[{\"value\":\"opaque two\"}],\"requestId\":\"keep_me\"}"}]}`},
 		{"chat arguments", types.RelayFormatOpenAI, `{"messages":[{"role":"assistant","tool_calls":[{"function":{"arguments":"{\"accessKeyId\":\"opaque value\",\"requestId\":\"keep_me\"}"}}]}]}`},
 		{"responses string", types.RelayFormatOpenAIResponses, `{"input":[{"type":"function_call_output","output":"{\"rows\":[{\"ACCESS_KEY\":\"opaque value\",\"requestId\":\"keep_me\"}]}"}]}`},
 		{"responses text part", types.RelayFormatOpenAIResponses, `{"input":[{"type":"function_call_output","output":[{"type":"input_text","text":"{\"access_key\":[\"opaque\"],\"requestId\":\"keep_me\"}"}]}]}`},
@@ -269,7 +272,7 @@ func TestRelayMasking_RejectsDeepToolOutput(t *testing.T) {
 	initTestMaskingRoot(t)
 	rm, err := NewRelayMasking(12, types.RelayFormatGemini)
 	require.NoError(t, err)
-	deep := strings.Repeat("[", maxMaskingJSONDepth) + `{"accessKey":"opaque"}` + strings.Repeat("]", maxMaskingJSONDepth)
+	deep := strings.Repeat("[", datamasking.MaxJSONDepth) + `{"accessKey":"opaque"}` + strings.Repeat("]", datamasking.MaxJSONDepth)
 	out, _, err := rm.transformJSONValueBytes([]byte(deep), true)
 	require.ErrorContains(t, err, "nesting depth")
 	require.Empty(t, out)

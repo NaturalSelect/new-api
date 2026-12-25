@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/datamasking"
@@ -16,7 +15,6 @@ import (
 const (
 	maxMaskingBodyBytes   = 32 << 20
 	maxMaskingOutputBytes = 64 << 20
-	maxMaskingJSONDepth   = 64
 )
 
 type RelayMasking struct {
@@ -159,8 +157,7 @@ func (rm *RelayMasking) transformJSONStringAt(doc []byte, path string, mask bool
 		return doc, false, nil
 	}
 	raw := res.String()
-	trimmed := strings.TrimSpace(raw)
-	if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') && gjson.Valid(raw) {
+	if datamasking.IsJSONContainer(raw) {
 		transformed, changed, err := rm.transformJSONValueBytes([]byte(raw), mask)
 		if err != nil {
 			return nil, false, err
@@ -209,41 +206,21 @@ func transformJSONStrings(raw []byte, transform func(name, value string) (string
 	// NOTE: Replace only string spans so large numeric IDs never pass through float64.
 	var out []byte
 	cursor := 0
-	var visit func(string, gjson.Result, int) error
-	visit = func(name string, v gjson.Result, depth int) error {
-		if depth > maxMaskingJSONDepth {
-			return fmt.Errorf("JSON nesting depth exceeds limit (%d)", maxMaskingJSONDepth)
-		}
-		switch v.Type {
-		case gjson.String:
-			value, changed, err := transform(name, v.String())
-			if err != nil || !changed {
-				return err
-			}
-			encoded, err := common.Marshal(value)
-			if err != nil {
-				return err
-			}
-			out = append(out, raw[cursor:v.Index]...)
-			out = append(out, encoded...)
-			cursor = v.Index + len(v.Raw)
-		case gjson.JSON:
-			var err error
-			// NOTE: Names inside a credential object, such as kubeconfig, can be arbitrary.
-			credential := datamasking.IsCredentialField(name)
-			v.ForEach(func(key, child gjson.Result) bool {
-				field := name
-				if !credential && key.Type == gjson.String {
-					field = key.String()
-				}
-				err = visit(field, child, depth+1)
-				return err == nil
-			})
+	err := datamasking.VisitJSONStrings(gjson.ParseBytes(raw), func(name string, v gjson.Result) error {
+		value, changed, err := transform(name, v.String())
+		if err != nil || !changed {
 			return err
 		}
+		encoded, err := common.Marshal(value)
+		if err != nil {
+			return err
+		}
+		out = append(out, raw[cursor:v.Index]...)
+		out = append(out, encoded...)
+		cursor = v.Index + len(v.Raw)
 		return nil
-	}
-	if err := visit("", gjson.ParseBytes(raw), 0); err != nil {
+	})
+	if err != nil {
 		return nil, false, err
 	}
 	if cursor == 0 {

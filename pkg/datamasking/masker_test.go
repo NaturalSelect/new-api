@@ -190,6 +190,36 @@ func TestMasker_CredentialContexts(t *testing.T) {
 	}
 }
 
+func TestMasker_CandidateBoundaries(t *testing.T) {
+	m, err := NewMasker(testRootKey(t), 7)
+	require.NoError(t, err)
+	const phone = "138" + "12345678"
+	const id = "110105" + "19920101" + "001X"
+	const prefix = "2026-12-25T10:45:38Z level=info status=200\r\n"
+	for _, tc := range []struct{ name, input, want string }{
+		{"digits", phone + " / " + id + " / " + id[:17] + "0", "* / * / *"},
+		{"longer digits", "0" + phone + " " + id + "1", "0" + phone + " " + id + "1"},
+		{"addresses", "1.2.3.4 127.0.0.1 1.2.3.4.5 ::1 ::ab 2001:abcd:0:1:2:3:4:5", "* 127.0.0.1 1.2.3.4.5 ::1 * *"},
+		{"shortest key", "xoxb-" + "abcdefghij", "*"},
+		{"quoted field", prefix + `请求: {"sk" : "123", "status":200}`, prefix + `请求: {"sk" : "*", "status":200}`},
+		{"indented header", prefix + "  Cookie: a=1; b=2\nnext", prefix + "  Cookie: *\nnext"},
+		{"inline header", `info Cookie: a=1' next`, `info Cookie: *' next`},
+		{"unicode fold", "sK=123 paſſword=abc", "sK=* paſſword=*"},
+		{"flag", prefix + "--access-key abc", prefix + "--access-key *"},
+		{"multiline bearer", "BEARER\n" + strings.Repeat("x", 16), "BEARER\n*"},
+		{"connection schemes", `https://example.org "mongodb+srv://db/app" rediss://cache`, `https://example.org "*" *`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, changed, err := m.MaskText(tc.input)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, reLiteral.ReplaceAllString(out, "*"))
+			restored, ok := m.RestoreText(out)
+			require.Equal(t, changed, ok)
+			require.Equal(t, tc.input, restored)
+		})
+	}
+}
+
 func TestMasker_Betterleaks(t *testing.T) {
 	m, err := NewMasker(testRootKey(t), 7)
 	require.NoError(t, err)
@@ -311,15 +341,17 @@ func BenchmarkMaskText(b *testing.B) {
 	for _, tc := range []struct {
 		name   string
 		size   int
+		line   string
 		suffix string
 	}{
-		{"short", len(line), ""},
-		{"64KiB", 64 << 10, ""},
-		{"1MiB", 1 << 20, ""},
-		{"1MiBWithToken", 1 << 20, "\nresult: rk_test_" + "t7Rf3Km5Pw9Qs4Vz6Jx2"},
+		{"short", len(line), line, ""},
+		{"64KiB", 64 << 10, line, ""},
+		{"1MiB", 1 << 20, line, ""},
+		{"1MiBWithToken", 1 << 20, line, "\nresult: rk_test_" + "t7Rf3Km5Pw9Qs4Vz6Jx2"},
+		{"1MiBLogs", 1 << 20, "2026-12-25T10:45:38Z level=info method=POST path=/v1/chat/completions status=200 duration=3.18ms\n", "\naccess-key = \"example\""},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
-			text := strings.Repeat(line, tc.size/len(line)+1)[:tc.size-len(tc.suffix)] + tc.suffix
+			text := strings.Repeat(tc.line, tc.size/len(tc.line)+1)[:tc.size-len(tc.suffix)] + tc.suffix
 			b.SetBytes(int64(len(text)))
 			b.ReportAllocs()
 			for b.Loop() {

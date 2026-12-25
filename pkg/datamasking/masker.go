@@ -102,11 +102,17 @@ const (
 )
 
 var (
-	rePEM     = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----`)
-	reCONNSTR = regexp.MustCompile(`(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver)://[^\s"'` + "`" + `<>]+`)
-	reAPIKEY  = regexp.MustCompile(`(?:sk-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA|CAK)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{20,})`)
-	reJWT     = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)
-	reBearer  = regexp.MustCompile(`(?i)\bBearer\s+([A-Za-z0-9._~+/=-]{16,})`)
+	rePEM = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----`)
+
+	connectionSchemes = [...]string{
+		"postgres", "postgresql", "mysql", "mariadb", "mongodb", "mongodb+srv",
+		"redis", "rediss", "amqp", "amqps", "mssql", "sqlserver",
+	}
+	reConnectionTail = regexp.MustCompile(`^[^\s"'` + "`" + `<>]+`)
+
+	reAPIKEY = regexp.MustCompile(`(?:sk-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA|CAK)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{20,})`)
+	reJWT    = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)
+	reBearer = regexp.MustCompile(`(?i)\bBearer\s+([A-Za-z0-9._~+/=-]{16,})`)
 
 	reCredentialField      = regexp.MustCompile(`(?i)^` + credentialName + `$`)
 	reCredentialAssignment = regexp.MustCompile(`(?i)(?:` + assignmentStart + credentialName + assignmentSep + `|--` + credentialName + `[ \t]+)` +
@@ -383,43 +389,106 @@ func betterleaksHits(name, text string) ([]hit, error) {
 	return candidates, nil
 }
 
+func firstCredentialOffset(line string, nonCredentials map[string]struct{}) int {
+	// NOTE: CLI flags and the two non-ASCII folds of [a-z] need the full expression.
+	if strings.Contains(line, "--") || strings.Contains(line, "ſ") || strings.Contains(line, "K") {
+		return 0
+	}
+	for pos := 0; pos < len(line); {
+		i := strings.IndexAny(line[pos:], ":=")
+		if i < 0 {
+			break
+		}
+		end := pos + i
+		pos = end + 1
+		for end > 0 && (line[end-1] == ' ' || line[end-1] == '\t') {
+			end--
+		}
+		if end > 0 && (line[end-1] == '\'' || line[end-1] == '"') {
+			end--
+		}
+		start := end
+		for start > 0 && isIdentChar(line[start-1]) {
+			start--
+		}
+		name := line[start:end]
+		if _, known := nonCredentials[name]; known || name == "" {
+			continue
+		}
+		if IsCredentialField(name) {
+			// NOTE: Retain indentation so a mid-line header never looks like a line-start header.
+			for start > 0 && (line[start-1] == ' ' || line[start-1] == '\t') {
+				start--
+			}
+			return start
+		}
+		// NOTE: Bound the per-scan cache even for logs with unique field names.
+		if len(nonCredentials) < 64 {
+			nonCredentials[name] = struct{}{}
+		}
+	}
+	return -1
+}
+
+func scanRuns(text string, accepts func(byte) bool, visit func(int, int)) {
+	for i := 0; i < len(text); {
+		if !accepts(text[i]) {
+			i++
+			continue
+		}
+		start := i
+		i++
+		for i < len(text) && accepts(text[i]) {
+			i++
+		}
+		visit(start, i)
+	}
+}
+
+func scanConnectionStrings(text string, visit func(int, int)) {
+	for offset := 0; offset < len(text); {
+		i := strings.Index(text[offset:], "://")
+		if i < 0 {
+			return
+		}
+		prefix := text[offset : offset+i]
+		offset += i + len("://")
+		for _, scheme := range connectionSchemes {
+			if !strings.HasSuffix(prefix, scheme) {
+				continue
+			}
+			if value := reConnectionTail.FindString(text[offset:]); value != "" {
+				visit(offset-len("://")-len(scheme), offset+len(value))
+				offset += len(value)
+			}
+			break
+		}
+	}
+}
+
 func findAllHits(name, text string) ([]hit, error) {
 	candidates, err := betterleaksHits(name, text)
 	if err != nil {
 		return nil, err
 	}
+	addHit := func(start, end, priority int, cat string) {
+		candidates = append(candidates, hit{start: start, end: end, priority: priority, category: cat})
+	}
 	for _, loc := range reLiteral.FindAllStringIndex(text, -1) {
 		enc := text[loc[0]+len(TokenPrefix) : loc[1]-len(TokenSuffix)]
 		if raw, err := base64.RawURLEncoding.DecodeString(enc); err == nil && len(raw) >= aesSIVTagSize {
-			candidates = append(candidates, hit{start: loc[0], end: loc[1], priority: 130, category: catLITERAL})
+			addHit(loc[0], loc[1], 130, catLITERAL)
 		}
 	}
 
-	addRegexHits := func(re *regexp.Regexp, priority int, cat string, group int, boundary func(start, end int) bool) {
-		if group == 0 {
-			for _, loc := range re.FindAllStringIndex(text, -1) {
-				if boundary != nil && !boundary(loc[0], loc[1]) {
-					continue
-				}
-				seg := text[loc[0]:loc[1]]
-				if _, skip := defaultAllowlist[seg]; skip {
-					continue
-				}
-				candidates = append(candidates, hit{start: loc[0], end: loc[1], priority: priority, category: cat})
-			}
-			return
-		}
-		for _, sub := range re.FindAllStringSubmatchIndex(text, -1) {
+	addCaptures := func(re *regexp.Regexp, priority int, cat string, start, end int) {
+		for _, sub := range re.FindAllStringSubmatchIndex(text[start:end], -1) {
 			// NOTE: Quoted and unquoted credentials use separate capture groups.
-			i := group * 2
+			i := 2
 			for sub[i] < 0 {
 				i += 2
 			}
-			s, e := sub[i], sub[i+1]
-			if boundary != nil && !boundary(s, e) {
-				continue
-			}
-			candidates = append(candidates, hit{start: s, end: e, priority: priority, category: cat})
+			addHit(start+sub[i], start+sub[i+1], priority, cat)
 		}
 	}
 
@@ -435,7 +504,7 @@ func findAllHits(name, text string) ([]hit, error) {
 				e := s + len(w)
 				if isWordBoundary(text, s, e) {
 					if _, skip := defaultAllowlist[w]; !skip {
-						candidates = append(candidates, hit{start: s, end: e, priority: priority, category: cat})
+						addHit(s, e, priority, cat)
 					}
 				}
 				offset = e
@@ -443,63 +512,112 @@ func findAllHits(name, text string) ([]hit, error) {
 		}
 	}
 
-	// NOTE: Skip the expensive assignment patterns on prose without a separator or CLI flag.
 	if strings.ContainsAny(text, ":=") || strings.Contains(text, "--") {
-		addRegexHits(reCompoundAssignment, 124, catPASSWORD, 1, nil)
-		addRegexHits(reCredentialURL, 123, catPASSWORD, 1, nil)
-		addRegexHits(reCredentialAssignment, 104, catPASSWORD, 1, nil)
+		nonCredentials := make(map[string]struct{})
+		start := 0
+		for line := range strings.Lines(text) {
+			end := start + len(line)
+			if offset := firstCredentialOffset(line, nonCredentials); offset >= 0 {
+				// NOTE: assignmentStart consumes the byte preceding the key, including a newline.
+				from := max(0, start+offset-1)
+				addCaptures(reCompoundAssignment, 124, catPASSWORD, from, end)
+				addCaptures(reCredentialURL, 123, catPASSWORD, from, end)
+				addCaptures(reCredentialAssignment, 104, catPASSWORD, from, end)
+			}
+			start = end
+		}
 	}
-	addRegexHits(reCommandCredential, 122, catPASSWORD, 1, nil)
-	addRegexHits(rePEM, 120, catPEM, 0, nil)
+	if strings.Contains(text, "curl") || strings.Contains(text, "redis-cli") {
+		addCaptures(reCommandCredential, 122, catPASSWORD, 0, len(text))
+	}
+	for _, loc := range rePEM.FindAllStringIndex(text, -1) {
+		addHit(loc[0], loc[1], 120, catPEM)
+	}
 	addDictHits(tzWords, 115, catTZ)
 	addDictHits(localeWords, 110, catLOCALE)
-	addRegexHits(reCONNSTR, 105, catCONNSTR, 0, nil)
-	for _, match := range reQueryValue.FindAllStringSubmatchIndex(text, -1) {
-		name, err := url.QueryUnescape(text[match[2]:match[3]])
-		if err == nil && IsCredentialQueryParam(name) {
-			candidates = append(candidates, hit{start: match[4], end: match[5], priority: 105, category: catPASSWORD})
+	scanConnectionStrings(text, func(s, e int) { addHit(s, e, 105, catCONNSTR) })
+	if strings.Contains(text, "@") && strings.Contains(text, "://") {
+		addCaptures(reURLUser, 103, catPASSWORD, 0, len(text))
+	}
+	if strings.ContainsAny(text, "?&") {
+		for _, match := range reQueryValue.FindAllStringSubmatchIndex(text, -1) {
+			name, err := url.QueryUnescape(text[match[2]:match[3]])
+			if err == nil && IsCredentialQueryParam(name) {
+				addHit(match[4], match[5], 105, catPASSWORD)
+			}
 		}
 	}
-	addRegexHits(reAPIKEY, 100, catAPIKEY, 0, func(s, e int) bool {
-		return (s == 0 || !isIdentChar(text[s-1])) && (e == len(text) || !isIdentChar(text[e]))
-	})
-	addRegexHits(reJWT, 95, catTOKEN, 0, func(s, e int) bool {
-		return (s == 0 || !isIdentChar(text[s-1])) && (e == len(text) || !isIdentChar(text[e]))
-	})
-	addRegexHits(reURLUser, 103, catPASSWORD, 1, nil)
-	addRegexHits(reSSHKey, 102, catPEM, 1, nil)
-	addRegexHits(reBasic, 95, catTOKEN, 1, func(s, e int) bool {
-		decoded, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(text[s:e], "="))
-		return err == nil && strings.Contains(string(decoded), ":")
-	})
-	addRegexHits(reBearer, 95, catTOKEN, 1, nil)
-	addRegexHits(reIDCard, 85, catIDCARD, 0, func(s, e int) bool {
-		return (s == 0 || !isDigit(text[s-1])) && (e == len(text) || !isDigit(text[e]))
-	})
-	addRegexHits(rePhone, 82, catPHONE, 0, func(s, e int) bool {
-		return (s == 0 || !isDigit(text[s-1])) && (e == len(text) || !isDigit(text[e]))
-	})
-	addRegexHits(reIPv4, 70, catIP, 0, func(s, e int) bool {
-		if s > 0 && (isDigit(text[s-1]) || text[s-1] == '.') {
-			return false
+	for _, loc := range reJWT.FindAllStringIndex(text, -1) {
+		s, e := loc[0], loc[1]
+		if (s == 0 || !isIdentChar(text[s-1])) && (e == len(text) || !isIdentChar(text[e])) {
+			addHit(s, e, 95, catTOKEN)
 		}
-		if e < len(text) && (isDigit(text[e]) || text[e] == '.') {
-			return false
+	}
+	if strings.Contains(text, "ssh-") || strings.Contains(text, "ecdsa-") {
+		addCaptures(reSSHKey, 102, catPEM, 0, len(text))
+	}
+	if strings.ContainsAny(text, "bB") {
+		for _, match := range reBasic.FindAllStringSubmatchIndex(text, -1) {
+			s, e := match[2], match[3]
+			decoded, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(text[s:e], "="))
+			if err == nil && strings.Contains(string(decoded), ":") {
+				addHit(s, e, 95, catTOKEN)
+			}
 		}
-		return true
-	})
-	addRegexHits(reIPv6, 70, catIP, 0, func(s, e int) bool {
-		if s > 0 && (isHexOrColon(text[s-1])) {
-			return false
-		}
-		if e < len(text) && (isHexOrColon(text[e])) {
-			return false
-		}
-		return true
-	})
+		addCaptures(reBearer, 95, catTOKEN, 0, len(text))
+	}
 
+	scanBoundedTokens(text, addHit)
+	return mergeHits(candidates), nil
+}
+
+func scanBoundedTokens(text string, addHit func(start, end, priority int, cat string)) {
+	// NOTE: A partial match inside a longer run would fail the boundary checks.
+	addWhole := func(re *regexp.Regexp, s, e, priority int, cat string) {
+		if loc := re.FindStringIndex(text[s:e]); loc != nil && loc[0] == 0 && loc[1] == e-s {
+			if _, skip := defaultAllowlist[text[s:e]]; !skip {
+				addHit(s, e, priority, cat)
+			}
+		}
+	}
+	scanRuns(text, isIdentChar, func(s, e int) {
+		// NOTE: Slack's five-byte prefix plus ten characters is the shortest local API key.
+		if e-s >= 15 {
+			addWhole(reAPIKEY, s, e, 100, catAPIKEY)
+		}
+	})
+	scanRuns(text, isDigit, func(s, e int) {
+		switch e - s {
+		case 11:
+			if rePhone.MatchString(text[s:e]) {
+				addHit(s, e, 82, catPHONE)
+			}
+		case 17, 18:
+			end := s + 18
+			if end <= len(text) && (end == len(text) || !isDigit(text[end])) && reIDCard.MatchString(text[s:end]) {
+				addHit(s, end, 85, catIDCARD)
+			}
+		}
+	})
+	if strings.Contains(text, ".") {
+		scanRuns(text, func(b byte) bool { return isDigit(b) || b == '.' }, func(s, e int) {
+			if e-s >= 7 && e-s <= 15 && strings.Count(text[s:e], ".") == 3 {
+				addWhole(reIPv4, s, e, 70, catIP)
+			}
+		})
+	}
+	if strings.Contains(text, ":") {
+		scanRuns(text, isHexOrColon, func(s, e int) {
+			if e-s >= 3 && e-s <= 39 && (strings.Contains(text[s:e], "::") || strings.Count(text[s:e], ":") == 7) {
+				addWhole(reIPv6, s, e, 70, catIP)
+			}
+		})
+	}
+}
+
+func mergeHits(candidates []hit) []hit {
 	if len(candidates) == 0 {
-		return nil, nil
+		return nil
 	}
 
 	// NOTE: A query token inside a webhook URL must not leave the URL's secret path exposed.
@@ -523,7 +641,7 @@ func findAllHits(name, text string) ([]hit, error) {
 			last.category = catLITERAL
 		}
 	}
-	return accepted, nil
+	return accepted
 }
 
 func isAllDigits(s string) bool {

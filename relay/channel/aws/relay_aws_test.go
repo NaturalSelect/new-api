@@ -56,6 +56,15 @@ func TestDoAwsClientRequest_AppliesRuntimeHeaderOverrideToAnthropicBeta(t *testi
 	require.Equal(t, []any{"computer-use-2025-01-24"}, values)
 }
 
+func TestBedrockPreservesToolInputNumbers(t *testing.T) {
+	body := bytes.NewBufferString(`{"messages":[{"role":"assistant","content":[{"type":"tool_use","input":{"row":9007199254740993}}]}]}`)
+	req, err := formatRequest(body, nil)
+	require.NoError(t, err)
+	encoded, err := common.Marshal(req)
+	require.NoError(t, err)
+	require.Contains(t, string(encoded), `"row":9007199254740993`)
+}
+
 func TestServiceTierCapturesFinalBedrockBody(t *testing.T) {
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)

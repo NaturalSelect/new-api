@@ -37,6 +37,7 @@ type GeneralOpenAIRequest struct {
 	MaxTokens           *uint             `json:"max_tokens,omitempty"`
 	MaxCompletionTokens *uint             `json:"max_completion_tokens,omitempty"`
 	ReasoningEffort     string            `json:"reasoning_effort,omitempty"`
+	IncludeReasoning    *bool             `json:"include_reasoning,omitempty"`
 	Verbosity           json.RawMessage   `json:"verbosity,omitempty"` // gpt-5
 	Temperature         *float64          `json:"temperature,omitempty"`
 	TopP                *float64          `json:"top_p,omitempty"`
@@ -229,19 +230,23 @@ func (r *GeneralOpenAIRequest) GetSystemRoleName() string {
 const CustomType = "custom"
 
 type ToolCallRequest struct {
-	ID       string          `json:"id,omitempty"`
-	Type     string          `json:"type"`
-	Function FunctionRequest `json:"function,omitempty"`
-	Custom   json.RawMessage `json:"custom,omitempty"`
+	ID           string          `json:"id,omitempty"`
+	Type         string          `json:"type"`
+	Function     FunctionRequest `json:"function,omitempty"`
+	Strict       *bool           `json:"strict,omitempty"`
+	CacheControl json.RawMessage `json:"cache_control,omitempty"`
+	Custom       json.RawMessage `json:"custom,omitempty"`
 	// ExtraContent carries provider extensions such as Gemini's google.thought_signature.
 	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 }
 
 type FunctionRequest struct {
-	Description string `json:"description,omitempty"`
-	Name        string `json:"name"`
-	Parameters  any    `json:"parameters,omitempty"`
-	Arguments   string `json:"arguments,omitempty"`
+	Description  string          `json:"description,omitempty"`
+	Name         string          `json:"name"`
+	Parameters   any             `json:"parameters,omitempty"`
+	Arguments    string          `json:"arguments,omitempty"`
+	Strict       *bool           `json:"strict,omitempty"`
+	CacheControl json.RawMessage `json:"cache_control,omitempty"`
 }
 
 type StreamOptions struct {
@@ -279,14 +284,15 @@ func (r *GeneralOpenAIRequest) ParseInput() []string {
 }
 
 type Message struct {
-	Role             string          `json:"role"`
-	Content          any             `json:"content"`
-	Name             *string         `json:"name,omitempty"`
-	Prefix           *bool           `json:"prefix,omitempty"`
-	ReasoningContent *string         `json:"reasoning_content,omitempty"`
-	Reasoning        *string         `json:"reasoning,omitempty"`
+	Role             string           `json:"role"`
+	Content          any              `json:"content"`
+	Name             *string          `json:"name,omitempty"`
+	Prefix           *bool            `json:"prefix,omitempty"`
+	ReasoningContent *string          `json:"reasoning_content,omitempty"`
+	Reasoning        *string          `json:"reasoning,omitempty"`
 	ToolCalls        json.RawMessage  `json:"tool_calls,omitempty"`
 	ToolCallId       string           `json:"tool_call_id,omitempty"`
+	CacheControl     json.RawMessage  `json:"cache_control,omitempty"`
 	Annotations      []ChatAnnotation `json:"annotations,omitempty"`
 	// ExtraContent carries provider extensions such as Gemini's google.thought_signature.
 	ExtraContent  json.RawMessage `json:"extra_content,omitempty"`
@@ -583,6 +589,10 @@ func (m *Message) ParseContent() []MediaContent {
 			continue
 		}
 
+		if text, ok := contentItemAny.(string); ok && m.Role == "tool" {
+			contentList = append(contentList, MediaContent{Type: ContentTypeText, Text: text})
+			continue
+		}
 		contentItem, ok := contentItemAny.(map[string]any)
 		if !ok {
 			continue
@@ -592,6 +602,7 @@ func (m *Message) ParseContent() []MediaContent {
 			continue
 		}
 
+		before := len(contentList)
 		switch contentType {
 		case ContentTypeText:
 			if text, ok := contentItem["text"].(string); ok {
@@ -650,9 +661,8 @@ func (m *Message) ParseContent() []MediaContent {
 						},
 					})
 				} else {
-					fileName, ok1 := fileData["filename"].(string)
-					fileDataStr, ok2 := fileData["file_data"].(string)
-					if ok1 && ok2 {
+					fileName, _ := fileData["filename"].(string)
+					if fileDataStr, ok := fileData["file_data"].(string); ok {
 						contentList = append(contentList, MediaContent{
 							Type: ContentTypeFile,
 							File: &MessageFile{
@@ -672,6 +682,9 @@ func (m *Message) ParseContent() []MediaContent {
 					},
 				})
 			}
+		}
+		if cache, ok := contentItem["cache_control"].(map[string]any); ok && len(contentList) > before {
+			contentList[before].CacheControl, _ = common.Marshal(cache)
 		}
 	}
 

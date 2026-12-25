@@ -151,7 +151,7 @@ func TestCanonicalClaudeModelNameAndMatch(t *testing.T) {
 	}
 }
 
-func TestAdaptiveAndOpus47ModelDetection(t *testing.T) {
+func TestClaudeAdaptiveModelDetection(t *testing.T) {
 	require.True(t, isClaudeAdaptiveThinkingModel("claude-opus-4-6"))
 	require.True(t, isClaudeAdaptiveThinkingModel("us.anthropic.claude-opus-4-6-v1:0"))
 	require.True(t, isClaudeAdaptiveThinkingModel("claude-sonnet-4-6"))
@@ -160,7 +160,11 @@ func TestAdaptiveAndOpus47ModelDetection(t *testing.T) {
 	require.False(t, isClaudeAdaptiveThinkingModel("claude-sonnet-4-5-20250929"))
 	require.False(t, isClaudeAdaptiveThinkingModel("claude-3-7-sonnet@20250219"))
 
-	require.True(t, isClaudeOpus47Model("claude-opus-4-7"))
-	require.True(t, isClaudeOpus47Model("us.anthropic.claude-opus-4-7-v1:0"))
-	require.False(t, isClaudeOpus47Model("claude-opus-4-6"))
+	require.True(t, isClaudeAdaptiveOnlyModel("claude-opus-4-7"))
+	require.True(t, isClaudeAdaptiveOnlyModel("us.anthropic.claude-opus-4-7-v1:0"))
+	require.False(t, isClaudeAdaptiveOnlyModel("claude-opus-4-6"))
+	for _, model := range []string{"claude-opus-4-7[1m]", "anthropic/claude-opus-4.8", "claude-opus-5-high", "claude-sonnet-5", "claude-fable-5-2"} {
+		require.True(t, isClaudeAdaptiveThinkingModel(model), model)
+		require.True(t, isClaudeAdaptiveOnlyModel(model), model)
+	}
 }

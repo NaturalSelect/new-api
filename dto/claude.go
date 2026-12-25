@@ -181,9 +181,11 @@ func (c *ClaudeMessage) ParseContent() ([]ClaudeMediaMessage, error) {
 }
 
 type Tool struct {
-	Name        string                 `json:"name"`
-	Description string                 `json:"description,omitempty"`
-	InputSchema map[string]interface{} `json:"input_schema"`
+	Name         string                 `json:"name"`
+	Description  string                 `json:"description,omitempty"`
+	InputSchema  map[string]interface{} `json:"input_schema"`
+	Strict       *bool                  `json:"strict,omitempty"`
+	CacheControl json.RawMessage        `json:"cache_control,omitempty"`
 }
 
 type InputSchema struct {
@@ -564,7 +566,12 @@ func (c *ClaudeResponse) GetClaudeError() *types.ClaudeError {
 	}
 }
 
+type ClaudeOutputTokenDetails struct {
+	ThinkingTokens *int `json:"thinking_tokens,omitempty"`
+}
+
 type ClaudeUsage struct {
+	OutputTokensDetails      *ClaudeOutputTokenDetails `json:"output_tokens_details,omitempty"`
 	Speed                    string                    `json:"speed,omitempty"`
 	ServiceTier              string                    `json:"service_tier,omitempty"`
 	InputTokens              int                       `json:"input_tokens"`

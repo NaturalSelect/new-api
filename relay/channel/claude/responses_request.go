@@ -78,7 +78,7 @@ func RequestResponses2ClaudeMessage(c *gin.Context, info *relaycommon.RelayInfo,
 		effort = req.Reasoning.Effort
 		summary = req.Reasoning.Summary
 	}
-	applyClaudeThinkingAndSampling(claudeReq, effort, summary, explicitMaxTokens)
+	applyClaudeThinkingAndSampling(claudeReq, effort, summary, 0, explicitMaxTokens)
 
 	builder := &claudeInputBuilder{
 		c:              c,
@@ -138,47 +138,43 @@ func isForcedClaudeToolChoice(toolChoice any) bool {
 	}
 }
 
-func applyClaudeThinkingAndSampling(claudeReq *dto.ClaudeRequest, effort, summary string, explicitMaxTokens bool) {
-	if claudeReq == nil {
-		return
-	}
-
+func applyClaudeThinkingAndSampling(claudeReq *dto.ClaudeRequest, effort, summary string, budgetOverride int, explicitMaxTokens bool) {
 	if baseModel, effortLevel, ok := reasoning.TrimEffortSuffix(claudeReq.Model); ok && effortLevel != "" && isClaudeAdaptiveThinkingModel(baseModel) {
 		claudeReq.Model = baseModel
 		applyClaudeAdaptiveEffort(claudeReq, effortLevel)
 	} else if model_setting.GetClaudeSettings().ThinkingAdapterEnabled && strings.HasSuffix(claudeReq.Model, "-thinking") {
 		trimmedModel := strings.TrimSuffix(claudeReq.Model, "-thinking")
-		if isClaudeOpus47Model(trimmedModel) {
-			claudeReq.Thinking = &dto.Thinking{Type: "adaptive", Display: "summarized"}
-			setClaudeOutputConfigField(claudeReq, "effort", "high")
+		if isClaudeAdaptiveOnlyModel(trimmedModel) {
+			applyClaudeAdaptiveEffort(claudeReq, "high")
 		} else {
-			if claudeReq.MaxTokens == nil || *claudeReq.MaxTokens < 1280 {
-				claudeReq.MaxTokens = common.GetPointer[uint](1280)
-			}
 			budget := int(float64(*claudeReq.MaxTokens) * model_setting.GetClaudeSettings().ThinkingAdapterBudgetTokensPercentage)
-			if budget < 1024 {
-				budget = 1024
-			}
-			claudeReq.Thinking = &dto.Thinking{
-				Type:         "enabled",
-				BudgetTokens: common.GetPointer(budget),
-			}
+			claudeReq.Thinking = &dto.Thinking{Type: "enabled", BudgetTokens: &budget}
 		}
 		if !model_setting.ShouldPreserveThinkingSuffix(claudeReq.Model) {
 			claudeReq.Model = trimmedModel
 		}
 	}
 
-	if normalizedEffort := strings.ToLower(strings.TrimSpace(effort)); normalizedEffort != "" {
-		applyClaudeReasoningEffort(claudeReq, normalizedEffort, explicitMaxTokens)
+	effort = strings.ToLower(strings.TrimSpace(effort))
+	if budgetOverride > 0 && effort != "none" {
+		if isClaudeAdaptiveOnlyModel(claudeReq.Model) {
+			applyClaudeAdaptiveEffort(claudeReq, claudeEffortForBudget(budgetOverride))
+		} else {
+			deleteClaudeOutputConfigField(claudeReq, "effort")
+			claudeReq.Thinking = &dto.Thinking{Type: "enabled", BudgetTokens: &budgetOverride}
+		}
+	} else if effort != "" {
+		applyClaudeReasoningEffort(claudeReq, effort)
 	}
 
-	applyClaudeThinkingSummary(claudeReq, summary, explicitMaxTokens)
+	applyClaudeThinkingSummary(claudeReq, summary)
 
 	// NOTE: Anthropic rejects thinking when tool_choice forces tool execution (any/tool).
 	if isClaudeThinkingActive(claudeReq) && isForcedClaudeToolChoice(claudeReq.ToolChoice) {
 		claudeReq.Thinking = nil
 		deleteClaudeOutputConfigField(claudeReq, "effort")
+	} else if claudeReq.Thinking != nil && claudeReq.Thinking.BudgetTokens != nil {
+		fitClaudeThinkingBudget(claudeReq, explicitMaxTokens)
 	}
 
 	normalizeClaudeSampling(claudeReq)
@@ -200,7 +196,7 @@ func applyClaudeAdaptiveEffort(claudeReq *dto.ClaudeRequest, effort string) {
 		setClaudeOutputConfigField(claudeReq, "effort", strings.ToLower(strings.TrimSpace(effort)))
 	case "xhigh":
 		mapped := "max"
-		if isClaudeOpus47Model(claudeReq.Model) {
+		if isClaudeAdaptiveOnlyModel(claudeReq.Model) {
 			mapped = "xhigh"
 		}
 		claudeReq.Thinking = &dto.Thinking{Type: "adaptive"}
@@ -208,7 +204,22 @@ func applyClaudeAdaptiveEffort(claudeReq *dto.ClaudeRequest, effort string) {
 	}
 }
 
-func applyClaudeReasoningEffort(claudeReq *dto.ClaudeRequest, effort string, explicitMaxTokens bool) {
+func claudeEffortForBudget(budget int) string {
+	switch {
+	case budget <= 1024:
+		return "low"
+	case budget <= 8192:
+		return "medium"
+	case budget <= 24576:
+		return "high"
+	case budget <= 32768:
+		return "xhigh"
+	default:
+		return "max"
+	}
+}
+
+func applyClaudeReasoningEffort(claudeReq *dto.ClaudeRequest, effort string) {
 	if isClaudeAdaptiveThinkingModel(claudeReq.Model) {
 		applyClaudeAdaptiveEffort(claudeReq, effort)
 		return
@@ -237,35 +248,28 @@ func applyClaudeReasoningEffort(claudeReq *dto.ClaudeRequest, effort string, exp
 		return
 	}
 
-	budget = fitClaudeThinkingBudget(claudeReq, budget, explicitMaxTokens)
-	claudeReq.Thinking = &dto.Thinking{
-		Type:         "enabled",
-		BudgetTokens: common.GetPointer(budget),
-	}
+	claudeReq.Thinking = &dto.Thinking{Type: "enabled", BudgetTokens: &budget}
 }
 
-func fitClaudeThinkingBudget(claudeReq *dto.ClaudeRequest, budget int, explicitMaxTokens bool) int {
-	if budget < 1024 {
-		budget = 1024
-	}
-	if claudeReq.MaxTokens == nil || *claudeReq.MaxTokens == 0 {
-		claudeReq.MaxTokens = common.GetPointer(uint(budget + 1024))
-		return budget
-	}
-	if *claudeReq.MaxTokens <= uint(budget) {
-		if !explicitMaxTokens {
-			claudeReq.MaxTokens = common.GetPointer(uint(budget + 1024))
-		} else if *claudeReq.MaxTokens > 1024 {
-			budget = int(*claudeReq.MaxTokens) - 1
-		} else {
-			claudeReq.MaxTokens = common.GetPointer[uint](1280)
-			budget = 1024
+func fitClaudeThinkingBudget(claudeReq *dto.ClaudeRequest, explicitMaxTokens bool) {
+	const minimum = 1024
+	limit := *claudeReq.MaxTokens
+	budget := max(minimum, *claudeReq.Thinking.BudgetTokens)
+	if uint(budget) >= limit {
+		switch {
+		case !explicitMaxTokens:
+			claudeReq.MaxTokens = common.GetPointer(uint(budget) + minimum)
+		case limit <= minimum:
+			claudeReq.Thinking = &dto.Thinking{Type: "disabled"}
+			return
+		default:
+			budget = int(limit - 1)
 		}
 	}
-	return budget
+	claudeReq.Thinking.BudgetTokens = &budget
 }
 
-func applyClaudeThinkingSummary(claudeReq *dto.ClaudeRequest, summary string, explicitMaxTokens bool) {
+func applyClaudeThinkingSummary(claudeReq *dto.ClaudeRequest, summary string) {
 	var display string
 	enableSummary := false
 	switch strings.ToLower(strings.TrimSpace(summary)) {
@@ -280,11 +284,7 @@ func applyClaudeThinkingSummary(claudeReq *dto.ClaudeRequest, summary string, ex
 		if isClaudeAdaptiveThinkingModel(claudeReq.Model) {
 			claudeReq.Thinking = &dto.Thinking{Type: "adaptive"}
 		} else {
-			budget := fitClaudeThinkingBudget(claudeReq, 2048, explicitMaxTokens)
-			claudeReq.Thinking = &dto.Thinking{
-				Type:         "enabled",
-				BudgetTokens: common.GetPointer(budget),
-			}
+			claudeReq.Thinking = &dto.Thinking{Type: "enabled", BudgetTokens: common.GetPointer(2048)}
 		}
 	}
 
@@ -293,13 +293,13 @@ func applyClaudeThinkingSummary(claudeReq *dto.ClaudeRequest, summary string, ex
 	}
 	if display != "" {
 		claudeReq.Thinking.Display = display
-	} else if isClaudeOpus47Model(claudeReq.Model) && claudeReq.Thinking.Display == "" {
+	} else if isClaudeAdaptiveOnlyModel(claudeReq.Model) && claudeReq.Thinking.Display == "" {
 		claudeReq.Thinking.Display = "summarized"
 	}
 }
 
 func normalizeClaudeSampling(claudeReq *dto.ClaudeRequest) {
-	if isClaudeOpus47Model(claudeReq.Model) {
+	if isClaudeAdaptiveOnlyModel(claudeReq.Model) {
 		claudeReq.Temperature = nil
 		claudeReq.TopP = nil
 		claudeReq.TopK = nil
@@ -311,6 +311,8 @@ func normalizeClaudeSampling(claudeReq *dto.ClaudeRequest) {
 		if claudeReq.Temperature != nil && *claudeReq.Temperature != 1.0 {
 			claudeReq.Temperature = nil
 		}
+	} else if claudeReq.Temperature != nil {
+		claudeReq.TopP = nil
 	}
 }
 
@@ -457,7 +459,7 @@ func (b *claudeInputBuilder) addItem(item map[string]any) error {
 		args, _ := common.Marshal(map[string]any{openaicompat.CustomToolInputKey: responsesAsString(item["input"])})
 		b.addToolCall(extractResponsesCallID(item), responsesAsString(item["name"]), string(args))
 	case "function_call_output", "custom_tool_call_output":
-		b.addToolOutput(extractResponsesCallID(item), extractResponsesOutputText(item["output"]))
+		b.addToolOutput(extractResponsesCallID(item), extractResponsesOutputText(item["output"]), nil)
 	}
 	return nil
 }
@@ -521,7 +523,7 @@ func (b *claudeInputBuilder) addToolCall(callID, name, arguments string) {
 	b.callIDs[callID] = struct{}{}
 
 	inputObj := make(map[string]any)
-	if arguments != "" && (common.UnmarshalJsonStr(arguments, &inputObj) != nil || inputObj == nil) {
+	if arguments != "" && (common.DecodeJsonUseNumber(strings.NewReader(arguments), &inputObj) != nil || inputObj == nil) {
 		inputObj = map[string]any{}
 	}
 	b.switchRole("assistant")
@@ -533,20 +535,22 @@ func (b *claudeInputBuilder) addToolCall(callID, name, arguments string) {
 	})
 }
 
-func (b *claudeInputBuilder) addToolOutput(callID string, output any) {
+func (b *claudeInputBuilder) addToolOutput(callID string, output any, cache json.RawMessage) {
 	b.switchRole("user")
 	if _, paired := b.callIDs[callID]; paired && callID != "" {
 		b.pendingBlocks = append(b.pendingBlocks, dto.ClaudeMediaMessage{
-			Type:      "tool_result",
-			ToolUseId: callID,
-			Content:   output,
+			Type:         "tool_result",
+			ToolUseId:    callID,
+			Content:      output,
+			CacheControl: cache,
 		})
 		return
 	}
 	// NOTE: An unpaired tool_result is rejected upstream, so preserve its text in the user turn.
 	b.pendingBlocks = append(b.pendingBlocks, dto.ClaudeMediaMessage{
-		Type: "text",
-		Text: common.GetPointer("[tool_output_missing_call] " + extractResponsesOutputText(output)),
+		Type:         "text",
+		Text:         common.GetPointer("[tool_output_missing_call] " + extractResponsesOutputText(output)),
+		CacheControl: cache,
 	})
 }
 

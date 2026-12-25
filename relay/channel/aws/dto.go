@@ -33,7 +33,7 @@ type AwsClaudeRequest struct {
 
 func formatRequest(requestBody io.Reader, requestHeader http.Header) (*AwsClaudeRequest, error) {
 	var awsClaudeRequest AwsClaudeRequest
-	err := common.DecodeJson(requestBody, &awsClaudeRequest)
+	err := common.DecodeJsonUseNumber(requestBody, &awsClaudeRequest)
 	if err != nil {
 		return nil, err
 	}

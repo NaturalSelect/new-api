@@ -189,13 +189,25 @@ func claudeModelsMatch(sigModel, targetModel string) bool {
 	return a != "" && a == b
 }
 
-func isClaudeAdaptiveThinkingModel(model string) bool {
-	canonical := canonicalClaudeModelName(model)
-	return strings.HasPrefix(canonical, "claude-opus-4-6") ||
-		strings.HasPrefix(canonical, "claude-opus-4-7") ||
-		strings.HasPrefix(canonical, "claude-sonnet-4-6")
+func claudeThinkingSupport(model string) (adaptive, adaptiveOnly bool) {
+	model, _, _ = strings.Cut(model, "[")
+	name := strings.ReplaceAll(canonicalClaudeModelName(model), ".", "-")
+	switch name {
+	case "claude-opus-4-6", "claude-sonnet-4-6":
+		return true, false
+	case "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-opus-5-5", "claude-sonnet-5",
+		"claude-fable-5", "claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-2":
+		return true, true
+	}
+	return false, false
 }
 
-func isClaudeOpus47Model(model string) bool {
-	return strings.HasPrefix(canonicalClaudeModelName(model), "claude-opus-4-7")
+func isClaudeAdaptiveThinkingModel(model string) bool {
+	adaptive, _ := claudeThinkingSupport(model)
+	return adaptive
+}
+
+func isClaudeAdaptiveOnlyModel(model string) bool {
+	_, adaptiveOnly := claudeThinkingSupport(model)
+	return adaptiveOnly
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -384,6 +385,56 @@ func TestRequestOpenAI2ClaudeMessage_ConvertsTextFileContentToText(t *testing.T)
 	require.Equal(t, "alpha\nbeta", *content[0].Text)
 }
 
+func TestChatClaudeContentAndStop(t *testing.T) {
+	var req dto.GeneralOpenAIRequest
+	require.NoError(t, common.UnmarshalJsonStr(`{"stop":["end",null,42,"","\n"],"messages":[{"role":"user","content":[
+		{"type":"file","file":{"filename":"brief.pdf","file_data":"data:application/pdf;base64,JVBERi0xLjQK"}},
+		{"type":"file","file":{"file_data":"data:application/pdf;base64,JVBERi0xLjQK"}},
+		{"type":"input_audio","input_audio":{"data":"AAAA","format":"wav"}},
+		{"type":"text","text":"summarize"}]}]}`, &req))
+	out, err := RequestOpenAI2ClaudeMessage(nil, req)
+	require.NoError(t, err)
+	require.Equal(t, []string{"end", "\n"}, out.StopSequences)
+	blocks := out.Messages[0].Content.([]dto.ClaudeMediaMessage)
+	require.Len(t, blocks, 3)
+	for _, block := range blocks[:2] {
+		require.Equal(t, "document", block.Type)
+		require.Equal(t, "JVBERi0xLjQK", block.Source.Data)
+	}
+	require.Equal(t, "summarize", blocks[2].GetText())
+}
+
+func TestChatClaudeRejectsUnsupportedOnlyTurn(t *testing.T) {
+	for _, part := range []string{
+		`{"type":"file","file":{"file_id":"f1"}}`,
+		`{"type":"input_audio","input_audio":{"data":"AAAA","format":"wav"}}`,
+	} {
+		var req dto.GeneralOpenAIRequest
+		require.NoError(t, common.UnmarshalJsonStr(`{"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"what?"},{"role":"user","content":[`+part+`]}]}`, &req))
+		_, err := RequestOpenAI2ClaudeMessage(nil, req)
+		require.ErrorContains(t, err, "unsupported content part")
+	}
+}
+
+func TestChatClaudeCacheControlAndToolMedia(t *testing.T) {
+	var req dto.GeneralOpenAIRequest
+	require.NoError(t, common.UnmarshalJsonStr(`{
+		"tools":[{"type":"function","function":{"name":"show","cache_control":{"type":"ephemeral"}}}],
+		"messages":[
+		{"role":"system","content":[{"type":"text","text":"prefix","cache_control":{"type":"ephemeral","ttl":"1h"}}],"cache_control":{"type":"ephemeral"}},
+		{"role":"user","content":"hi","cache_control":{"type":"ephemeral"}},
+		{"role":"assistant","tool_calls":[{"type":"function","id":"a","function":{"name":"show","arguments":"{}"}}]},
+		{"role":"tool","tool_call_id":"a","content":[{"type":"text","text":"ok","cache_control":{"type":"ephemeral"}},{"type":"image_url","image_url":{"url":"data:image/png;base64,aGk="}}]}]}`, &req))
+	out, err := RequestOpenAI2ClaudeMessage(nil, req)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type":"ephemeral","ttl":"1h"}`, string(out.ParseSystem()[0].CacheControl))
+	require.JSONEq(t, `{"type":"ephemeral"}`, string(out.Tools.([]any)[0].(*dto.Tool).CacheControl))
+	require.JSONEq(t, `{"type":"ephemeral"}`, string(out.Messages[0].Content.([]dto.ClaudeMediaMessage)[0].CacheControl))
+	body, err := common.Marshal(out.Messages[2].Content)
+	require.NoError(t, err)
+	require.JSONEq(t, `[{"type":"tool_result","tool_use_id":"a","cache_control":{"type":"ephemeral"},"content":[{"type":"text","text":"ok"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"aGk="}}]}]`, string(body))
+}
+
 func TestChatClaudeMessages(t *testing.T) {
 	var req dto.GeneralOpenAIRequest
 	require.NoError(t, common.UnmarshalJsonStr(`{"messages":[
@@ -535,7 +586,84 @@ func TestRequestOpenAI2ClaudeMessageServiceTier(t *testing.T) {
 	require.Equal(t, "standard_only", out.ServiceTier)
 }
 
+func TestChatClaudeThinkingConstraints(t *testing.T) {
+	for _, tc := range []struct {
+		name, fields string
+		wantMax      uint
+		wantThinking *dto.Thinking
+		wantEffort   string
+	}{
+		{"forced tool overrides budget", `"model":"claude-sonnet-4-5","max_tokens":2048,"reasoning":{"max_tokens":4096},"tool_choice":"required","tools":[{"type":"function","function":{"name":"read"}}]`, 2048, nil, ""},
+		{"named tool overrides effort and budget", `"model":"claude-opus-4-8-high","max_tokens":2048,"reasoning":{"max_tokens":4096},"tool_choice":{"type":"function","name":"read"},"tools":[{"type":"function","function":{"name":"read"}}]`, 2048, nil, ""},
+		{"explicit budget clamped", `"model":"claude-sonnet-4-5","max_tokens":2048,"reasoning":{"max_tokens":4096}`, 2048, &dto.Thinking{Type: "enabled", BudgetTokens: common.GetPointer(2047)}, ""},
+		{"small completion limit", `"model":"claude-sonnet-4-5","max_completion_tokens":256,"reasoning_effort":"high"`, 256, &dto.Thinking{Type: "disabled"}, ""},
+		{"small limit with suffix", `"model":"claude-sonnet-4-5-thinking","max_tokens":1024`, 1024, &dto.Thinking{Type: "disabled"}, ""},
+		{"exclude summary", `"model":"claude-opus-4-7","max_tokens":2048,"reasoning_effort":"high","reasoning":{"exclude":true}`, 2048, &dto.Thinking{Type: "adaptive", Display: "omitted"}, "high"},
+		{"adaptive effort", `"model":"claude-opus-4-8","max_tokens":2048,"reasoning_effort":"xhigh"`, 2048, &dto.Thinking{Type: "adaptive", Display: "summarized"}, "xhigh"},
+		{"adaptive budget", `"model":"claude-opus-4-8","max_tokens":2048,"reasoning":{"max_tokens":4096}`, 2048, &dto.Thinking{Type: "adaptive", Display: "summarized"}, "medium"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var req dto.GeneralOpenAIRequest
+			require.NoError(t, common.UnmarshalJsonStr(`{"messages":[{"role":"user","content":"hi"}],`+tc.fields+`}`, &req))
+			out, err := RequestOpenAI2ClaudeMessage(nil, req)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantMax, *out.MaxTokens)
+			require.Equal(t, tc.wantThinking, out.Thinking)
+			require.Equal(t, tc.wantEffort, out.GetEfforts())
+		})
+	}
+}
+
+func TestChatClaudeFinishAndThinkingUsage(t *testing.T) {
+	const model = "claude-sonnet-4-6"
+	for _, tc := range []struct{ reason, want string }{
+		{"model_context_window_exceeded", "length"}, {"sensitive", "content_filter"}, {"pause_turn", "stop"},
+	} {
+		for _, stream := range []bool{false, true} {
+			c, rec := newClaudeResponsesTestCtx(t, model)
+			info := newClaudeResponsesTestInfo(model, nil)
+			info.RelayFormat, info.IsStream, info.ShouldIncludeUsage = types.RelayFormatOpenAI, stream, true
+			const usage = `{"input_tokens":12,"output_tokens":38,"output_tokens_details":{"thinking_tokens":23}}`
+			resp := claudeHTTPJSONResponse(`{"type":"message","stop_reason":"` + tc.reason + `","usage":` + usage + `}`)
+			if stream {
+				resp = claudeHTTPSSEResponse(`{"type":"message_start","message":{"id":"m","model":"`+model+`","usage":{"input_tokens":12}}}`,
+					`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"signed"}}`,
+					`{"type":"message_delta","delta":{"stop_reason":"`+tc.reason+`"},"usage":`+usage+`}`, `{"type":"message_stop"}`)
+			}
+			_, apiErr := (&Adaptor{}).DoResponse(c, resp, info)
+			require.Nil(t, apiErr)
+			body := rec.Body.String()
+			require.Contains(t, body, `"finish_reason":"`+tc.want+`"`)
+			require.NotContains(t, body, `"reasoning_content"`)
+			require.Contains(t, body, `"reasoning_tokens":23`)
+			require.Contains(t, body, `"completion_tokens":38`)
+			require.Contains(t, body, `"total_tokens":50`)
+		}
+	}
+}
+
+func TestChatClaudeThinkingUsageMergesOnlyReportedCounts(t *testing.T) {
+	state := &ClaudeResponseInfo{}
+	for i, event := range []string{
+		`{"type":"message_start","message":{"usage":{"output_tokens_details":{"thinking_tokens":3}}}}`,
+		`{"type":"message_delta","usage":{"output_tokens":8}}`,
+		`{"type":"message_delta","usage":{"output_tokens_details":{"thinking_tokens":0}}}`,
+	} {
+		var response dto.ClaudeResponse
+		require.NoError(t, common.UnmarshalJsonStr(event, &response))
+		FormatClaudeResponseInfo(&response, nil, state)
+		require.Equal(t, []int{3, 3, 0}[i], state.Usage.CompletionTokenDetails.ReasoningTokens)
+	}
+}
+
 func TestRequestOpenAI2ClaudeMessage_ThinkingAndSampling(t *testing.T) {
+	t.Run("preserves zero temperature without conflicting top_p", func(t *testing.T) {
+		req := dto.GeneralOpenAIRequest{Model: "claude-sonnet-4-5", Messages: []dto.Message{{Role: "user", Content: "hi"}}, Temperature: common.GetPointer(0.0), TopP: common.GetPointer(0.9)}
+		out, err := RequestOpenAI2ClaudeMessage(nil, req)
+		require.NoError(t, err)
+		require.Equal(t, req.Temperature, out.Temperature)
+		require.Nil(t, out.TopP)
+	})
 	t.Run("opus 4.7 with reasoning_effort keeps adaptive thinking and clears sampling", func(t *testing.T) {
 		req := dto.GeneralOpenAIRequest{
 			Model:           "claude-opus-4-7",

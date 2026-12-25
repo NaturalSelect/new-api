@@ -8,18 +8,14 @@ import (
 
 func ClaudeStopReasonToOpenAIFinishReason(stopReason string) string {
 	switch strings.ToLower(stopReason) {
-	case "stop_sequence":
-		return "stop"
-	case "end_turn":
-		return "stop"
-	case "max_tokens":
+	case "max_tokens", "model_context_window_exceeded", "length":
 		return "length"
-	case "tool_use":
+	case "tool_use", "tool_calls":
 		return "tool_calls"
-	case "refusal":
+	case "refusal", "sensitive", "content_filter":
 		return constant.FinishReasonContentFilter
 	default:
-		return stopReason
+		return "stop"
 	}
 }
 

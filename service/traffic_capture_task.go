@@ -76,13 +76,13 @@ var toolCaptureURL = regexp.MustCompile(`(?i)https?://[^\s<>"']+`)
 
 func MaskDeepSeekToolCapture(record *trafficcapture.Record, limit int64) {
 	masker, initErr := NewTokenMasker(record.TokenId)
-	maskText := func(text string) (string, bool, error) {
+	maskField := func(name, text string) (string, bool, error) {
 		original := text
 		// NOTE: An upstream error can embed the requested URL in a longer message.
 		if strings.Contains(text, "://") {
 			text = toolCaptureURL.ReplaceAllStringFunc(text, trafficcapture.MaskRawURL)
 		}
-		masked, changed, err := masker.MaskText(text)
+		masked, changed, err := masker.MaskField(name, text)
 		return masked, changed || original != text, err
 	}
 	maskBody := func(body *trafficcapture.CapturedBody) {
@@ -92,7 +92,7 @@ func MaskDeepSeekToolCapture(record *trafficcapture.Record, limit int64) {
 		if initErr != nil || body.Truncated || body.Encoding != trafficcapture.EncodingText || len(raw) > maxMaskingBodyBytes {
 			return
 		}
-		masked, _, maskErr := transformJSONStrings([]byte(raw), maskText)
+		masked, _, maskErr := transformJSONStrings([]byte(raw), maskField)
 		if maskErr != nil {
 			return
 		}

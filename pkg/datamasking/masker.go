@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -80,18 +81,46 @@ var (
 	}
 )
 
+const (
+	credentialPrefix   = `(?:[a-z0-9]+[-_])*`
+	compoundCredential = `(?:(?:proxy[-_]?)?authorization|(?:set[-_]?)?cookie|dsn|connection[-_]?string)`
+	credentialURL      = `(?:database|redis|webhook|presigned)[-_]?url`
+	credentialName     = `(?:` + credentialPrefix + `(?:` + compoundCredential + `|` + credentialURL + `|` +
+		`[a-z0-9]*(?:password|passwd|pwd|secret)|ak|sk|access[-_]?key(?:[-_]?(?:id|secret))?|` +
+		`(?:api|secret(?:[-_]?access)?|private|signing|encryption|master)[-_]?key|` +
+		`(?:access|auth|session|refresh|id|security|sts|bot|service[-_]?account)[-_]?token|` +
+		`session[-_]?id|kube[-_]?config|client[-_]?key[-_]?data)|signature|x[-_]?(?:amz|goog)[-_]?(?:signature|credential))`
+	assignmentStart = `(?:^|[^a-z0-9_?&-]|--)`
+	assignmentSep   = `["']?[ \t]*[:=][ \t]*`
+	quotedValue     = `"((?:\\.|[^"\\\r\n])+)"|'((?:\\.|[^'\\\r\n])+)'`
+	commandValue    = `(?:` + quotedValue + `|([^\s"';&|]+))`
+)
+
 var (
-	rePEM      = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----`)
-	reCONNSTR  = regexp.MustCompile(`(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver)://[^\s"'` + "`" + `<>]+`)
-	reAPIKEY   = regexp.MustCompile(`(?:sk-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{20,})`)
-	reJWT      = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)
-	reBearer   = regexp.MustCompile(`(?i)\bBearer\s+([A-Za-z0-9._~+/=-]{16,})`)
-	rePassword = regexp.MustCompile(`(?i)(?:password|passwd|pwd|secret|api_key|apikey|access_token|secret_key)["']?\s*[:=]\s*["']?([^\s"',;\n\r}{]{6,})["']?`)
-	reIDCard   = regexp.MustCompile(`[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]`)
-	rePhone    = regexp.MustCompile(`1[3-9]\d{9}`)
-	reIPv4     = regexp.MustCompile(`(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)`)
-	reIPv6     = regexp.MustCompile(`(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,7}:|(?:[0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,5}(?::[0-9a-fA-F]{1,4}){1,2}|(?:[0-9a-fA-F]{1,4}:){1,4}(?::[0-9a-fA-F]{1,4}){1,3}|(?:[0-9a-fA-F]{1,4}:){1,3}(?::[0-9a-fA-F]{1,4}){1,4}|(?:[0-9a-fA-F]{1,4}:){1,2}(?::[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:(?::[0-9a-fA-F]{1,4}){1,6}|::(?:[0-9a-fA-F]{1,4}:){0,6}[0-9a-fA-F]{1,4}`)
-	reLiteral  = regexp.MustCompile(`\[~1P[A-Za-z0-9_-]{22,}\]`)
+	rePEM     = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----`)
+	reCONNSTR = regexp.MustCompile(`(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver)://[^\s"'` + "`" + `<>]+`)
+	reAPIKEY  = regexp.MustCompile(`(?:sk-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA|CAK)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{20,})`)
+	reJWT     = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)
+	reBearer  = regexp.MustCompile(`(?i)\bBearer\s+([A-Za-z0-9._~+/=-]{16,})`)
+
+	reCredentialField      = regexp.MustCompile(`(?i)^` + credentialName + `$`)
+	reCredentialAssignment = regexp.MustCompile(`(?i)(?:` + assignmentStart + credentialName + assignmentSep + `|--` + credentialName + `[ \t]+)` +
+		`(?:` + quotedValue + `|([^\s"',;&{}\[\]=:][^\s"',;&{}]*))`)
+	reCompoundAssignment = regexp.MustCompile(`(?im)(?:^[ \t]*` + credentialPrefix + compoundCredential + assignmentSep + `([^\s"'{}\[\]][^\r\n]*)|` +
+		assignmentStart + credentialPrefix + compoundCredential + assignmentSep + `([^\s"'{}\[\]][^"'\r\n{}]*))`)
+	reCredentialURL     = regexp.MustCompile(`(?i)` + assignmentStart + credentialPrefix + credentialURL + assignmentSep + `([^\s"'{}\[\]]+)`)
+	reQueryValue        = regexp.MustCompile(`[?&]([^\s?&#="'<>]+)=([^\s&#"'<>]+)`)
+	reURLUser           = regexp.MustCompile(`(?i)\b(?:https?|git(?:\+https?)?|ssh)://([^\s/"'?#@]+)@`)
+	reBasic             = regexp.MustCompile(`(?i)\bBasic[ \t]+([a-z0-9+/]+={0,2})`)
+	reSSHKey            = regexp.MustCompile(`\b(?:ssh-(?:rsa|dss|ed25519)|ecdsa-sha2-nistp(?:256|384|521)|sk-(?:ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)[ \t]+([A-Za-z0-9+/]{16,}={0,2})`)
+	reCommandCredential = regexp.MustCompile(`(?:^|[\s/;|&])(?:curl[ \t]+(?:[^\s;|&]+[ \t]+)*?(?:-u[ \t]*|--user[= \t]+)|` +
+		`redis-cli[ \t]+(?:[^\s;|&]+[ \t]+)*?(?:-a[ \t]*|--pass[= \t]+))` + commandValue)
+
+	reIDCard  = regexp.MustCompile(`[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]`)
+	rePhone   = regexp.MustCompile(`1[3-9]\d{9}`)
+	reIPv4    = regexp.MustCompile(`(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)`)
+	reIPv6    = regexp.MustCompile(`(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,7}:|(?:[0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,5}(?::[0-9a-fA-F]{1,4}){1,2}|(?:[0-9a-fA-F]{1,4}:){1,4}(?::[0-9a-fA-F]{1,4}){1,3}|(?:[0-9a-fA-F]{1,4}:){1,3}(?::[0-9a-fA-F]{1,4}){1,4}|(?:[0-9a-fA-F]{1,4}:){1,2}(?::[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:(?::[0-9a-fA-F]{1,4}){1,6}|::(?:[0-9a-fA-F]{1,4}:){0,6}[0-9a-fA-F]{1,4}`)
+	reLiteral = regexp.MustCompile(`\[~1P[A-Za-z0-9_-]{22,}\]`)
 )
 
 type hit struct {
@@ -99,7 +128,6 @@ type hit struct {
 	end      int
 	priority int
 	category string
-	isLit    bool
 }
 
 // NOTE: Maskers are immutable and can be shared across concurrent requests in the same scope.
@@ -191,6 +219,26 @@ func (m *Masker) decryptToken(tokenStr string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+func IsCredentialField(name string) bool {
+	return reCredentialField.MatchString(name)
+}
+
+func IsCredentialQueryParam(name string) bool {
+	switch strings.ToLower(name) {
+	case "key", "token", "sig":
+		return true
+	}
+	return IsCredentialField(name)
+}
+
+func (m *Masker) MaskField(name, value string) (string, bool, error) {
+	if value == "" || !IsCredentialField(name) {
+		return m.MaskText(value)
+	}
+	masked, err := m.encryptSegment(catPASSWORD, value)
+	return masked, err == nil, err
 }
 
 func (m *Masker) MaskText(text string) (string, bool, error) {
@@ -291,7 +339,7 @@ func findAllHits(text string) []hit {
 	for _, loc := range reLiteral.FindAllStringIndex(text, -1) {
 		enc := text[loc[0]+len(TokenPrefix) : loc[1]-len(TokenSuffix)]
 		if raw, err := base64.RawURLEncoding.DecodeString(enc); err == nil && len(raw) >= aesSIVTagSize {
-			candidates = append(candidates, hit{start: loc[0], end: loc[1], priority: 130, category: catLITERAL, isLit: true})
+			candidates = append(candidates, hit{start: loc[0], end: loc[1], priority: 130, category: catLITERAL})
 		}
 	}
 
@@ -310,15 +358,13 @@ func findAllHits(text string) []hit {
 			return
 		}
 		for _, sub := range re.FindAllStringSubmatchIndex(text, -1) {
-			if len(sub) <= group*2+1 || sub[group*2] < 0 {
-				continue
+			// NOTE: Quoted and unquoted credentials use separate capture groups.
+			i := group * 2
+			for sub[i] < 0 {
+				i += 2
 			}
-			s, e := sub[group*2], sub[group*2+1]
+			s, e := sub[i], sub[i+1]
 			if boundary != nil && !boundary(s, e) {
-				continue
-			}
-			seg := text[s:e]
-			if _, skip := defaultAllowlist[seg]; skip {
 				continue
 			}
 			candidates = append(candidates, hit{start: s, end: e, priority: priority, category: cat})
@@ -345,18 +391,35 @@ func findAllHits(text string) []hit {
 		}
 	}
 
+	// NOTE: Compound values can contain other matches, including signed URLs and multiple cookies.
+	addRegexHits(reCompoundAssignment, 124, catPASSWORD, 1, nil)
+	addRegexHits(reCredentialURL, 123, catPASSWORD, 1, nil)
+	addRegexHits(reCommandCredential, 122, catPASSWORD, 1, nil)
 	addRegexHits(rePEM, 120, catPEM, 0, nil)
 	addDictHits(tzWords, 115, catTZ)
 	addDictHits(localeWords, 110, catLOCALE)
 	addRegexHits(reCONNSTR, 105, catCONNSTR, 0, nil)
+	for _, match := range reQueryValue.FindAllStringSubmatchIndex(text, -1) {
+		name, err := url.QueryUnescape(text[match[2]:match[3]])
+		if err == nil && IsCredentialQueryParam(name) {
+			candidates = append(candidates, hit{start: match[4], end: match[5], priority: 105, category: catPASSWORD})
+		}
+	}
+	// NOTE: A recognized key inside a longer credential must not expose the rest of its value.
+	addRegexHits(reCredentialAssignment, 104, catPASSWORD, 1, nil)
 	addRegexHits(reAPIKEY, 100, catAPIKEY, 0, func(s, e int) bool {
 		return (s == 0 || !isIdentChar(text[s-1])) && (e == len(text) || !isIdentChar(text[e]))
 	})
 	addRegexHits(reJWT, 95, catTOKEN, 0, func(s, e int) bool {
 		return (s == 0 || !isIdentChar(text[s-1])) && (e == len(text) || !isIdentChar(text[e]))
 	})
+	addRegexHits(reURLUser, 103, catPASSWORD, 1, nil)
+	addRegexHits(reSSHKey, 102, catPEM, 1, nil)
+	addRegexHits(reBasic, 95, catTOKEN, 1, func(s, e int) bool {
+		decoded, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(text[s:e], "="))
+		return err == nil && strings.Contains(string(decoded), ":")
+	})
 	addRegexHits(reBearer, 95, catTOKEN, 1, nil)
-	addRegexHits(rePassword, 90, catPASSWORD, 1, nil)
 	addRegexHits(reIDCard, 85, catIDCARD, 0, func(s, e int) bool {
 		return (s == 0 || !isDigit(text[s-1])) && (e == len(text) || !isDigit(text[e]))
 	})
@@ -386,43 +449,27 @@ func findAllHits(text string) []hit {
 		return nil
 	}
 
+	// NOTE: A query token inside a webhook URL must not leave the URL's secret path exposed.
 	sort.Slice(candidates, func(i, j int) bool {
-		if candidates[i].priority != candidates[j].priority {
-			return candidates[i].priority > candidates[j].priority
+		a, b := candidates[i], candidates[j]
+		if a.start != b.start {
+			return a.start < b.start
 		}
-		if candidates[i].start != candidates[j].start {
-			return candidates[i].start < candidates[j].start
+		if a.end != b.end {
+			return a.end > b.end
 		}
-		return candidates[i].end > candidates[j].end
+		return a.priority > b.priority
 	})
-
-	var accepted []hit
-	for _, cand := range candidates {
-		overlaps := false
-		for idx := range accepted {
-			a := &accepted[idx]
-			if cand.start < a.end && cand.end > a.start {
-				if cand.isLit || a.isLit {
-					if cand.start < a.start {
-						a.start = cand.start
-					}
-					if cand.end > a.end {
-						a.end = cand.end
-					}
-					a.isLit = true
-				}
-				overlaps = true
-				break
-			}
-		}
-		if !overlaps {
+	accepted := candidates[:1]
+	for _, cand := range candidates[1:] {
+		last := &accepted[len(accepted)-1]
+		if cand.start >= last.end {
 			accepted = append(accepted, cand)
+		} else if cand.end > last.end {
+			last.end = cand.end
+			last.category = catLITERAL
 		}
 	}
-
-	sort.Slice(accepted, func(i, j int) bool {
-		return accepted[i].start < accepted[j].start
-	})
 	return accepted
 }
 

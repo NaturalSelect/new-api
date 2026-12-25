@@ -194,67 +194,73 @@ func (rm *RelayMasking) transformJSONValueAt(doc []byte, path string, mask bool)
 }
 
 func (rm *RelayMasking) transformJSONValueBytes(raw []byte, mask bool) ([]byte, bool, error) {
-	return transformJSONStrings(raw, func(s string) (string, bool, error) {
-		return rm.transformText(s, mask)
+	if mask {
+		return transformJSONStrings(raw, rm.Masker.MaskField)
+	}
+	return transformJSONStrings(raw, func(_, value string) (string, bool, error) {
+		return rm.transformText(value, false)
 	})
 }
 
-func transformJSONStrings(raw []byte, transform func(string) (string, bool, error)) ([]byte, bool, error) {
-	var val any
-	if err := common.Unmarshal(raw, &val); err != nil {
+func transformJSONStrings(raw []byte, transform func(name, value string) (string, bool, error)) ([]byte, bool, error) {
+	if !gjson.ValidBytes(raw) {
+		return nil, false, errors.New("invalid JSON for data masking")
+	}
+	// NOTE: Replace only string spans so large numeric IDs never pass through float64.
+	var out []byte
+	cursor := 0
+	var visit func(string, gjson.Result, int) error
+	visit = func(name string, v gjson.Result, depth int) error {
+		if depth > maxMaskingJSONDepth {
+			return fmt.Errorf("JSON nesting depth exceeds limit (%d)", maxMaskingJSONDepth)
+		}
+		switch v.Type {
+		case gjson.String:
+			value, changed, err := transform(name, v.String())
+			if err != nil || !changed {
+				return err
+			}
+			encoded, err := common.Marshal(value)
+			if err != nil {
+				return err
+			}
+			out = append(out, raw[cursor:v.Index]...)
+			out = append(out, encoded...)
+			cursor = v.Index + len(v.Raw)
+		case gjson.JSON:
+			var err error
+			// NOTE: Names inside a credential object, such as kubeconfig, can be arbitrary.
+			credential := datamasking.IsCredentialField(name)
+			v.ForEach(func(key, child gjson.Result) bool {
+				field := name
+				if !credential && key.Type == gjson.String {
+					field = key.String()
+				}
+				err = visit(field, child, depth+1)
+				return err == nil
+			})
+			return err
+		}
+		return nil
+	}
+	if err := visit("", gjson.ParseBytes(raw), 0); err != nil {
 		return nil, false, err
 	}
-	nextVal, changed, err := transformAnyValue(val, transform, 0)
-	if err != nil || !changed {
-		return raw, false, err
+	if cursor == 0 {
+		return raw, false, nil
 	}
-	encoded, err := common.Marshal(nextVal)
-	if err != nil {
-		return nil, false, err
-	}
-	return encoded, true, nil
+	return append(out, raw[cursor:]...), true, nil
 }
 
-func transformAnyValue(val any, transform func(string) (string, bool, error), depth int) (any, bool, error) {
-	if depth > maxMaskingJSONDepth {
-		return nil, false, fmt.Errorf("JSON nesting depth exceeds limit (%d)", maxMaskingJSONDepth)
+func (rm *RelayMasking) transformToolOutput(doc []byte, path string, mask bool) ([]byte, bool, error) {
+	out := gjson.GetBytes(doc, path)
+	if out.Type == gjson.String {
+		return rm.transformJSONStringAt(doc, path, mask)
 	}
-	switch v := val.(type) {
-	case string:
-		out, changed, err := transform(v)
-		if err != nil || !changed {
-			return v, false, err
-		}
-		return out, true, nil
-	case []any:
-		changed := false
-		for i, item := range v {
-			nv, c, err := transformAnyValue(item, transform, depth+1)
-			if err != nil {
-				return nil, false, err
-			}
-			if c {
-				v[i] = nv
-				changed = true
-			}
-		}
-		return v, changed, nil
-	case map[string]any:
-		changed := false
-		for k, item := range v {
-			nv, c, err := transformAnyValue(item, transform, depth+1)
-			if err != nil {
-				return nil, false, err
-			}
-			if c {
-				v[k] = nv
-				changed = true
-			}
-		}
-		return v, changed, nil
-	default:
-		return val, false, nil
+	if out.IsObject() {
+		return rm.transformJSONValueAt(doc, path, mask)
 	}
+	return rm.transformContentParts(doc, path, mask)
 }
 
 func (rm *RelayMasking) transformContentParts(doc []byte, path string, mask bool) ([]byte, bool, error) {
@@ -303,7 +309,7 @@ func (rm *RelayMasking) transformContentParts(doc []byte, path string, mask bool
 		case "tool_result", "web_search_tool_result":
 			var c bool
 			var err error
-			doc, c, err = rm.transformContentParts(doc, pPath+".content", mask)
+			doc, c, err = rm.transformToolOutput(doc, pPath+".content", mask)
 			if err != nil {
 				return nil, false, err
 			}
@@ -312,7 +318,7 @@ func (rm *RelayMasking) transformContentParts(doc []byte, path string, mask bool
 			if part.Get("text").Type == gjson.String {
 				var c bool
 				var err error
-				doc, c, err = rm.transformStringAt(doc, pPath+".text", mask)
+				doc, c, err = rm.transformJSONStringAt(doc, pPath+".text", mask)
 				if err != nil {
 					return nil, false, err
 				}
@@ -341,7 +347,12 @@ func (rm *RelayMasking) transformOpenAIChatRequest(doc []byte, mask bool) ([]byt
 			mPath := "messages." + strconv.Itoa(i)
 			var c bool
 			var err error
-			doc, c, err = rm.transformContentParts(doc, mPath+".content", mask)
+			switch msg.Get("role").String() {
+			case "tool", "function":
+				doc, c, err = rm.transformToolOutput(doc, mPath+".content", mask)
+			default:
+				doc, c, err = rm.transformContentParts(doc, mPath+".content", mask)
+			}
 			if err != nil {
 				return nil, false, err
 			}
@@ -444,30 +455,14 @@ func (rm *RelayMasking) transformResponsesItems(doc []byte, path string, mask bo
 				return nil, false, err
 			}
 			changed = changed || c
-		case "function_call_output":
-			out := item.Get("output")
-			if out.Type == gjson.String {
-				doc, c, err = rm.transformJSONStringAt(doc, iPath+".output", mask)
-			} else {
-				doc, c, err = rm.transformContentParts(doc, iPath+".output", mask)
-			}
+		case "function_call_output", "custom_tool_call_output":
+			doc, c, err = rm.transformToolOutput(doc, iPath+".output", mask)
 			if err != nil {
 				return nil, false, err
 			}
 			changed = changed || c
 		case "custom_tool_call":
 			doc, c, err = rm.transformJSONStringAt(doc, iPath+".input", mask)
-			if err != nil {
-				return nil, false, err
-			}
-			changed = changed || c
-		case "custom_tool_call_output":
-			out := item.Get("output")
-			if out.Type == gjson.String {
-				doc, c, err = rm.transformJSONStringAt(doc, iPath+".output", mask)
-			} else {
-				doc, c, err = rm.transformContentParts(doc, iPath+".output", mask)
-			}
 			if err != nil {
 				return nil, false, err
 			}

@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/QuantumNous/new-api/pkg/datamasking"
 )
 
 const (
@@ -11,16 +13,6 @@ const (
 	maskKeepTailMinSize = 12
 	maskKeepTailSize    = 4
 )
-
-var sensitiveHeaderNames = map[string]struct{}{
-	"authorization":       {},
-	"proxy-authorization": {},
-	"x-api-key":           {},
-	"x-goog-api-key":      {},
-	"api-key":             {},
-	"cookie":              {},
-	"set-cookie":          {},
-}
 
 // sensitiveNameSegments are matched against whole "-" or "_" separated parts of a name, so
 // "x-auth-token" is masked while rate-limit headers like "x-ratelimit-remaining-tokens" stay readable.
@@ -32,16 +24,6 @@ var sensitiveNameSegments = map[string]struct{}{
 	"signature":  {},
 	"password":   {},
 	"credential": {},
-}
-
-var sensitiveQueryParams = map[string]struct{}{
-	"key":          {},
-	"api_key":      {},
-	"apikey":       {},
-	"access_token": {},
-	"token":         {},
-	"signature":     {},
-	"authorization": {},
 }
 
 // MaskHeaders returns a copy of h where credential-bearing headers keep only a short tail,
@@ -87,7 +69,7 @@ func MaskRawURL(rawURL string) string {
 
 func isSensitiveHeader(name string) bool {
 	lower := strings.ToLower(name)
-	if _, ok := sensitiveHeaderNames[lower]; ok {
+	if datamasking.IsCredentialField(lower) {
 		return true
 	}
 	for _, segment := range strings.FieldsFunc(lower, func(r rune) bool { return r == '-' || r == '_' }) {
@@ -112,7 +94,7 @@ func maskRawQuery(rawQuery string) string {
 		if err != nil {
 			continue
 		}
-		if _, ok := sensitiveQueryParams[strings.ToLower(name)]; !ok {
+		if !datamasking.IsCredentialQueryParam(name) {
 			continue
 		}
 		value, err := url.QueryUnescape(rawValue)

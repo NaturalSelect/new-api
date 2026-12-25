@@ -59,6 +59,137 @@ func TestMasker_RulesAndRoundTrip(t *testing.T) {
 	}
 }
 
+func TestMasker_AccessCredentials(t *testing.T) {
+	m, err := NewMasker(testRootKey(t), 7)
+	require.NoError(t, err)
+	const sample = "CAK" + "ABCDEFGHIJKLMNOP"
+	for _, tc := range []struct{ prefix, value, suffix string }{
+		{"key: ", sample, "."},
+		{`access-key = "`, sample, `"`},
+		{`access-key = "`, "example value,with;punctuation", `"`},
+		{"access_key=", "opaque_value", "&region=west"},
+		{"accessKey: '", "example one", "'"},
+		{`{"secretKey":"`, `part\"one two`, `"}`},
+		{"export AWS_ACCESS_KEY_ID=", "example_value", "\n"},
+		{"AWS_SECRET_ACCESS_KEY=", "example_value", ""},
+		{"--secret-key ", "example_value", " --verbose"},
+		{"--access-key=", "example_value", ""},
+		{"--ak ", "example_value", ""},
+		{"SK=", "example_value", ""},
+		{"api-key: ", "example_value", ""},
+		{"accessToken=", "example_value", ""},
+		{"dbPassword=", "opaque[value]", ""},
+		{`asynqRedisPassword = "`, strings.Repeat("test", 16) + "+/=", `"`},
+		{"clientSecret: ", "example_value", ""},
+		{`accessKey="`, "prefix " + sample + " suffix", `"`},
+	} {
+		t.Run(tc.prefix+tc.value, func(t *testing.T) {
+			input := tc.prefix + tc.value + tc.suffix
+			out, changed, err := m.MaskText(input)
+			require.NoError(t, err)
+			require.True(t, changed)
+			require.Equal(t, tc.prefix+"<masked>"+tc.suffix, reLiteral.ReplaceAllString(out, "<masked>"))
+			restored, ok := m.RestoreText(out)
+			require.True(t, ok)
+			require.Equal(t, input, restored)
+		})
+	}
+
+	for _, input := range []string{
+		"prefix_" + sample, sample + "Z", "CAKSHORT", "ABCDEFGHIJKLMNOPQRS",
+		"task=example_value", "access-key-file=path.conf", "access_key_count=123456",
+		"requestId=example_value", "access key in prose", `access_key=""`,
+	} {
+		out, changed, err := m.MaskText(input)
+		require.NoError(t, err)
+		require.False(t, changed, input)
+		require.Equal(t, input, out)
+	}
+}
+
+func TestMasker_CredentialFieldNames(t *testing.T) {
+	m, err := NewMasker(testRootKey(t), 7)
+	require.NoError(t, err)
+	for _, name := range []string{
+		"Authorization", "proxy_authorization", "X-Auth-Token", "Cookie", "Set-Cookie",
+		"sessionId", "session_token", "REFRESH_TOKEN", "id-token", "clientSecret",
+		"security_token", "stsToken", "access_key_secret", "AWS_SESSION_TOKEN",
+		"private-key", "signingKey", "encryption_key", "master_key", "dsn", "DATABASE_URL",
+		"connectionString", "redis-url", "webhookUrl", "webhook_secret", "bot_token",
+		"signature", "X-Amz-Signature", "presigned_url", "kubeconfig", "client-key-data",
+		"serviceAccountToken", "sk",
+	} {
+		t.Run(name, func(t *testing.T) {
+			const value = "123"
+			masked, changed, err := m.MaskField(name, value)
+			require.NoError(t, err)
+			require.True(t, changed)
+			require.Equal(t, "*", reLiteral.ReplaceAllString(masked, "*"))
+			restored, ok := m.RestoreText(masked)
+			require.True(t, ok)
+			require.Equal(t, value, restored)
+
+			prefix := `"` + name + `": "`
+			text, changed, err := m.MaskText(prefix + value + `"`)
+			require.NoError(t, err)
+			require.True(t, changed)
+			require.Equal(t, prefix+masked+`"`, text)
+		})
+	}
+	for _, name := range []string{
+		"key", "id", "code", "token", "name", "url", "path", "value", "username", "email",
+		"sessionTimeout", "public_key", "signatureAlgorithm", "thoughtSignature", "thought_signature",
+		"thought-signature", "token_count", "max_tokens", "cookie_policy", "requestId", "key_id",
+	} {
+		_, changed, err := m.MaskField(name, "keep_me")
+		require.NoError(t, err)
+		require.False(t, changed, name)
+		_, changed, err = m.MaskText(name + "=keep_me")
+		require.NoError(t, err)
+		require.False(t, changed, name)
+	}
+}
+
+func TestMasker_CredentialContexts(t *testing.T) {
+	m, err := NewMasker(testRootKey(t), 7)
+	require.NoError(t, err)
+	for _, tc := range []struct{ input, masked string }{
+		{"Authorization: Bearer short\r\nAccept: application/json", "Authorization: *\r\nAccept: application/json"},
+		{`curl -H 'Proxy-Authorization: Basic dTpw' -v`, `curl -H 'Proxy-Authorization: *' -v`},
+		{"Cookie: a=foo; b=bar\nSet-Cookie: c=baz; HttpOnly", "Cookie: *\nSet-Cookie: *"},
+		{`Cookie="a=foo; b=bar"`, `Cookie="*"`},
+		{`Cookie: sid="quoted"; second=abc`, `Cookie: *`},
+		{`Authorization: Digest username="user", response="value"`, `Authorization: *`},
+		{`redis-cli -a localhost ping`, `redis-cli -a * ping`},
+		{"Basic dTpw", "Basic *"},
+		{"Basic authentication", "Basic authentication"},
+		{"https://user:pass@example.org/project.git", "https://*@example.org/project.git"},
+		{"https://opaque@example.org/project.git", "https://*@example.org/project.git"},
+		{"https://example.org/a?X-Amz-Credential=u%2Fdate&X-Amz-Signature=abc&x=1", "https://example.org/a?X-Amz-Credential=*&X-Amz-Signature=*&x=1"},
+		{"https://example.org/a?token=abc&sig=xyz&key=def&order=asc", "https://example.org/a?token=*&sig=*&key=*&order=asc"},
+		{"presigned_url=https://example.org/a?x=1&signature=abc", "presigned_url=*"},
+		{`webhook_url="https://example.org/secret?token=abc&x=1"`, `webhook_url="*"`},
+		{`https://example.org/?authorization=user&format=json`, `https://example.org/?authorization=*&format=json`},
+		{`https://example.org/?refresh%5Ftoken=abc&format=json`, `https://example.org/?refresh%5Ftoken=*&format=json`},
+		{"connection_string=Server=local;User ID=me;Password=x", "connection_string=*"},
+		{`curl -fsS -u 'user:a b' /path`, `curl -fsS -u '*' /path`},
+		{`curl --user=test:example -v`, `curl --user=* -v`},
+		{`redis-cli -h localhost -a "example value" ping`, `redis-cli -h localhost -a "*" ping`},
+		{`git status -u all; ls -a /tmp`, `git status -u all; ls -a /tmp`},
+		{`ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFOOTEST keep`, `ssh-ed25519 * keep`},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			out, changed, err := m.MaskText(tc.input)
+			require.NoError(t, err)
+			require.Equal(t, tc.masked, reLiteral.ReplaceAllString(out, "*"))
+			require.Equal(t, tc.input != tc.masked, changed)
+			restored, ok := m.RestoreText(out)
+			require.Equal(t, changed, ok)
+			require.Equal(t, tc.input, restored)
+		})
+	}
+}
+
 func TestMasker_PhoneLengthAndDeterminism(t *testing.T) {
 	root := testRootKey(t)
 	m1, err := NewMasker(root, 7)

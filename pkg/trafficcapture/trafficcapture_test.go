@@ -216,6 +216,14 @@ func TestMaskURL(t *testing.T) {
 	require.Equal(t, "", MaskURL(nil))
 }
 
+func TestCaptureCredentialNames(t *testing.T) {
+	headers := http.Header{}
+	headers.Set("X-Session-Id", "short")
+	require.Equal(t, []string{"***"}, MaskHeaders(headers)["X-Session-Id"])
+	const raw = "https://example.org/a?X-Amz-Signature=abc&X-Amz-Credential=def&refresh%5Ftoken=xyz&sig=val&format=text"
+	require.Equal(t, "https://example.org/a?X-Amz-Signature=***&X-Amz-Credential=***&refresh%5Ftoken=***&sig=***&format=text", MaskRawURL(raw))
+}
+
 func TestMaskRawURL(t *testing.T) {
 	require.Equal(t,
 		"wss://example.com/v1/responses?api-version=1&key=***WXYZ&authorization=***cdef",

@@ -3,6 +3,7 @@ package service
 import (
 	"crypto/rand"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/pkg/trafficcapture"
@@ -46,6 +47,21 @@ func TestMaskDeepSeekToolCaptureFailsClosed(t *testing.T) {
 			require.Empty(t, record.Upstream[0].Error)
 		})
 	}
+}
+
+func TestMaskDeepSeekToolCaptureCredentials(t *testing.T) {
+	initTestMaskingRoot(t)
+	record := trafficcapture.Record{TokenId: 7}
+	record.Client.ResponseBody = trafficcapture.CapturedBody{
+		Encoding: trafficcapture.EncodingText,
+		Data:     `  {"items":[{"accessKey":"opaque","name":"keep_me"}]}  `,
+	}
+	MaskDeepSeekToolCapture(&record, 1024)
+	body := record.Client.ResponseBody.Data
+	require.NotContains(t, body, "opaque")
+	require.Contains(t, body, "[~1P")
+	require.Contains(t, body, "keep_me")
+	require.True(t, json.Valid([]byte(body)))
 }
 
 func TestRelayMasking_AllProtocolsRoundTrip(t *testing.T) {
@@ -136,21 +152,104 @@ func TestRelayMasking_AllProtocolsRoundTrip(t *testing.T) {
 			require.True(t, changed)
 			require.True(t, json.Valid(maskedReq))
 
+			// NOTE: Only request placeholders are echoed. Protocol signatures originate upstream.
+			maskedRespText := tc.respJSON
 			for _, s := range tc.sensitive {
 				require.NotContains(t, string(maskedReq), s)
+				placeholder, ok, err := rm.Masker.MaskText(s)
+				require.NoError(t, err)
+				require.True(t, ok)
+				require.Contains(t, string(maskedReq), placeholder)
+				maskedRespText = strings.ReplaceAll(maskedRespText, s, placeholder)
 			}
 			for _, p := range tc.preserved {
 				require.Contains(t, string(maskedReq), p)
 			}
-
-			// Mask the response plaintext as if upstream echoed tokens, then restore.
-			maskedRespText, _, err := rm.Masker.MaskText(tc.respJSON)
-			require.NoError(t, err)
 			restoredResp, rChanged := rm.RestoreResponseBody([]byte(maskedRespText))
 			require.True(t, rChanged)
 			require.JSONEq(t, tc.respJSON, string(restoredResp))
 		})
 	}
+}
+
+func TestRelayMasking_ToolCredentials(t *testing.T) {
+	initTestMaskingRoot(t)
+	for _, tc := range []struct {
+		name   string
+		format types.RelayFormat
+		body   string
+	}{
+		{"chat result", types.RelayFormatOpenAI, `{"messages":[{"role":"tool","tool_call_id":"call_1","content":"{\"access-key\":\"opaque value\",\"requestId\":\"keep_me\"}"}]}`},
+		{"chat arguments", types.RelayFormatOpenAI, `{"messages":[{"role":"assistant","tool_calls":[{"function":{"arguments":"{\"accessKeyId\":\"opaque value\",\"requestId\":\"keep_me\"}"}}]}]}`},
+		{"responses string", types.RelayFormatOpenAIResponses, `{"input":[{"type":"function_call_output","output":"{\"rows\":[{\"ACCESS_KEY\":\"opaque value\",\"requestId\":\"keep_me\"}]}"}]}`},
+		{"responses text part", types.RelayFormatOpenAIResponses, `{"input":[{"type":"function_call_output","output":[{"type":"input_text","text":"{\"access_key\":[\"opaque\"],\"requestId\":\"keep_me\"}"}]}]}`},
+		{"responses object", types.RelayFormatOpenAIResponses, `{"input":[{"type":"custom_tool_call_output","output":{"secret-key":"opaque value","requestId":"keep_me"}}]}`},
+		{"claude input", types.RelayFormatClaude, `{"messages":[{"role":"assistant","content":[{"type":"tool_use","input":{"accessKeySecret":"opaque value","requestId":"keep_me"}}]}]}`},
+		{"claude result", types.RelayFormatClaude, `{"messages":[{"role":"user","content":[{"type":"tool_result","content":[{"type":"text","text":"--access-key 'opaque value' --name keep_me"}]}]}]}`},
+		{"gemini result", types.RelayFormatGemini, `{"contents":[{"parts":[{"functionResponse":{"name":"lookup","response":{"rows":[{"secret_key":["opaque value","opaque"],"requestId":"keep_me"}]}}}]}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rm, err := NewRelayMasking(12, tc.format)
+			require.NoError(t, err)
+			out, changed, err := rm.MaskRequestBody([]byte(tc.body))
+			require.NoError(t, err)
+			require.True(t, changed)
+			require.True(t, json.Valid(out))
+			require.NotContains(t, string(out), "opaque")
+			require.Contains(t, string(out), "keep_me")
+			restored, ok := rm.Masker.RestoreText(string(out))
+			require.True(t, ok)
+			require.JSONEq(t, tc.body, restored)
+		})
+	}
+}
+
+func TestRelayMasking_CredentialAndProtocolSignatures(t *testing.T) {
+	initTestMaskingRoot(t)
+	rm, err := NewRelayMasking(12, types.RelayFormatClaude)
+	require.NoError(t, err)
+	const body = `{"messages":[{"role":"assistant","content":[
+		{"type":"thinking","thinking":"ok","signature":"protocol_value"},
+		{"type":"tool_use","name":"lookup","input":{"headers":{"Authorization":"Basic dTpw","Cookie":["one=alpha","two=beta"]},"signature":"temp_value","kubeconfig":{"users":[{"user":{"token":"cluster_value"}}]},"token":"keep_me"}}
+	]}]}`
+	out, changed, err := rm.MaskRequestBody([]byte(body))
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.True(t, json.Valid(out))
+	require.Contains(t, string(out), `"signature":"protocol_value"`)
+	require.Contains(t, string(out), `"token":"keep_me"`)
+	for _, value := range []string{"dTpw", "one=alpha", "two=beta", "temp_value", "cluster_value"} {
+		require.NotContains(t, string(out), value)
+	}
+	restored, ok := rm.Masker.RestoreText(string(out))
+	require.True(t, ok)
+	require.JSONEq(t, body, restored)
+}
+
+func TestRelayMasking_StructuredCredentialRoundTrip(t *testing.T) {
+	initTestMaskingRoot(t)
+	rm, err := NewRelayMasking(12, types.RelayFormatGemini)
+	require.NoError(t, err)
+	const args = `{"accessKey":"a\"b","secret_key":"x","password":"phrase with spaces","requestId":9007199254740993,"apiKey":null,"secret":false,"access_token":""}`
+	masked, changed, err := rm.transformJSONValueBytes([]byte(args), true)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Contains(t, string(masked), "9007199254740993")
+	require.Equal(t, 3, strings.Count(string(masked), "[~1P"))
+	response := `{"candidates":[{"content":{"parts":[{"functionCall":{"args":` + string(masked) + `}}]}}]}`
+	restored, ok := rm.RestoreResponseBody([]byte(response))
+	require.True(t, ok)
+	require.JSONEq(t, `{"candidates":[{"content":{"parts":[{"functionCall":{"args":`+args+`}}]}}]}`, string(restored))
+}
+
+func TestRelayMasking_RejectsDeepToolOutput(t *testing.T) {
+	initTestMaskingRoot(t)
+	rm, err := NewRelayMasking(12, types.RelayFormatGemini)
+	require.NoError(t, err)
+	deep := strings.Repeat("[", maxMaskingJSONDepth) + `{"accessKey":"opaque"}` + strings.Repeat("]", maxMaskingJSONDepth)
+	out, _, err := rm.transformJSONValueBytes([]byte(deep), true)
+	require.ErrorContains(t, err, "nesting depth")
+	require.Empty(t, out)
 }
 
 func TestRelayMasking_UnchangedBytesPreserved(t *testing.T) {

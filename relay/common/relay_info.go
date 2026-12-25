@@ -476,6 +476,8 @@ func GenRelayInfoResponses(c *gin.Context, request *dto.OpenAIResponsesRequest) 
 	info := genBaseRelayInfo(c, request)
 	info.RelayMode = relayconstant.RelayModeResponses
 	info.RelayFormat = types.RelayFormatOpenAIResponses
+	// NOTE: Socket sessions have their own heartbeat and discard SSE comments.
+	info.DisablePing = GetResponsesSocketTurn(c.Request.Context()) != nil
 
 	info.ResponsesUsageInfo = &ResponsesUsageInfo{
 		BuiltInTools: make(map[string]*BuildInToolInfo),

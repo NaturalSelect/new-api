@@ -26,6 +26,7 @@ import (
 const (
 	responsesSocketQueueSize    = 16
 	responsesSocketWriteTimeout = 30 * time.Second
+	responsesSocketIdleTimeout  = 10 * time.Minute
 	responsesSocketMaxErrorBody = 64 << 10
 	defaultMaxRequestBodyMB     = 32
 )
@@ -50,6 +51,7 @@ type responsesSocketSession struct {
 	upstream    *relaycommon.ResponsesUpstreamSocket
 	turnHandler http.Handler
 	writeMu     sync.Mutex
+
 	userID             int
 	tokenID            int
 	dataMaskingEnabled bool
@@ -60,7 +62,7 @@ type responsesSocketSession struct {
 	latestResponseID string
 }
 
-// ServeResponsesSocket runs the session until the client disconnects. Turns execute one at a time in arrival order.
+// NOTE: Turns run serially, so the session is idle only while waiting for the next request.
 func ServeResponsesSocket(c *gin.Context, clientConn *websocket.Conn, turnHandler http.Handler) {
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()
@@ -86,16 +88,26 @@ func ServeResponsesSocket(c *gin.Context, clientConn *websocket.Conn, turnHandle
 		maxMB = defaultMaxRequestBodyMB
 	}
 	clientConn.SetReadLimit(int64(maxMB) << 20)
+	relaycommon.StartResponsesSocketHeartbeat(clientConn, ctx.Done())
 
+	idle := time.NewTimer(responsesSocketIdleTimeout)
+	defer idle.Stop()
 	queue := make(chan responsesSocketRequest, responsesSocketQueueSize)
 	go session.readFrames(queue)
 	for {
 		select {
 		case request, ok := <-queue:
-			if !ok {
+			if !ok || ctx.Err() != nil {
 				return
 			}
+			idle.Stop()
 			session.runTurn(request)
+			session.upstream.Release()
+			idle.Reset(responsesSocketIdleTimeout)
+		case <-idle.C:
+			frame := websocket.FormatCloseMessage(websocket.CloseNormalClosure, "idle timeout")
+			_ = clientConn.WriteControl(websocket.CloseMessage, frame, time.Now().Add(responsesSocketWriteTimeout))
+			return
 		case <-ctx.Done():
 			return
 		}

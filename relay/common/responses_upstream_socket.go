@@ -11,6 +11,7 @@ import (
 
 const (
 	upstreamSocketWriteTimeout = 30 * time.Second
+	upstreamSocketIdleTimeout  = 2 * time.Minute
 	upstreamSocketEventBuffer  = 64
 )
 
@@ -21,6 +22,7 @@ var ErrResponsesUpstreamSocketUnavailable = errors.New("upstream websocket is un
 type ResponsesUpstreamSocket struct {
 	mu       sync.Mutex
 	conn     *ResponsesUpstreamConn
+	idle     *time.Timer
 	httpOnly map[int]struct{}
 }
 
@@ -48,6 +50,7 @@ func (s *ResponsesUpstreamSocket) Acquire(channelID int, apiKey string, dial fun
 		return nil, false, ErrResponsesUpstreamSocketUnavailable
 	}
 	if s.conn != nil && !s.conn.isClosed() && s.conn.channelID == channelID && s.conn.apiKey == apiKey {
+		s.stopIdleTimerLocked()
 		s.conn.dropStaleEvents()
 		return s.conn, true, nil
 	}
@@ -57,16 +60,45 @@ func (s *ResponsesUpstreamSocket) Acquire(channelID int, apiKey string, dial fun
 		s.httpOnly[channelID] = struct{}{}
 		return nil, false, err
 	}
-	if s.conn != nil {
-		s.conn.close()
-	}
+	s.closeLocked()
 	s.conn = newResponsesUpstreamConn(s, ws, channelID, apiKey)
 	return s.conn, false, nil
+}
+
+// NOTE: Only Acquire cancels idle expiry, so an HTTP-only turn cannot extend an unused socket's lifetime.
+func (s *ResponsesUpstreamSocket) Release() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.conn == nil || s.idle != nil {
+		return
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(upstreamSocketIdleTimeout, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		// NOTE: A stopped callback may already be waiting for the lock when another turn takes the connection.
+		if s.idle == timer {
+			s.closeLocked()
+		}
+	})
+	s.idle = timer
+}
+
+func (s *ResponsesUpstreamSocket) stopIdleTimerLocked() {
+	if s.idle != nil {
+		s.idle.Stop()
+		s.idle = nil
+	}
 }
 
 func (s *ResponsesUpstreamSocket) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.closeLocked()
+}
+
+func (s *ResponsesUpstreamSocket) closeLocked() {
+	s.stopIdleTimerLocked()
 	if s.conn != nil {
 		s.conn.close()
 		s.conn = nil
@@ -77,6 +109,7 @@ func (s *ResponsesUpstreamSocket) forget(conn *ResponsesUpstreamConn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.conn == conn {
+		s.stopIdleTimerLocked()
 		s.conn = nil
 	}
 }
@@ -109,11 +142,13 @@ func newResponsesUpstreamConn(owner *ResponsesUpstreamSocket, ws *websocket.Conn
 		closed:    make(chan struct{}),
 		readDone:  make(chan struct{}),
 	}
+	StartResponsesSocketHeartbeat(ws, conn.closed)
 	go conn.readLoop()
 	return conn
 }
 
 func (c *ResponsesUpstreamConn) readLoop() {
+	defer c.Discard()
 	defer close(c.readDone)
 	for {
 		messageType, data, err := c.ws.ReadMessage()

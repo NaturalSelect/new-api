@@ -204,6 +204,29 @@ func TestRelayMasking_ToolCredentials(t *testing.T) {
 	}
 }
 
+func TestRelayMasking_BetterleaksToolResult(t *testing.T) {
+	initTestMaskingRoot(t)
+	rm, err := NewRelayMasking(12, types.RelayFormatGemini)
+	require.NoError(t, err)
+	const key = "rk_test_" + "t7Rf3Km5Pw9Qs4Vz6Jx2"
+	const generic = "Fh9Rm2kNpW3Zx8tQvB7sYg6jLd4Cw5aU"
+	const body = `{"contents":[{"parts":[{"functionResponse":{"name":"lookup","response":{
+		"rows":[{"text":"返回 ` + key + `"}],"genericToken":"` + generic + `","sk":"123","requestId":"keep_me"
+	}},"thoughtSignature":"original"}]}]}`
+	out, changed, err := rm.MaskRequestBody([]byte(body))
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.NotContains(t, string(out), key)
+	require.NotContains(t, string(out), generic)
+	require.NotContains(t, string(out), `"sk":"123"`)
+	require.Contains(t, string(out), `"thoughtSignature":"original"`)
+	require.Contains(t, string(out), `"requestId":"keep_me"`)
+	require.Equal(t, 3, strings.Count(string(out), "[~1P"))
+	restored, ok := rm.Masker.RestoreText(string(out))
+	require.True(t, ok)
+	require.JSONEq(t, body, restored)
+}
+
 func TestRelayMasking_CredentialAndProtocolSignatures(t *testing.T) {
 	initTestMaskingRoot(t)
 	rm, err := NewRelayMasking(12, types.RelayFormatClaude)

@@ -190,6 +190,38 @@ func TestMasker_CredentialContexts(t *testing.T) {
 	}
 }
 
+func TestMasker_Betterleaks(t *testing.T) {
+	m, err := NewMasker(testRootKey(t), 7)
+	require.NoError(t, err)
+	const npm = "npm_" + "Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv1Wx2"
+	const stripe = "rk_test_" + "t7Rf3Km5Pw9Qs4Vz6Jx2"
+	const generic = "Fh9Rm2kNpW3Zx8tQvB7sYg6jLd4Cw5aU"
+	for _, tc := range []struct{ name, input, want string }{
+		{"npm", npm, "*"},
+		{"utf8 and repeated values", "凭据： " + npm + "\r\n第二行 " + stripe + " " + npm, "凭据： *\r\n第二行 * *"},
+		{"generic credential", `genericToken = "` + generic + `"`, `genericToken = "*"`},
+		{"allow markers", npm + " # betterleaks:allow gitleaks:allow", "* # betterleaks:allow gitleaks:allow"},
+		{"overlap", `access-key="prefix ` + stripe + ` suffix"`, `access-key="*"`},
+		{"ordinary IDs", "requestId=" + generic + " commit=65c424bbc4be8d1c7d4dafc701812c0968f379df", ""},
+		{"package names", "npm_install npm_config_registry stripe test keys", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, changed, err := m.MaskText(tc.input)
+			require.NoError(t, err)
+			if tc.want == "" {
+				require.False(t, changed)
+				require.Equal(t, tc.input, out)
+				return
+			}
+			require.True(t, changed)
+			require.Equal(t, tc.want, reLiteral.ReplaceAllString(out, "*"))
+			restored, ok := m.RestoreText(out)
+			require.True(t, ok)
+			require.Equal(t, tc.input, restored)
+		})
+	}
+}
+
 func TestMasker_PhoneLengthAndDeterminism(t *testing.T) {
 	root := testRootKey(t)
 	m1, err := NewMasker(root, 7)
@@ -257,7 +289,9 @@ func TestMasker_ConcurrentRoundTrip(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			in := "user 13800138000 ip 10.0.0.5 key sk-1234567890abcdef1234"
+			in += " rk_test_" + "t7Rf3Km5Pw9Qs4Vz6Jx2"
 			masked, changed, err := m.MaskText(in)
+			require.NotContains(t, masked, "rk_test_")
 			require.NoError(t, err)
 			require.True(t, changed)
 			restored, rChanged := m.RestoreText(masked)
@@ -266,6 +300,35 @@ func TestMasker_ConcurrentRoundTrip(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func BenchmarkMaskText(b *testing.B) {
+	m, err := NewMasker(make([]byte, 32), 7)
+	require.NoError(b, err)
+	const line = "Read the server logs and explain why the last request timed out.\n"
+	_, _, err = m.MaskText(line)
+	require.NoError(b, err)
+	for _, tc := range []struct {
+		name   string
+		size   int
+		suffix string
+	}{
+		{"short", len(line), ""},
+		{"64KiB", 64 << 10, ""},
+		{"1MiB", 1 << 20, ""},
+		{"1MiBWithToken", 1 << 20, "\nresult: rk_test_" + "t7Rf3Km5Pw9Qs4Vz6Jx2"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			text := strings.Repeat(line, tc.size/len(line)+1)[:tc.size-len(tc.suffix)] + tc.suffix
+			b.SetBytes(int64(len(text)))
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, changed, err := m.MaskText(text); err != nil || changed != (tc.suffix != "") {
+					b.Fatalf("unexpected masking result: changed=%t err=%v", changed, err)
+				}
+			}
+		})
+	}
 }
 
 func TestTrailingPrefixStart(t *testing.T) {

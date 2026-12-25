@@ -1,6 +1,7 @@
 package datamasking
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
@@ -12,8 +13,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 
+	"github.com/betterleaks/betterleaks/v2/config"
+	"github.com/betterleaks/betterleaks/v2/scan"
+	"github.com/betterleaks/betterleaks/v2/sources"
 	"github.com/tink-crypto/tink-go/v2/daead/subtle"
 	"golang.org/x/crypto/hkdf"
 )
@@ -122,6 +127,15 @@ var (
 	reIPv6    = regexp.MustCompile(`(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,7}:|(?:[0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,5}(?::[0-9a-fA-F]{1,4}){1,2}|(?:[0-9a-fA-F]{1,4}:){1,4}(?::[0-9a-fA-F]{1,4}){1,3}|(?:[0-9a-fA-F]{1,4}:){1,3}(?::[0-9a-fA-F]{1,4}){1,4}|(?:[0-9a-fA-F]{1,4}:){1,2}(?::[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:(?::[0-9a-fA-F]{1,4}){1,6}|::(?:[0-9a-fA-F]{1,4}:){0,6}[0-9a-fA-F]{1,4}`)
 	reLiteral = regexp.MustCompile(`\[~1P[A-Za-z0-9_-]{22,}\]`)
 )
+
+var credentialScanner = sync.OnceValues(func() (*scan.Scanner, error) {
+	cfg, err := config.Default()
+	if err != nil {
+		return nil, err
+	}
+	// NOTE: Untrusted messages must not be able to suppress findings with source-code allow comments.
+	return scan.New(cfg, scan.WithPrecompile(), scan.WithAllowSignatures())
+})
 
 type hit struct {
 	start    int
@@ -233,19 +247,22 @@ func IsCredentialQueryParam(name string) bool {
 	return IsCredentialField(name)
 }
 
-func (m *Masker) MaskField(name, value string) (string, bool, error) {
-	if value == "" || !IsCredentialField(name) {
-		return m.MaskText(value)
-	}
-	masked, err := m.encryptSegment(catPASSWORD, value)
-	return masked, err == nil, err
+func (m *Masker) MaskText(text string) (string, bool, error) {
+	return m.MaskField("", text)
 }
 
-func (m *Masker) MaskText(text string) (string, bool, error) {
+func (m *Masker) MaskField(name, text string) (string, bool, error) {
 	if text == "" {
 		return text, false, nil
 	}
-	hits := findAllHits(text)
+	if name != "" && IsCredentialField(name) {
+		masked, err := m.encryptSegment(catPASSWORD, text)
+		return masked, err == nil, err
+	}
+	hits, err := findAllHits(name, text)
+	if err != nil {
+		return "", false, err
+	}
 	if len(hits) == 0 {
 		return text, false, nil
 	}
@@ -333,9 +350,44 @@ func TrailingPrefixStart(s string) int {
 	return -1
 }
 
-func findAllHits(text string) []hit {
-	var candidates []hit
+func betterleaksHits(name, text string) ([]hit, error) {
+	scanner, err := credentialScanner()
+	if err != nil {
+		return nil, fmt.Errorf("datamasking: initialize Betterleaks: %w", err)
+	}
+	// NOTE: Generic rules need the field name, but only the value may be rewritten.
+	raw := text
+	if name != "" {
+		raw = name + " = " + text
+	}
+	offset := len(raw) - len(text)
+	spans, err := scanner.ScanSpans(context.Background(), sources.Fragment{Raw: raw})
+	if err != nil {
+		return nil, errors.New("datamasking: Betterleaks scan failed")
+	}
+	candidates := make([]hit, 0, len(spans))
+	for _, span := range spans {
+		if span.End <= offset {
+			continue
+		}
+		span.Start = max(0, span.Start-offset)
+		span.End -= offset
+		// NOTE: Some rules include the surrounding shell quotes in their capture.
+		value := text[span.Start:span.End]
+		if len(value) > 2 && (value[0] == '\'' || value[0] == '"') && value[0] == value[len(value)-1] {
+			span.Start++
+			span.End--
+		}
+		candidates = append(candidates, hit{start: span.Start, end: span.End, category: catAPIKEY})
+	}
+	return candidates, nil
+}
 
+func findAllHits(name, text string) ([]hit, error) {
+	candidates, err := betterleaksHits(name, text)
+	if err != nil {
+		return nil, err
+	}
 	for _, loc := range reLiteral.FindAllStringIndex(text, -1) {
 		enc := text[loc[0]+len(TokenPrefix) : loc[1]-len(TokenSuffix)]
 		if raw, err := base64.RawURLEncoding.DecodeString(enc); err == nil && len(raw) >= aesSIVTagSize {
@@ -391,9 +443,12 @@ func findAllHits(text string) []hit {
 		}
 	}
 
-	// NOTE: Compound values can contain other matches, including signed URLs and multiple cookies.
-	addRegexHits(reCompoundAssignment, 124, catPASSWORD, 1, nil)
-	addRegexHits(reCredentialURL, 123, catPASSWORD, 1, nil)
+	// NOTE: Skip the expensive assignment patterns on prose without a separator or CLI flag.
+	if strings.ContainsAny(text, ":=") || strings.Contains(text, "--") {
+		addRegexHits(reCompoundAssignment, 124, catPASSWORD, 1, nil)
+		addRegexHits(reCredentialURL, 123, catPASSWORD, 1, nil)
+		addRegexHits(reCredentialAssignment, 104, catPASSWORD, 1, nil)
+	}
 	addRegexHits(reCommandCredential, 122, catPASSWORD, 1, nil)
 	addRegexHits(rePEM, 120, catPEM, 0, nil)
 	addDictHits(tzWords, 115, catTZ)
@@ -405,8 +460,6 @@ func findAllHits(text string) []hit {
 			candidates = append(candidates, hit{start: match[4], end: match[5], priority: 105, category: catPASSWORD})
 		}
 	}
-	// NOTE: A recognized key inside a longer credential must not expose the rest of its value.
-	addRegexHits(reCredentialAssignment, 104, catPASSWORD, 1, nil)
 	addRegexHits(reAPIKEY, 100, catAPIKEY, 0, func(s, e int) bool {
 		return (s == 0 || !isIdentChar(text[s-1])) && (e == len(text) || !isIdentChar(text[e]))
 	})
@@ -446,7 +499,7 @@ func findAllHits(text string) []hit {
 	})
 
 	if len(candidates) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	// NOTE: A query token inside a webhook URL must not leave the URL's secret path exposed.
@@ -470,7 +523,7 @@ func findAllHits(text string) []hit {
 			last.category = catLITERAL
 		}
 	}
-	return accepted
+	return accepted, nil
 }
 
 func isAllDigits(s string) bool {

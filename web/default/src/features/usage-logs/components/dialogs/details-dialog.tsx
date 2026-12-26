@@ -62,6 +62,7 @@ import {
   hasAnyCacheTokens,
   isViolationFeeLog,
   getFirstResponseTimeColor,
+  getLogTiming,
   getResponseTimeColor,
 } from '../../lib/format'
 import {
@@ -433,6 +434,10 @@ export function DetailsDialog(props: DetailsDialogProps) {
     !!other?.expr_b64
   const hasAudioTokens = other?.ws || other?.audio
   const showTiming = isTimingLogType(props.log.type)
+  const { durationSeconds, firstResponseSeconds } = getLogTiming(
+    props.log,
+    other
+  )
   const showAdminIp =
     !!props.log.ip && (showTiming || (props.isAdmin && isTopup))
   const adminInfo = other?.admin_info
@@ -612,7 +617,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
                 />
               )}
 
-              {showTiming && props.log.use_time > 0 && (
+              {showTiming && durationSeconds > 0 && (
                 <DetailRow
                   label={t('Response Time')}
                   value={
@@ -621,28 +626,26 @@ export function DetailsDialog(props: DetailsDialogProps) {
                         'font-medium',
                         timingTextColorClass(
                           getResponseTimeColor(
-                            props.log.use_time,
+                            durationSeconds,
                             props.log.completion_tokens
                           )
                         )
                       )}
                     >
-                      {formatUseTime(props.log.use_time)}
-                      {props.log.is_stream &&
-                        other?.frt != null &&
-                        other.frt > 0 && (
-                          <span
-                            className={cn(
-                              'font-normal',
-                              timingTextColorClass(
-                                getFirstResponseTimeColor(other.frt / 1000)
-                              )
-                            )}
-                          >
-                            {' '}
-                            (FRT: {formatUseTime(other.frt / 1000)})
-                          </span>
-                        )}
+                      {formatUseTime(durationSeconds)}
+                      {firstResponseSeconds != null && (
+                        <span
+                          className={cn(
+                            'font-normal',
+                            timingTextColorClass(
+                              getFirstResponseTimeColor(firstResponseSeconds)
+                            )
+                          )}
+                        >
+                          {' '}
+                          (FRT: {formatUseTime(firstResponseSeconds)})
+                        </span>
+                      )}
                     </span>
                   }
                 />

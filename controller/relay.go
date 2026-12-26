@@ -563,7 +563,7 @@ func record429RetryConsumeLog(c *gin.Context, info *relaycommon.RelayInfo, chann
 		Quota:            0,
 		Content:          content,
 		TokenId:          info.TokenId,
-		UseTimeSeconds:   int(time.Since(info.StartTime).Seconds()),
+		UseTimeMs:        info.ElapsedMs(),
 		IsStream:         info.IsStream,
 		Group:            info.UsingGroup,
 		Other:            other,
@@ -585,7 +585,7 @@ func recordEasterEggConsumeLog(c *gin.Context, info *relaycommon.RelayInfo) {
 		Quota:            0,
 		Content:          "奶龙彩蛋模型触发，未实际请求上游渠道，不计费",
 		TokenId:          info.TokenId,
-		UseTimeSeconds:   int(time.Since(info.StartTime).Seconds()),
+		UseTimeMs:        info.ElapsedMs(),
 		IsStream:         info.IsStream,
 		Group:            info.UsingGroup,
 		Other: map[string]interface{}{
@@ -670,8 +670,8 @@ func processChannelError(c *gin.Context, channelError types.ChannelError, err *t
 		if startTime.IsZero() {
 			startTime = time.Now()
 		}
-		useTimeSeconds := int(time.Since(startTime).Seconds())
-		model.RecordErrorLog(c, userId, channelId, modelName, tokenName, err.MaskSensitiveErrorWithStatusCode(), tokenId, useTimeSeconds, common.GetContextKeyBool(c, constant.ContextKeyIsStream), userGroup, other)
+		useTimeMs := time.Since(startTime).Milliseconds()
+		model.RecordErrorLog(c, userId, channelId, modelName, tokenName, err.MaskSensitiveErrorWithStatusCode(), tokenId, useTimeMs, common.GetContextKeyBool(c, constant.ContextKeyIsStream), userGroup, other)
 	}
 
 }

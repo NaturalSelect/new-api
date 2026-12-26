@@ -114,7 +114,6 @@ func defaultChannelTestModel(channel *model.Channel, automatic bool) string {
 }
 
 func testChannel(channel *model.Channel, testUserID int, testModel string, endpointType string, isStream bool) testResult {
-	tik := time.Now()
 	var unsupportedTestChannelTypes = []int{
 		constant.ChannelTypeMidjourney,
 		constant.ChannelTypeMidjourneyPlus,
@@ -576,9 +575,7 @@ func testChannel(channel *model.Channel, testUserID int, testModel string, endpo
 	} else {
 		quota, tieredResult = settleTestQuota(info, priceData, usage)
 	}
-	tok := time.Now()
-	milliseconds := tok.Sub(tik).Milliseconds()
-	consumedTime := float64(milliseconds) / 1000.0
+	useTimeMs := info.ElapsedMs()
 	other := buildTestLogOther(c, info, priceData, usage, tieredResult)
 	model.RecordConsumeLog(c, testUserID, model.RecordConsumeLogParams{
 		ChannelId:        channel.Id,
@@ -588,7 +585,7 @@ func testChannel(channel *model.Channel, testUserID int, testModel string, endpo
 		TokenName:        "模型测试",
 		Quota:            quota,
 		Content:          "模型测试",
-		UseTimeSeconds:   int(consumedTime),
+		UseTimeMs:        useTimeMs,
 		IsStream:         info.IsStream,
 		Group:            info.UsingGroup,
 		Other:            other,

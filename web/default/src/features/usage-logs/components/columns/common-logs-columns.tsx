@@ -43,6 +43,7 @@ import {
   formatModelName,
   formatRatioCompact,
   getFirstResponseTimeColor,
+  getLogTiming,
   getResponseTimeColor,
   getTieredBillingSummary,
   hasAnyCacheTokens,
@@ -549,23 +550,21 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
         const log = row.original
         if (!isTimingLogType(log.type)) return null
 
-        const useTime = row.getValue('use_time') as number
         const other = parseLogOther(log.other)
-        const frt = other?.frt
-        const tokensPerSecond =
-          useTime > 0 && log.completion_tokens > 0
-            ? log.completion_tokens / useTime
-            : null
-        // NOTE: use_time is whole seconds, so decode speed is skipped when under 1s to avoid inflated values.
-        const decodeSeconds = frt != null && frt > 0 ? useTime - frt / 1000 : 0
-        const decodeTps =
-          log.is_stream && decodeSeconds >= 1 && log.completion_tokens > 0
-            ? log.completion_tokens / decodeSeconds
-            : null
-        const timeVariant = getResponseTimeColor(useTime, log.completion_tokens)
-        const frtVariant = frt
-          ? getFirstResponseTimeColor(frt / 1000)
-          : 'neutral'
+        const {
+          durationSeconds,
+          firstResponseSeconds,
+          tokensPerSecond,
+          decodeTps,
+        } = getLogTiming(log, other)
+        const timeVariant = getResponseTimeColor(
+          durationSeconds,
+          log.completion_tokens
+        )
+        const frtVariant =
+          firstResponseSeconds == null
+            ? 'neutral'
+            : getFirstResponseTimeColor(firstResponseSeconds)
 
         const timingBgMap: Record<string, string> = {
           success:
@@ -582,16 +581,16 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
           <div className='flex flex-col gap-1'>
             <div className='flex items-center gap-1.5'>
               <StatusBadge
-                label={formatUseTime(useTime)}
+                label={formatUseTime(durationSeconds)}
                 variant={timeVariant as StatusBadgeProps['variant']}
                 size='sm'
                 copyable={false}
                 className={cn('rounded-md font-mono', timingBgMap[timeVariant])}
               />
               {log.is_stream &&
-                (frt != null && frt > 0 ? (
+                (firstResponseSeconds != null ? (
                   <StatusBadge
-                    label={formatUseTime(frt / 1000)}
+                    label={formatUseTime(firstResponseSeconds)}
                     variant={frtVariant as StatusBadgeProps['variant']}
                     size='sm'
                     showDot={false}

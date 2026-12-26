@@ -140,6 +140,7 @@ export interface LogOtherData {
   upstream_model_name?: string
   audio_ratio?: number
   audio_completion_ratio?: number
+  use_time_ms?: number
   frt?: number
   // Tiered (expression-based) billing fields, set by backend when
   // billing_mode === 'tiered_expr'. expr_b64 is the base64-encoded billing

@@ -161,26 +161,28 @@ func RecordTopupLog(userId int, content string, callerIp string, paymentMethod s
 	}
 }
 
-// withRequestCompression adds the algorithm the client compressed its request body with, so every log written for a request carries it.
-func withRequestCompression(c *gin.Context, other map[string]interface{}) map[string]interface{} {
+func (log *Log) setRequestMetadata(c *gin.Context, other map[string]interface{}, useTimeMs int64) {
 	encoding := common.GetContextKeyString(c, constant.ContextKeyRequestContentEncoding)
-	if encoding == "" {
-		return other
-	}
-	if other == nil {
+	if other == nil && (encoding != "" || useTimeMs > 0) {
 		other = make(map[string]interface{})
 	}
-	other["request_compression"] = encoding
-	return other
+	if encoding != "" {
+		other["request_compression"] = encoding
+	}
+	if useTimeMs > 0 {
+		// NOTE: The use_time column and existing API clients expect whole seconds.
+		log.UseTime = int(useTimeMs / 1000)
+		other["use_time_ms"] = useTimeMs
+	}
+	log.Other = common.MapToJsonStr(other)
 }
 
-func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string, tokenName string, content string, tokenId int, useTimeSeconds int,
+func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string, tokenName string, content string, tokenId int, useTimeMs int64,
 	isStream bool, group string, other map[string]interface{}) {
 	logger.LogInfo(c, fmt.Sprintf("record error log: userId=%d, channelId=%d, modelName=%s, tokenName=%s, content=%s", userId, channelId, modelName, tokenName, common.LocalLogPreview(content)))
 	username := c.GetString("username")
 	requestId := c.GetString(common.RequestIdKey)
 	upstreamRequestId := c.GetString(common.UpstreamRequestIdKey)
-	otherStr := common.MapToJsonStr(withRequestCompression(c, other))
 	// 判断是否需要记录 IP
 	needRecordIp := false
 	if settingMap, err := GetUserSetting(userId, false); err == nil {
@@ -201,7 +203,6 @@ func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string,
 		Quota:            0,
 		ChannelId:        channelId,
 		TokenId:          tokenId,
-		UseTime:          useTimeSeconds,
 		IsStream:         isStream,
 		Group:            group,
 		Ip: func() string {
@@ -212,8 +213,8 @@ func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string,
 		}(),
 		RequestId:         requestId,
 		UpstreamRequestId: upstreamRequestId,
-		Other:             otherStr,
 	}
+	log.setRequestMetadata(c, other, useTimeMs)
 	err := LOG_DB.Create(log).Error
 	if err != nil {
 		logger.LogError(c, "failed to record log: "+err.Error())
@@ -229,7 +230,7 @@ type RecordConsumeLogParams struct {
 	Quota            int                    `json:"quota"`
 	Content          string                 `json:"content"`
 	TokenId          int                    `json:"token_id"`
-	UseTimeSeconds   int                    `json:"use_time_seconds"`
+	UseTimeMs        int64                  `json:"use_time_ms"`
 	IsStream         bool                   `json:"is_stream"`
 	Group            string                 `json:"group"`
 	Other            map[string]interface{} `json:"other"`
@@ -243,7 +244,6 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	username := c.GetString("username")
 	requestId := c.GetString(common.RequestIdKey)
 	upstreamRequestId := c.GetString(common.UpstreamRequestIdKey)
-	otherStr := common.MapToJsonStr(withRequestCompression(c, params.Other))
 	// 判断是否需要记录 IP
 	needRecordIp := false
 	if settingMap, err := GetUserSetting(userId, false); err == nil {
@@ -264,7 +264,6 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 		Quota:            params.Quota,
 		ChannelId:        params.ChannelId,
 		TokenId:          params.TokenId,
-		UseTime:          params.UseTimeSeconds,
 		IsStream:         params.IsStream,
 		Group:            params.Group,
 		Ip: func() string {
@@ -275,8 +274,8 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 		}(),
 		RequestId:         requestId,
 		UpstreamRequestId: upstreamRequestId,
-		Other:             otherStr,
 	}
+	log.setRequestMetadata(c, params.Other, params.UseTimeMs)
 	err := LOG_DB.Create(log).Error
 	if err != nil {
 		logger.LogError(c, "failed to record log: "+err.Error())

@@ -193,10 +193,10 @@ export function formatTokens(tokens: number): string {
  * Format use time in seconds with appropriate unit
  */
 export function formatUseTime(seconds: number): string {
-  if (seconds < 60) return `${seconds.toFixed(1)}s`
-  const minutes = Math.floor(seconds / 60)
-  const remainingSeconds = seconds % 60
-  return `${minutes}m ${remainingSeconds.toFixed(0)}s`
+  const ms = Math.round(seconds * 1000)
+  if (ms > 0 && ms < 1000) return `${ms}ms`
+  if (ms < 60_000) return `${ms / 1000}s`
+  return `${Math.floor(ms / 60_000)}m ${(ms % 60_000) / 1000}s`
 }
 
 /**

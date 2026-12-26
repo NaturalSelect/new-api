@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
@@ -96,6 +95,7 @@ func deepSeekToolLogContent(format types.RelayFormat, resultCount int) string {
 }
 
 func PostDeepSeekToolConsumeQuota(ctx *gin.Context, info *relaycommon.RelayInfo, resultCount int) error {
+	useTimeMs := info.ElapsedMs()
 	price := info.PriceData
 	quota := price.Quota
 	if resultCount == 0 {
@@ -113,24 +113,24 @@ func PostDeepSeekToolConsumeQuota(ctx *gin.Context, info *relaycommon.RelayInfo,
 	other["pre_consumed_quota"] = info.FinalPreConsumedQuota
 	other["refunded_quota"] = max(info.FinalPreConsumedQuota-quota, 0)
 	model.RecordConsumeLog(ctx, info.UserId, model.RecordConsumeLogParams{
-		ChannelId:      info.ChannelId,
-		ModelName:      info.OriginModelName,
-		TokenName:      ctx.GetString("token_name"),
-		Quota:          quota,
-		Content:        deepSeekToolLogContent(info.RelayFormat, resultCount),
-		TokenId:        info.TokenId,
-		UseTimeSeconds: int(time.Since(info.StartTime).Seconds()),
-		Group:          info.UsingGroup,
-		Other:          other,
+		ChannelId: info.ChannelId,
+		ModelName: info.OriginModelName,
+		TokenName: ctx.GetString("token_name"),
+		Quota:     quota,
+		Content:   deepSeekToolLogContent(info.RelayFormat, resultCount),
+		TokenId:   info.TokenId,
+		UseTimeMs: useTimeMs,
+		Group:     info.UsingGroup,
+		Other:     other,
 	})
 	return nil
 }
 
 func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, modelName string,
 	billing *RealtimeBilling, extraContent string) {
+	useTimeMs := relayInfo.ElapsedMs()
 	usage := &billing.RealtimeUsage
 	quota, tieredResult := billing.finalQuota(relayInfo)
-	useTimeSeconds := time.Now().Unix() - relayInfo.StartTime.Unix()
 
 	tokenName := ctx.GetString("token_name")
 	price := relayInfo.TokenPricing().Effective(relayInfo.PriceData)
@@ -186,7 +186,7 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		Quota:            quota,
 		Content:          logContent,
 		TokenId:          relayInfo.TokenId,
-		UseTimeSeconds:   int(useTimeSeconds),
+		UseTimeMs:        useTimeMs,
 		IsStream:         relayInfo.IsStream,
 		Group:            relayInfo.UsingGroup,
 		Other:            other,
@@ -215,6 +215,7 @@ func CalcOpenRouterCacheCreateTokens(usage dto.Usage, priceData types.PriceData)
 }
 
 func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent string) {
+	useTimeMs := relayInfo.ElapsedMs()
 	normalized := *usage
 	usage = &normalized
 	normalizeAudioDetails(usage.PromptTokens, usage.CompletionTokens, &usage.PromptTokensDetails, &usage.CompletionTokenDetails)
@@ -229,7 +230,6 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		tieredResult = tieredRes
 	}
 
-	useTimeSeconds := time.Now().Unix() - relayInfo.StartTime.Unix()
 	tokenName := ctx.GetString("token_name")
 	base := relayInfo.PriceData
 	pricing := relayInfo.TokenPricing()
@@ -288,7 +288,7 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		Quota:            quota,
 		Content:          logContent,
 		TokenId:          relayInfo.TokenId,
-		UseTimeSeconds:   int(useTimeSeconds),
+		UseTimeMs:        useTimeMs,
 		IsStream:         relayInfo.IsStream,
 		Group:            relayInfo.UsingGroup,
 		Other:            other,

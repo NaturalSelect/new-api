@@ -106,6 +106,33 @@ export function parseLogOther(other: string): LogOtherData | null {
   }
 }
 
+export function getLogTiming(
+  log: Pick<UsageLog, 'use_time' | 'is_stream' | 'completion_tokens'>,
+  other: LogOtherData | null
+): {
+  durationSeconds: number
+  firstResponseSeconds: number | null
+  tokensPerSecond: number | null
+  decodeTps: number | null
+} {
+  const durationMs = other?.use_time_ms ?? log.use_time * 1000
+  const firstResponseMs =
+    log.is_stream && other?.frt != null && other.frt > 0 ? other.frt : null
+  const decodeMs = firstResponseMs == null ? 0 : durationMs - firstResponseMs
+  // NOTE: Older logs only store whole seconds, so short decode intervals are unreliable.
+  const minDecodeMs = other?.use_time_ms == null ? 1000 : 1
+  const tokens = log.completion_tokens
+  return {
+    durationSeconds: durationMs / 1000,
+    firstResponseSeconds:
+      firstResponseMs == null ? null : firstResponseMs / 1000,
+    tokensPerSecond:
+      tokens > 0 && durationMs > 0 ? (tokens * 1000) / durationMs : null,
+    decodeTps:
+      tokens > 0 && decodeMs >= minDecodeMs ? (tokens * 1000) / decodeMs : null,
+  }
+}
+
 /**
  * Get time color based on duration (in seconds)
  */

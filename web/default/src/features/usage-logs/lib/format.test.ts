@@ -46,6 +46,14 @@ test('shows subsecond requests even when the whole-second field is zero', () => 
   assert.equal(formatUseTime(119.999), '1m 59.999s')
 })
 
+test('rounds timing badges to tenths of a second but keeps milliseconds below one second', () => {
+  assert.equal(formatUseTime(1.409, 'compact'), '1.4s')
+  assert.equal(formatUseTime(2, 'compact'), '2s')
+  assert.equal(formatUseTime(0.64, 'compact'), '640ms')
+  assert.equal(formatUseTime(61.45, 'compact'), '1m 1.5s')
+  assert.equal(formatUseTime(119.999, 'compact'), '2m 0s')
+})
+
 test('keeps the whole-second fallback and short decode guard for older logs', () => {
   assert.equal(getLogTiming(stream, null).tokensPerSecond, 80)
   assert.equal(getLogTiming(stream, { frt: 400 }).decodeTps, null)

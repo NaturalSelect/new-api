@@ -192,11 +192,15 @@ export function formatTokens(tokens: number): string {
 /**
  * Format use time in seconds with appropriate unit
  */
-export function formatUseTime(seconds: number): string {
+export function formatUseTime(
+  seconds: number,
+  style: 'precise' | 'compact' = 'precise'
+): string {
   const ms = Math.round(seconds * 1000)
   if (ms > 0 && ms < 1000) return `${ms}ms`
-  if (ms < 60_000) return `${ms / 1000}s`
-  return `${Math.floor(ms / 60_000)}m ${(ms % 60_000) / 1000}s`
+  const displayMs = style === 'compact' ? Math.round(ms / 100) * 100 : ms
+  if (displayMs < 60_000) return `${displayMs / 1000}s`
+  return `${Math.floor(displayMs / 60_000)}m ${(displayMs % 60_000) / 1000}s`
 }
 
 /**

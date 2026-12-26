@@ -581,7 +581,7 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
           <div className='flex flex-col gap-1'>
             <div className='flex items-center gap-1.5'>
               <StatusBadge
-                label={formatUseTime(durationSeconds)}
+                label={formatUseTime(durationSeconds, 'compact')}
                 variant={timeVariant as StatusBadgeProps['variant']}
                 size='sm'
                 copyable={false}
@@ -590,7 +590,7 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
               {log.is_stream &&
                 (firstResponseSeconds != null ? (
                   <StatusBadge
-                    label={formatUseTime(firstResponseSeconds)}
+                    label={formatUseTime(firstResponseSeconds, 'compact')}
                     variant={frtVariant as StatusBadgeProps['variant']}
                     size='sm'
                     showDot={false}

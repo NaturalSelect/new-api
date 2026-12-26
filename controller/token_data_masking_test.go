@@ -12,6 +12,30 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestAddTokenDataMasking(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+		want bool
+	}{
+		{"omitted", map[string]any{"name": "test"}, true},
+		{"enabled", map[string]any{"name": "test", "data_masking_enabled": true}, true},
+		{"disabled", map[string]any{"name": "test", "data_masking_enabled": false}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupTokenControllerTestDB(t)
+			ctx, recorder := newAuthenticatedContext(t, http.MethodPost, "/api/token/", tc.body, 1)
+			AddToken(ctx)
+			resp := decodeAPIResponse(t, recorder)
+			require.True(t, resp.Success, resp.Message)
+
+			var token model.Token
+			require.NoError(t, db.First(&token, "user_id = ?", 1).Error)
+			require.Equal(t, tc.want, token.DataMaskingEnabled)
+		})
+	}
+}
+
 func TestTokenDataMaskingToggleAndOmit(t *testing.T) {
 	db := setupTokenControllerTestDB(t)
 

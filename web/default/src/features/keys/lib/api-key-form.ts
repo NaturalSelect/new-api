@@ -95,7 +95,7 @@ export const API_KEY_FORM_DEFAULT_VALUES: ApiKeyFormValues = {
   allow_ips: '',
   group: DEFAULT_GROUP,
   cross_group_retry: true,
-  data_masking_enabled: false,
+  data_masking_enabled: true,
   tokenCount: 1,
   quota_limit_5h_dollars: 0,
   quota_limit_7d_dollars: 0,

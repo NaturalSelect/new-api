@@ -238,8 +238,10 @@ func GetTokenUsage(c *gin.Context) {
 	})
 }
 
+const defaultTokenDataMaskingEnabled = true
+
 func AddToken(c *gin.Context) {
-	token := model.Token{}
+	token := model.Token{DataMaskingEnabled: defaultTokenDataMaskingEnabled}
 	err := c.ShouldBindJSON(&token)
 	if err != nil {
 		common.ApiError(c, err)

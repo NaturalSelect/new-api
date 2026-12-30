@@ -55,10 +55,38 @@ type BillingSnapshot struct {
 
 // TieredResult holds everything needed after running tiered settlement.
 type TieredResult struct {
-	ActualQuotaBeforeGroup float64 `json:"actual_quota_before_group"`
-	ActualQuotaAfterGroup  int     `json:"actual_quota_after_group"`
-	MatchedTier            string  `json:"matched_tier"`
-	CrossedTier            bool    `json:"crossed_tier"`
+	ActualQuotaBeforeGroup float64       `json:"actual_quota_before_group"`
+	ActualQuotaAfterGroup  int           `json:"actual_quota_after_group"`
+	MatchedTier            string        `json:"matched_tier"`
+	CrossedTier            bool          `json:"crossed_tier"`
+	Parts                  []BillingPart `json:"parts,omitempty"`
+	AppliedRates           *TokenRates   `json:"-"`
+}
+
+type TokenRates struct {
+	Input, Output, CacheRead, CacheWrite float64
+}
+
+type PricedUsage struct {
+	Tokens      TokenParams
+	ServiceTier string
+	Rates       TokenRates
+}
+
+type BillingTerm struct {
+	Key    string  `json:"key"`
+	Tokens float64 `json:"tokens"`
+	Price  float64 `json:"price"` // NOTE: USD per million tokens, before multipliers.
+	Ratio  float64 `json:"ratio"`
+}
+
+type BillingPart struct {
+	ServiceTier  string        `json:"service_tier,omitempty"`
+	Terms        []BillingTerm `json:"terms,omitempty"`
+	FixedUSD     float64       `json:"fixed_usd,omitempty"`
+	Multiplier   float64       `json:"multiplier"`
+	EvaluatedUSD *float64      `json:"evaluated_usd,omitempty"`
+	Status       string        `json:"status,omitempty"`
 }
 
 // ExprHashString returns the SHA-256 hex digest of an expression string.

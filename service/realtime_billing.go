@@ -2,11 +2,14 @@ package service
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/types"
 )
 
 // NOTE: Round accumulated usage once per tier, not once per turn.
@@ -19,7 +22,8 @@ type RealtimeBilling struct {
 
 type realtimeTier struct {
 	dto.RealtimeUsage
-	quota int
+	quota       int
+	calculation billingCalculation
 }
 
 func (b *RealtimeBilling) Consume(info *relaycommon.RelayInfo, usage *dto.RealtimeUsage, requestedTier string) error {
@@ -52,7 +56,8 @@ func (b *RealtimeBilling) Consume(info *relaycommon.RelayInfo, usage *dto.Realti
 		return nil
 	}
 
-	quota := calculateAudioQuota(info.PriceData, info.TokenPricing(), tier.InputTokenDetails, tier.OutputTokenDetails)
+	quota, calculation := calculateAudioQuota(info.PriceData, info.TokenPricing(), tier.InputTokenDetails, tier.OutputTokenDetails)
+	tier.calculation = calculation
 	b.quota += quota - tier.quota
 	tier.quota = quota
 
@@ -76,26 +81,38 @@ func (b *RealtimeBilling) finalQuota(info *relaycommon.RelayInfo) (int, *billing
 	}
 	if snap := info.TieredBillingSnapshot; snap != nil {
 		used := billingexpr.UsedVars(snap.ExprString)
-		settle := func(usage dto.RealtimeUsage) (int, *billingexpr.TieredResult) {
-			params := BuildTieredTokenParams(&dto.Usage{
+		tokens := func(usage dto.RealtimeUsage) billingexpr.TokenParams {
+			return BuildTieredTokenParams(&dto.Usage{
 				PromptTokens: usage.InputTokens, CompletionTokens: usage.OutputTokens,
 				PromptTokensDetails: usage.InputTokenDetails, CompletionTokenDetails: usage.OutputTokenDetails,
 			}, false, used)
-			_, quota, result := TryTieredSettle(info, params)
+		}
+		if len(b.tiers) <= 1 {
+			_, quota, result := TryTieredSettle(info, tokens(b.RealtimeUsage))
 			return quota, result
 		}
-		if len(b.tiers) <= 1 || !billingexpr.UsesServiceTier(snap.ExprString) {
-			return settle(b.RealtimeUsage)
-		}
 		defer func() { info.UpstreamServiceTier = "" }()
+		names := slices.Sorted(maps.Keys(b.tiers))
+		if !billingexpr.UsesServiceTier(snap.ExprString) {
+			// NOTE: Select the branch on session totals and charge its fixed term only once.
+			groups := make([]billingexpr.PricedUsage, 0, len(names))
+			for _, name := range names {
+				info.UpstreamServiceTier = name
+				groups = append(groups, info.PricedUsage(tokens(b.tiers[name].RealtimeUsage)))
+			}
+			info.UpstreamServiceTier = ""
+			_, quota, result := settlePricedUsage(info, tokens(b.RealtimeUsage), groups)
+			return quota, result
+		}
 		total := &billingexpr.TieredResult{MatchedTier: "mixed"}
-		for name, tier := range b.tiers {
+		for _, name := range names {
 			info.UpstreamServiceTier = name
-			quota, result := settle(tier.RealtimeUsage)
+			_, quota, result := TryTieredSettle(info, tokens(b.tiers[name].RealtimeUsage))
 			if result == nil {
 				// NOTE: On expression failure the fallback is the hold for the entire session.
 				return quota, nil
 			}
+			total.Parts = append(total.Parts, result.Parts...)
 			total.ActualQuotaBeforeGroup += result.ActualQuotaBeforeGroup
 			total.ActualQuotaAfterGroup += quota
 			total.CrossedTier = total.CrossedTier || result.CrossedTier
@@ -106,6 +123,24 @@ func (b *RealtimeBilling) finalQuota(info *relaycommon.RelayInfo) (int, *billing
 		return info.PriceData.GroupRatioInfo.PerCallQuota(info.PriceData.ModelPrice), nil
 	}
 	return b.quota, nil
+}
+
+func (b *RealtimeBilling) calculation(price types.PriceData) billingCalculation {
+	calculation := standardCalculation(price)
+	if price.UsePrice {
+		calculation.Parts = []billingexpr.BillingPart{{FixedUSD: price.ModelPrice, Multiplier: 1}}
+		calculation.UnroundedQuota = price.ModelPrice * calculation.QuotaPerUnit * calculation.GroupRatio
+		return calculation
+	}
+	for _, name := range slices.Sorted(maps.Keys(b.tiers)) {
+		bucket := b.tiers[name].calculation
+		for _, part := range bucket.Parts {
+			part.ServiceTier = name
+			calculation.Parts = append(calculation.Parts, part)
+		}
+		calculation.UnroundedQuota += bucket.UnroundedQuota
+	}
+	return calculation
 }
 
 func (b *RealtimeBilling) applyLogTier(other map[string]any) {

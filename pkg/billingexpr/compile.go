@@ -29,6 +29,7 @@ func ParseExprVersion(exprStr string) (version int, body string) {
 type cachedEntry struct {
 	prog     *vm.Program
 	usedVars map[string]bool
+	pricing  linearPricing
 	version  int
 }
 
@@ -75,20 +76,24 @@ func getCompileEnv(version int) map[string]interface{} {
 // CompileFromCache compiles an expression string, using a cached program when
 // available. The cache is keyed by the SHA-256 hex digest of the expression.
 func CompileFromCache(exprStr string) (*vm.Program, error) {
-	return compileFromCacheByHash(exprStr, ExprHashString(exprStr))
+	return CompileFromCacheByHash(exprStr, ExprHashString(exprStr))
 }
 
 // CompileFromCacheByHash is like CompileFromCache but accepts a pre-computed
 // hash, useful when the caller already has the BillingSnapshot.ExprHash.
 func CompileFromCacheByHash(exprStr, hash string) (*vm.Program, error) {
-	return compileFromCacheByHash(exprStr, hash)
+	entry, err := compileFromCacheByHash(exprStr, hash)
+	if err != nil {
+		return nil, err
+	}
+	return entry.prog, nil
 }
 
-func compileFromCacheByHash(exprStr, hash string) (*vm.Program, error) {
+func compileFromCacheByHash(exprStr, hash string) (*cachedEntry, error) {
 	cacheMu.RLock()
 	if entry, ok := cache[hash]; ok {
 		cacheMu.RUnlock()
-		return entry.prog, nil
+		return entry, nil
 	}
 	cacheMu.RUnlock()
 
@@ -98,16 +103,20 @@ func compileFromCacheByHash(exprStr, hash string) (*vm.Program, error) {
 		return nil, fmt.Errorf("expr compile error: %w", err)
 	}
 
-	vars := extractUsedVars(prog)
+	entry := &cachedEntry{
+		prog: prog, version: version,
+		usedVars: extractUsedVars(prog),
+		pricing:  analyzePricing(prog.Node()),
+	}
 
 	cacheMu.Lock()
 	if len(cache) >= maxCacheSize {
 		cache = make(map[string]*cachedEntry, 64)
 	}
-	cache[hash] = &cachedEntry{prog: prog, usedVars: vars, version: version}
+	cache[hash] = entry
 	cacheMu.Unlock()
 
-	return prog, nil
+	return entry, nil
 }
 
 // ExprVersion returns the version of a cached expression. Returns DefaultExprVersion
@@ -156,25 +165,11 @@ func UsedVars(exprStr string) map[string]bool {
 	if exprStr == "" {
 		return nil
 	}
-	hash := ExprHashString(exprStr)
-	cacheMu.RLock()
-	if entry, ok := cache[hash]; ok {
-		cacheMu.RUnlock()
-		return entry.usedVars
-	}
-	cacheMu.RUnlock()
-
-	// Compile (and cache) to populate usedVars
-	if _, err := compileFromCacheByHash(exprStr, hash); err != nil {
+	entry, err := compileFromCacheByHash(exprStr, ExprHashString(exprStr))
+	if err != nil {
 		return nil
 	}
-	cacheMu.RLock()
-	entry, ok := cache[hash]
-	cacheMu.RUnlock()
-	if ok {
-		return entry.usedVars
-	}
-	return nil
+	return entry.usedVars
 }
 
 // InvalidateCache clears the compiled-expression cache.

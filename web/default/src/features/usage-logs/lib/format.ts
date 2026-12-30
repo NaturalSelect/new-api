@@ -16,6 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import {
+  formatBillingCurrencyFromUSD,
+  getCurrencyDisplay,
+} from '@/lib/currency'
+import { formatLogQuota } from '@/lib/format'
 import type { StatusBadgeProps } from '@/components/status-badge'
 import {
   BILLING_PRICING_VARS,
@@ -25,7 +30,7 @@ import {
 } from '@/features/pricing/lib/billing-expr'
 import { formatServiceTierRate } from '@/features/pricing/lib/service-tier'
 import type { UsageLog } from '../data/schema'
-import type { LogOtherData } from '../types'
+import type { BillingPart, BillingTerm, LogOtherData } from '../types'
 
 export { normalizeTierLabel }
 
@@ -216,6 +221,10 @@ export function formatServiceTiers(
   t: (key: string) => string
 ): TierBadge[] {
   const badges: TierBadge[] = []
+  const calculation = other?.billing_calculation
+  const skipTierRate =
+    calculation?.fallback_quota != null ||
+    calculation?.parts?.some((part) => part.status != null)
   const requested = other?.requested_service_tier
   const showRequest =
     typeof requested === 'string' &&
@@ -235,12 +244,13 @@ export function formatServiceTiers(
     const tier = value.trim()
     const ratio = other?.[`${field}_ratio`]
     const mixed = field === 'service_tier' && other?.service_tier_mixed
+    const showRate = field === 'speed' || (!mixed && !skipTierRate)
     const components =
-      field === 'service_tier' && !mixed
+      field === 'service_tier' && showRate
         ? other?.service_tier_ratios
         : undefined
     const hasRatio =
-      !mixed &&
+      showRate &&
       !components &&
       ratio != null &&
       Number.isFinite(ratio) &&
@@ -264,6 +274,127 @@ export function formatServiceTiers(
     badges.push({ field, title, label, variant })
   }
   return badges
+}
+
+type Translate = (key: string) => string
+
+// NOTE: Unit prices and pre-rounding costs can be much smaller than one quota unit.
+export function formatBillingPrice(usd: number): string {
+  return formatBillingCurrencyFromUSD(usd, {
+    digitsLarge: 10,
+    digitsSmall: 16,
+    abbreviate: false,
+  })
+}
+
+export function billingTermLabel(key: string, t: Translate): string {
+  if (key === 'cc5m') return t('Cache Write (5m)')
+  const variable = BILLING_PRICING_VARS.find((v) => v.key === key)
+  return variable ? t(variable.shortLabel) : key
+}
+
+function formatTokenSum(terms: BillingTerm[], t: Translate): string {
+  const ratio = terms[0].ratio
+  const uniform = terms.every((term) => term.ratio === ratio)
+  const charges = terms.map((term) => {
+    const label = billingTermLabel(term.key, t)
+    const price = formatBillingPrice(term.price)
+    const charge = `${label} ${term.tokens.toLocaleString()} × ${price}/M`
+    return uniform ? charge : `${charge} × ${term.ratio}`
+  })
+  const sum = `(${charges.join(' + ')})`
+  if (uniform && ratio !== 1) return `${sum} × ${ratio} (${t('Service tier')})`
+  return sum
+}
+
+function formatBillingPart(
+  part: BillingPart,
+  dynamic: boolean,
+  t: Translate
+): string {
+  let amount: string
+  if (part.evaluated_usd != null) {
+    amount = formatBillingPrice(part.evaluated_usd)
+    if (!part.status) amount += ` (${t('Expression')})`
+  } else {
+    const tokens = part.terms?.length ? formatTokenSum(part.terms, t) : ''
+    amount = tokens || formatBillingPrice(0)
+    if (part.fixed_usd != null) {
+      const fixed = `${formatBillingPrice(part.fixed_usd)} (${t('Fixed price')})`
+      amount = tokens ? `(${tokens} + ${fixed})` : fixed
+    }
+    if (part.multiplier != null && part.multiplier !== 1) {
+      const label = dynamic ? t('Request multiplier') : t('Inference speed')
+      amount += ` × ${part.multiplier} (${label})`
+    }
+  }
+  if (part.status === 'explicit') {
+    amount += ` (${t('The expression handles the service tier')})`
+  } else if (part.status === 'unsupported') {
+    amount += ` (${t('Complex expression: no automatic service tier adjustment')})`
+  }
+  return part.service_tier
+    ? `[${tierName(part.service_tier, t)}] ${amount}`
+    : amount
+}
+
+// NOTE: Legacy logs lack enough information to reconstruct settlement.
+export function formatBillingCalculation(
+  log: Pick<UsageLog, 'quota'>,
+  other: LogOtherData | null,
+  t: Translate
+): string | null {
+  const calc = other?.billing_calculation
+  if (
+    !calc ||
+    !Number.isFinite(calc.group_ratio) ||
+    !Number.isFinite(calc.unrounded_quota) ||
+    !Number.isFinite(calc.quota_per_unit) ||
+    calc.quota_per_unit <= 0
+  ) {
+    return null
+  }
+
+  // NOTE: A historical quota conversion can differ from today's display setting.
+  const { config, meta } = getCurrencyDisplay()
+  const showQuota =
+    meta.kind === 'tokens' || calc.quota_per_unit !== config.quotaPerUnit
+  const quotaAmount = (value: number): string => {
+    if (showQuota) return `${value} ${t('Quota')}`
+    return formatBillingPrice(value / calc.quota_per_unit)
+  }
+
+  let formula = ''
+  if (calc.fallback_quota != null) {
+    formula = `${quotaAmount(calc.fallback_quota)} (${t('Fallback after expression error, group ratio included')})`
+  } else if (calc.parts?.length) {
+    const dynamic = other.billing_mode === 'tiered_expr'
+    const parts = calc.parts.map((part) => formatBillingPart(part, dynamic, t))
+    formula = parts.length === 1 ? parts[0] : `(${parts.join(' + ')})`
+    if (calc.group_ratio !== 1) {
+      formula += ` × ${calc.group_ratio} (${t('Group Ratio')})`
+    }
+    if (showQuota) {
+      formula += ` × ${calc.quota_per_unit.toLocaleString()} ${t('Quota')}/${formatBillingPrice(1)}`
+    }
+  }
+  if (calc.fees_quota != null) {
+    const fees = `${quotaAmount(calc.fees_quota)} (${t('Tool fees, group ratio included')})`
+    formula = formula ? `(${formula} + ${fees})` : fees
+  }
+  if (!formula) return null
+  if (calc.other_ratio != null && calc.other_ratio !== 1) {
+    formula += ` × ${calc.other_ratio} (${t('Other multiplier')})`
+  }
+
+  const total = formatLogQuota(log.quota)
+  if (calc.unrounded_quota !== log.quota) {
+    return `${formula} = ${quotaAmount(calc.unrounded_quota)} → ${total} (${t('Rounding or minimum charge')})`
+  }
+  if (showQuota && meta.kind !== 'tokens') {
+    return `${formula} = ${quotaAmount(log.quota)} → ${total}`
+  }
+  return `${formula} = ${total}`
 }
 
 /**

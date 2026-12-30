@@ -2,13 +2,13 @@
 
 ## Design Philosophy
 
-**One expression, one truth.** A single expression string completely defines a model's billing logic — pricing, tier conditions, cache/image/audio differentiation, time-based discounts, request-aware multipliers — all in one line. No scattered configuration, no implicit rules, no magic numbers.
+**One expression defines base pricing.** The expression sets token prices, tier conditions, cache/image/audio differentiation, time-based discounts and request-aware multipliers. Service-tier and group adjustments are applied at settlement and preview, not by the expression evaluator.
 
 The expression is the billing contract between the administrator and the system. What you write is what gets executed. The system's job is to evaluate it faithfully, not to interpret it.
 
 ### Core Principles
 
-1. **Expression is self-contained** — The expression string alone determines billing. No external ratio tables, no implicit completion multipliers, no hidden conversion factors. Given the same token counts and request context, the same expression always produces the same cost.
+1. **Expression is self-contained** — The expression determines the base cost without implicit completion multipliers. An expression that reads `param("service_tier")` owns all service-tier pricing, even when a condition does not match.
 
 2. **Variables are opt-in** — `p` (prompt) and `c` (completion) are the base. Cache (`cr`, `cc`, `cc1h`), image (`img`), and audio (`ai`, `ao`) variables are optional. If omitted, those tokens are included in `p`/`c` and priced at their rate. The system automatically detects which variables the expression uses (via AST introspection) and adjusts token normalization accordingly.
 
@@ -150,6 +150,14 @@ On save, the expression is validated:
 1. Compiled via `billingexpr.CompileFromCache()` — syntax check
 2. Smoke-tested with sample token vectors — ensures non-negative results
 
+### Service-tier adjustments
+
+Preview and settlement use `ComputePricedTieredQuota` with the request's frozen rate table and the tier forwarded after channel filtering and overrides. A response-reported tier does not replace the forwarded tier on ordinary requests. The expression runs once on unscaled counts so service-tier rates cannot change a context threshold.
+
+For flat linear token sums and uniquely labelled `tier` branches, the compiler records literal coefficients, bare token variables and additive constants. After selecting a branch, apply the input rate to `p`, `img`, `ai`, output to `c`, `img_o`, `ao`, cache read to `cr`, and cache write to `cc`, `cc1h`. Keep fixed terms unchanged and retain outer conditional multipliers. For example, `tier("base", p * 2 + c * 10 + 5)` with a uniform priority rate of 2 costs `(p * 2 + c * 10) * 2 + 5` before quota conversion. Tool fees remain separate. This does not enable automatic Claude speed multipliers for dynamic pricing.
+
+If the expression explicitly reads `param("service_tier")`, or the selected prices cannot be isolated safely, keep the original evaluated amount. Never use model-list probes for settlement. Mixed Realtime sessions use aggregate counts for branch selection and weight each bucket's token terms separately, with a single fixed charge. Explicit service-tier expressions continue to run per bucket.
+
 ### 3. Pre-consume (Quota Estimation)
 
 **File**: `relay/helper/price.go` → `modelPriceHelperTiered()`
@@ -157,9 +165,9 @@ On save, the expression is validated:
 When a request arrives and the model uses `tiered_expr` billing:
 1. Loads expression from `billing_setting.GetBillingExpr()`
 2. Builds `RequestInput` (headers + body) for `param()` / `header()` functions
-3. Runs expression with estimated tokens: `RunExprWithRequest(expr, {P, C}, requestInput)`
-4. Converts output to quota: `rawCost / 1,000,000 * QuotaPerUnit`
-5. Creates `BillingSnapshot` (frozen state for settlement) and stores on `RelayInfo`
+3. Builds a `BillingSnapshot` and previews the channel's service tier and model mapping.
+4. Evaluates estimated tokens with `ComputePricedTieredQuota` and converts the adjusted output to quota.
+5. Stores the estimate and frozen snapshot on `RelayInfo` for settlement.
 
 ### 4. Settlement (Actual Billing)
 
@@ -180,11 +188,9 @@ After the upstream response returns with actual token usage:
 
 ### 5. Log Display
 
-**Files**: `service/log_info_generate.go`, `web/src/helpers/render.jsx`
+**Files**: `service/log_info_generate.go`, `web/default/src/features/usage-logs/components/dialogs/details-dialog.tsx`
 
-Backend: `InjectTieredBillingInfo()` adds `billing_mode`, `expr_b64` (base64 expression), and `matched_tier` to the log's `other` JSON.
-
-Frontend: Detects `billing_mode === "tiered_expr"`, decodes `expr_b64`, parses tiers via shared `parseTiersFromExpr()`, and renders pricing breakdown.
+`InjectTieredBillingInfo()` adds `billing_mode`, `expr_b64`, `matched_tier` and the recorded `billing_calculation` to the log. The calculation includes normalized terms and applied rates or the evaluated amount for opaque expressions. The dialog displays the recorded calculation alongside the actual quota, without recalculating older records from current settings.
 
 ### 6. Model List Pricing (read-only)
 
@@ -228,7 +234,7 @@ This ensures that heavy cache usage doesn't cause the tier condition to incorrec
 Expression coefficients are $/1M tokens. Conversion to internal quota:
 
 ```
-quota = exprOutput / 1,000,000 * QuotaPerUnit * groupRatio
+quota = adjustedExprOutput / 1,000,000 * QuotaPerUnit * groupRatio
 ```
 
 This matches the per-call billing pattern: `quota = modelPrice * QuotaPerUnit * groupRatio`.

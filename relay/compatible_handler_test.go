@@ -16,6 +16,7 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 
@@ -157,6 +158,58 @@ func TestServiceTierPassthroughModelBilling(t *testing.T) {
 	}
 }
 
+func TestDynamicBillingServiceTierWalletAndLog(t *testing.T) {
+	const body = `{"model":"test-dynamic","service_tier":"priority","messages":[{"role":"user","content":"hi"}]}`
+	const response = `{"id":"chatcmpl_test","service_tier":"default","choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":20},"completion_tokens":10,"total_tokens":110}}`
+	saved := config.GlobalConfig.ExportAllConfigs()
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(saved)) })
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode": `{"test-dynamic":"tiered_expr"}`,
+		"billing_setting.billing_expr": `{"test-dynamic":"tier(\"base\", p * 2 + c * 10 + cr * 0.5)"}`,
+	}))
+	for _, tc := range []struct {
+		name        string
+		allow       bool
+		tier        string
+		hold, quota int
+	}{
+		{"forwarded", true, "priority", 300, 270},
+		{"filtered", false, "", 150, 135},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, sent := newTierBillingContext(t, constant.ChannelTypeOpenAI, false, "/v1/chat/completions", body, response)
+			common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{AllowServiceTier: tc.allow})
+			var req dto.GeneralOpenAIRequest
+			require.NoError(t, common.UnmarshalJsonStr(body, &req))
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, req.Model)
+			info := relaycommon.GenRelayInfoOpenAI(c, &req)
+			info.ForcePreConsume = true
+			rates, err := ratio_setting.ParseServiceTierRates(`{"test-dynamic":{"priority":2}}`)
+			require.NoError(t, err)
+			info.ServiceTierRates = rates
+			price, err := helper.ModelPriceHelper(c, info, 100, &types.TokenCountMeta{MaxTokens: 10})
+			require.NoError(t, err)
+			require.Equal(t, tc.hold, price.QuotaToPreConsume)
+			require.Nil(t, service.PreConsumeBilling(c, price.QuotaToPreConsume, info))
+			require.Nil(t, TextHelper(c, info))
+			other := checkTierSettlement(t, sent, tierTestRequest{Model: req.Model, ServiceTier: tc.tier}, tc.quota, 100)
+			require.Equal(t, "priority", other["requested_service_tier"])
+			if tc.allow {
+				require.Equal(t, 2.0, other["service_tier_ratio"])
+			} else {
+				require.NotContains(t, other, "service_tier_ratio")
+			}
+			calc := other["billing_calculation"].(map[string]any)
+			require.Equal(t, float64(tc.quota), calc["unrounded_quota"])
+			part := calc["parts"].([]any)[0].(map[string]any)
+			terms := part["terms"].([]any)
+			require.Len(t, terms, 3)
+			require.Equal(t, 80.0, terms[0].(map[string]any)["tokens"])
+			require.Equal(t, 0.5, terms[2].(map[string]any)["price"])
+		})
+	}
+}
+
 func TestServiceTierOpenRouterClaudeCacheBilling(t *testing.T) {
 	const body = `{"model":"anthropic/claude-3.7-sonnet","service_tier":"priority","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`
 	const response = `{"id":"chatcmpl_one","model":"anthropic/claude-3.7-sonnet","service_tier":"default","choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":80},"completion_tokens":1,"total_tokens":101}}`
@@ -186,6 +239,9 @@ func TestServiceTierOpenRouterClaudeCacheBilling(t *testing.T) {
 			other := checkTierSettlement(t, sent, tierTestRequest{Model: req.Model, ServiceTier: "priority"}, 60, tc.loggedPrompt)
 			require.Equal(t, "priority", other["requested_service_tier"])
 			require.Equal(t, "priority", other["matched_tier"])
+			require.NotContains(t, other, "service_tier_ratio")
+			calc := other["billing_calculation"].(map[string]any)
+			require.Equal(t, "explicit", calc["parts"].([]any)[0].(map[string]any)["status"])
 			require.Equal(t, 80.0, other["cache_tokens"])
 		})
 	}

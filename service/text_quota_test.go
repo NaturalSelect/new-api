@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
 
@@ -87,7 +88,37 @@ func TestServiceTierGeminiAudioInput(t *testing.T) {
 	require.Zero(t, calculateTextQuotaSummary(ctx, info, usage).AudioInputPrice)
 	_, quota, result := TryTieredTextSettle(info, usage)
 	require.NotNil(t, result)
-	require.Equal(t, 775, quota)
+	require.Equal(t, 1550, quota)
+	require.Equal(t, 2.0, result.Parts[0].Terms[1].Ratio)
+}
+
+func TestDynamicServiceTierAdjustsBeforeFeesAndRounding(t *testing.T) {
+	rates, err := ratio_setting.ParseServiceTierRates(`{"target":{"priority":{"input":2,"output":3,"cache_read":0.5}}}`)
+	require.NoError(t, err)
+	info := makeRelayInfo(`tier("base", p * 2 + c * 4 + cr + 1)`, 0.5, 100, 0)
+	info.ServiceTierRates = rates
+	info.OriginModelName = "alias"
+	info.ChannelMeta = &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenRouter, UpstreamModelName: "target"}
+	info.CaptureUpstreamPricingTier([]byte(`{"service_tier":"priority"}`))
+	info.UpstreamModelName = "response-snapshot"
+	usage := &dto.Usage{PromptTokens: 10, CompletionTokens: 1, PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 2}}
+	_, quota, result := TryTieredTextSettle(info, usage)
+	require.NotNil(t, result)
+	require.Equal(t, 23.0, result.ActualQuotaBeforeGroup)
+	require.Equal(t, 12, quota)
+	fees := decimal.NewFromFloat(1.75)
+	require.Equal(t, 13, composeTieredTextQuota(info, textQuotaSummary{ToolCallSurchargeQuota: fees}, quota, result))
+	other := map[string]any{}
+	injectTieredBillingInfo(other, info, result, fees)
+	require.Equal(t, ratio_setting.ServiceTierRate{Input: 2, Output: 3, CacheRead: 0.5, CacheWrite: 2}, other["service_tier_ratios"])
+	calc := other["billing_calculation"].(billingCalculation)
+	require.Equal(t, 13.25, calc.UnroundedQuota)
+	require.Equal(t, 1.75, calc.FeesQuota)
+	require.Equal(t, 0.000001, calc.Parts[0].FixedUSD)
+	info.CaptureUpstreamPricingTier([]byte(`{}`))
+	_, quota, result = TryTieredTextSettle(info, usage)
+	require.Nil(t, result.AppliedRates)
+	require.Equal(t, 6, quota)
 }
 
 func TestServiceTierOpenRouterClaudeExpressionInputs(t *testing.T) {
@@ -199,6 +230,17 @@ func TestServiceTierSplitChargesAndLogs(t *testing.T) {
 	usage := &dto.Usage{UsageSemantic: "anthropic", PromptTokens: 100, CompletionTokens: 10, PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 200, CachedCreationTokens: 16}, ClaudeCacheCreation5mTokens: 8, ClaudeCacheCreation1hTokens: 4}
 	s := calculateTextQuotaSummary(ctx, info, usage)
 	require.Equal(t, (100*3+50*4+20*2+(5+10+8)*5)*2, s.Quota)
+	require.Equal(t, float64(s.Quota), s.Calculation.UnroundedQuota)
+	part := s.Calculation.Parts[0]
+	require.Equal(t, 2.0, part.Multiplier)
+	require.Equal(t, []billingexpr.BillingTerm{
+		{Key: "p", Tokens: 100, Price: 4, Ratio: 3},
+		{Key: "c", Tokens: 10, Price: 20, Ratio: 4},
+		{Key: "cr", Tokens: 200, Price: 0.4, Ratio: 2},
+		{Key: "cc", Tokens: 4, Price: 5, Ratio: 5},
+		{Key: "cc5m", Tokens: 8, Price: 5, Ratio: 5},
+		{Key: "cc1h", Tokens: 4, Price: 8, Ratio: 5},
+	}, part.Terms)
 	require.Equal(t, 12.0, s.ModelRatio)
 	require.InDelta(t, 20.0/3, s.CompletionRatio, 1e-12)
 	require.InDelta(t, 0.2/3, s.CacheRatio, 1e-12)
@@ -254,6 +296,8 @@ func TestOpenAIServiceTierChargesTokensButNotToolCalls(t *testing.T) {
 	info.RecordOpenAIServiceTier("")
 	summary := calculateTextQuotaSummary(ctx, info, usage)
 	require.Equal(t, 660*6+625, summary.Quota)
+	require.Equal(t, 625.0, summary.Calculation.FeesQuota)
+	require.Equal(t, 800.0, summary.Calculation.Parts[0].Terms[0].Tokens)
 	require.Equal(t, 1.0, info.PriceData.ModelRatio)
 	other := GenerateTextOtherInfo(ctx, info, summary.ModelRatio, summary.GroupRatio, summary.CompletionRatio, summary.CacheTokens, summary.CacheRatio, summary.ModelPrice, -1)
 	require.Equal(t, "ultrafast", other["service_tier"])

@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
@@ -302,6 +303,14 @@ func (info *RelayInfo) serviceTierRate() ratio_setting.ServiceTierRate {
 	}
 	upstream := cmp.Or(info.serviceTierModel, info.UpstreamModelName)
 	return rates.RateForModels(info.ChannelType, info.OriginModelName, upstream, info.UpstreamServiceTier, info.StartTime)
+}
+
+func (info *RelayInfo) PricedUsage(tokens billingexpr.TokenParams) billingexpr.PricedUsage {
+	usage := billingexpr.PricedUsage{Tokens: tokens, Rates: billingexpr.TokenRates(info.serviceTierRate())}
+	if info.ChannelMeta != nil {
+		usage.ServiceTier = info.UpstreamServiceTier
+	}
+	return usage
 }
 
 type TokenPricing struct {

@@ -79,6 +79,11 @@ func TestRealtimeServiceTierWalletAndLog(t *testing.T) {
 	require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
 	require.Equal(t, "premium", other["requested_service_tier"])
 	require.Equal(t, true, other["service_tier_mixed"])
+	calculation := other["billing_calculation"].(map[string]any)
+	require.Equal(t, float64(log.Quota), calculation["unrounded_quota"])
+	parts := calculation["parts"].([]any)
+	require.Len(t, parts, 2)
+	require.Equal(t, "premium", parts[1].(map[string]any)["service_tier"])
 	require.NotContains(t, other, "service_tier_ratio")
 }
 
@@ -125,7 +130,8 @@ func TestRealtimeBillingSingleTierSurvivesIdleSwitch(t *testing.T) {
 	require.NoError(t, ratio_setting.UpdateServiceTierRatioByJSONString(`{}`))
 	info.RecordOpenAIServiceTier("premium")
 	quota, _ := bill.finalQuota(info)
-	require.Equal(t, calculateAudioQuota(info.PriceData, relaycommon.TokenPricing{Speed: 1, Tier: ratio_setting.UniformServiceTierRate(0.5)}, usage.InputTokenDetails, usage.OutputTokenDetails), quota)
+	want, _ := calculateAudioQuota(info.PriceData, relaycommon.TokenPricing{Speed: 1, Tier: ratio_setting.UniformServiceTierRate(0.5)}, usage.InputTokenDetails, usage.OutputTokenDetails)
+	require.Equal(t, want, quota)
 	require.Equal(t, []int{quota}, hold.targets)
 	require.Equal(t, *usage, bill.RealtimeUsage)
 	other := GenerateWssOtherInfo(newLogInfoContext(nil), info, &bill.RealtimeUsage, info.EffectiveModelRatio(), 0.5, 1, 1, 1, 0, -1)
@@ -275,20 +281,27 @@ func TestRealtimeBillingIndependentPricing(t *testing.T) {
 			info.PriceData.UsePrice = mode == "per_call"
 			want := info.PriceData.GroupRatioInfo.PerCallQuota(1)
 			if mode == "tiered_expr" {
-				const expr = `tier("all", p * 2 + c + 5)`
+				const expr = `len > 10 ? tier("all", p * 2 + c + 5) : tier("short", p)`
 				info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{
 					BillingMode: mode, ExprString: expr, ExprHash: billingexpr.ExprHashString(expr),
 					GroupRatio: 1, QuotaPerUnit: 1_000_000,
 				}
-				want = 2*20 + 4 + 5
+				want = 22*3 + 22/2 + 5
 			}
 			var bill RealtimeBilling
 			for _, tier := range []string{"premium", "flex"} {
 				info.RecordOpenAIServiceTier(tier)
 				require.NoError(t, bill.Consume(info, &dto.RealtimeUsage{InputTokens: 10, OutputTokens: 2, TotalTokens: 12}, tier))
 			}
-			quota, _ := bill.finalQuota(info)
+			quota, result := bill.finalQuota(info)
 			require.Equal(t, want, quota)
+			if mode == "tiered_expr" {
+				require.Equal(t, "all", result.MatchedTier)
+				require.Nil(t, result.AppliedRates)
+				require.Len(t, result.Parts, 2)
+				require.Equal(t, 0.5, result.Parts[0].Terms[0].Ratio)
+				require.Equal(t, 3.0, result.Parts[1].Terms[0].Ratio)
+			}
 			require.Empty(t, hold.targets)
 		})
 	}

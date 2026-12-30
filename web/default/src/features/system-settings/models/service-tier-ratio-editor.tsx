@@ -76,7 +76,10 @@ export function ServiceTierRatioEditor({ inputRef, ...props }: EditorProps) {
           'A number applies to all components. For separate multipliers, input is required and blank fields use its value.'
         )}{' '}
         {t(
-          'These multipliers apply to token pricing and Doubao video tasks, including fixed-price videos. They do not apply to fixed-price text or audio, tool fees, or billing expressions. Claude speed is independent.'
+          'These multipliers apply to token prices and Doubao video tasks, including fixed-price videos. They do not affect fixed text or audio charges, tool fees, or Claude speed.'
+        )}{' '}
+        {t(
+          'Dynamic pricing applies them only to linear token charges. No automatic adjustment is made if the expression reads param("service_tier") or the token charges cannot be separated.'
         )}
         <br />
         {t('Example')}: <code className='break-all'>{example}</code>

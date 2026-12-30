@@ -278,6 +278,38 @@ func TestModelPriceHelperClaudeSpeed(t *testing.T) {
 	}
 }
 
+func TestDynamicServiceTierPreview(t *testing.T) {
+	saved := config.GlobalConfig.ExportAllConfigs()
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(saved)) })
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode": `{"alias":"tiered_expr"}`,
+		"billing_setting.billing_expr": `{"alias":"len <= 100 ? tier(\"base\", p * 2 + c * 3 + 10) : tier(\"long\", p * 5)"}`,
+	}))
+	rates, err := ratio_setting.ParseServiceTierRates(`{"target":{"premium":{"input":2,"output":3},"flex":0.5}}`)
+	require.NoError(t, err)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	ctx.Set("model_mapping", `{"alias":"target"}`)
+	info := &relaycommon.RelayInfo{
+		OriginModelName: "alias", UsingGroup: "default", ServiceTierRates: rates,
+		Request: &dto.OpenAIResponsesRequest{Model: "alias", ServiceTier: "premium"},
+	}
+	check := func(want int) {
+		t.Helper()
+		price, err := ModelPriceHelper(ctx, info, 100, &types.TokenCountMeta{MaxTokens: 10})
+		require.NoError(t, err)
+		require.Equal(t, want, price.QuotaToPreConsume)
+		require.Equal(t, "base", info.TieredBillingSnapshot.EstimatedTier)
+		require.Equal(t, want, info.TieredBillingSnapshot.EstimatedQuotaAfterGroup)
+		require.Nil(t, info.ChannelMeta)
+	}
+	check(120)
+	common.SetContextKey(ctx, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{AllowServiceTier: true})
+	check(250)
+	common.SetContextKey(ctx, constant.ContextKeyChannelParamOverride, map[string]any{"service_tier": "flex"})
+	check(63)
+}
+
 func TestServiceTierExpressionPreview(t *testing.T) {
 	saved := config.GlobalConfig.ExportAllConfigs()
 	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(saved)) })

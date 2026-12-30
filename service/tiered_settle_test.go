@@ -152,6 +152,12 @@ func TestTryTieredSettleFallsBackToFrozenPreConsumeOnExprError(t *testing.T) {
 	if quota != 321 {
 		t.Fatalf("quota = %d, want 321", quota)
 	}
+	other := make(map[string]any)
+	injectTieredBillingInfo(other, relayInfo, result, decimal.NewFromInt(10))
+	calc := other["billing_calculation"].(billingCalculation)
+	if calc.FallbackQuota == nil || *calc.FallbackQuota != quota || calc.UnroundedQuota != 331 || len(calc.Parts) != 0 {
+		t.Fatalf("incorrect fallback calculation: %+v", calc)
+	}
 	if result != nil {
 		t.Fatalf("result = %#v, want nil", result)
 	}

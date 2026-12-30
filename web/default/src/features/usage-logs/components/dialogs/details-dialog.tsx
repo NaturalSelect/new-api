@@ -54,6 +54,9 @@ import { DynamicPricingBreakdown } from '@/features/pricing/components/dynamic-p
 import type { UsageLog } from '../../data/schema'
 import {
   parseLogOther,
+  billingTermLabel,
+  formatBillingCalculation,
+  formatBillingPrice,
   formatServiceTiers,
   getParamOverrideActionLabel,
   parseAuditLine,
@@ -152,18 +155,44 @@ function BillingBreakdown(props: {
   const isPerCall = isPerCallBilling(other.model_price)
   const isClaude = other.claude === true
   const isTieredExpr = other.billing_mode === 'tiered_expr'
-  const tieredSummary = getTieredBillingSummary(other)
+  const calculation = formatBillingCalculation(log, other, t)
+  const recorded = calculation ? other.billing_calculation : undefined
 
   const rows: Array<{ label: string; value: string }> = []
   const priceOpts = { digitsLarge: 4, digitsSmall: 6, abbreviate: false }
-  const fmtPrice = (usd: number) => formatBillingCurrencyFromUSD(usd, priceOpts)
+  const fmtPrice = recorded
+    ? formatBillingPrice
+    : (usd: number) => formatBillingCurrencyFromUSD(usd, priceOpts)
   const baseInputUSD = other.model_ratio != null ? other.model_ratio * 2.0 : 0
 
-  if (isTieredExpr) {
-    rows.push({
-      label: t('Billing Mode'),
-      value: t('Dynamic Pricing'),
-    })
+  let mode = isPerCall ? t('Per-call') : t('Per-token')
+  if (isTieredExpr) mode = t('Dynamic Pricing')
+  rows.push({ label: t('Billing Mode'), value: mode })
+
+  if (recorded) {
+    if (isTieredExpr && other.matched_tier) {
+      rows.push({ label: t('Matched Tier'), value: other.matched_tier })
+    }
+    // NOTE: Mixed tiers have no single unit price.
+    const part = recorded.parts?.length === 1 ? recorded.parts[0] : undefined
+    if (part && part.evaluated_usd == null) {
+      for (const term of part.terms ?? []) {
+        const adjusted = term.ratio !== 1 || (part.multiplier ?? 1) !== 1
+        const price = `${fmtPrice(term.price)}/M`
+        rows.push({
+          label: billingTermLabel(term.key, t),
+          value: adjusted ? `${price} (${t('Base Price')})` : price,
+        })
+      }
+      if (!isTieredExpr && isPerCall && part.fixed_usd != null) {
+        rows.push({
+          label: t('Model Price'),
+          value: fmtPrice(part.fixed_usd),
+        })
+      }
+    }
+  } else if (isTieredExpr) {
+    const tieredSummary = getTieredBillingSummary(other)
     if (tieredSummary) {
       if (tieredSummary.tier.label) {
         rows.push({
@@ -184,7 +213,6 @@ function BillingBreakdown(props: {
       })
     }
   } else if (isPerCall) {
-    rows.push({ label: t('Billing Mode'), value: t('Per-call') })
     if (other.model_price != null) {
       rows.push({
         label: t('Model Price'),
@@ -192,7 +220,6 @@ function BillingBreakdown(props: {
       })
     }
   } else {
-    rows.push({ label: t('Billing Mode'), value: t('Per-token') })
     if (other.model_ratio != null) {
       rows.push({
         label: t('Input'),
@@ -209,15 +236,17 @@ function BillingBreakdown(props: {
 
   const userGR = other.user_group_ratio
   const isUserGR = userGR != null && Number.isFinite(userGR) && userGR !== -1
-  const effectiveGR = isUserGR ? userGR : other.group_ratio
+  const effectiveGR =
+    recorded?.group_ratio ?? (isUserGR ? userGR : other.group_ratio)
   if (effectiveGR != null && Number.isFinite(effectiveGR)) {
     rows.push({
       label: isUserGR ? t('User Exclusive Ratio') : t('Group Ratio'),
-      value: `${formatRatio(effectiveGR)}x`,
+      value: `${recorded ? effectiveGR : formatRatio(effectiveGR)}x`,
     })
   }
 
   if (
+    !recorded &&
     !isTieredExpr &&
     (isClaude || other.service_tier_ratios) &&
     hasAnyCacheTokens(other)
@@ -257,7 +286,7 @@ function BillingBreakdown(props: {
     }
   }
 
-  if (!isTieredExpr && !other.service_tier_mixed) {
+  if (!recorded && !isTieredExpr && !other.service_tier_mixed) {
     const audioInputUSD = baseInputUSD * (other.audio_ratio ?? 1)
     if (other.audio_ratio != null && other.audio_ratio !== 1) {
       rows.push({
@@ -321,6 +350,9 @@ function BillingBreakdown(props: {
     })
   }
 
+  if (calculation) {
+    rows.push({ label: t('Price calculation'), value: calculation })
+  }
   rows.push({
     label: t('Total Cost'),
     value: formatLogQuota(log.quota),

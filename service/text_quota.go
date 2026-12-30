@@ -43,6 +43,7 @@ type textQuotaSummary struct {
 	CacheCreationRatio5m         float64
 	CacheCreationRatio1h         float64
 	Quota                        int
+	Calculation                  billingCalculation
 	IsClaudeUsageSemantic        bool
 	UsageSemantic                string
 	WebSearchPrice               float64
@@ -248,94 +249,65 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		summary.TotalTokens += summary.CacheTokens + cacheWriteTokensTotal(summary)
 	}
 
-	dPromptTokens := decimal.NewFromInt(int64(summary.PromptTokens))
-	dCacheTokens := decimal.NewFromInt(int64(summary.CacheTokens))
-	dImageTokens := decimal.NewFromInt(int64(summary.ImageTokens))
-	dAudioTokens := decimal.NewFromInt(int64(summary.AudioTokens))
-	dCompletionTokens := decimal.NewFromInt(int64(summary.CompletionTokens))
-	dCachedCreationTokens := decimal.NewFromInt(int64(summary.CacheCreationTokens))
-	dCompletionRatio := decimal.NewFromFloat(relayInfo.PriceData.CompletionRatio)
-	dCacheRatio := decimal.NewFromFloat(relayInfo.PriceData.CacheRatio)
-	dImageRatio := decimal.NewFromFloat(summary.ImageRatio)
-	dModelRatio := decimal.NewFromFloat(summary.ModelRatio)
+	base := relayInfo.PriceData
 	dGroupRatio := decimal.NewFromFloat(summary.GroupRatio)
-	dModelPrice := decimal.NewFromFloat(summary.ModelPrice)
-	dCacheCreationRatio := decimal.NewFromFloat(relayInfo.PriceData.CacheCreationRatio)
-	dCacheCreationRatio5m := decimal.NewFromFloat(relayInfo.PriceData.CacheCreation5mRatio)
-	dCacheCreationRatio1h := decimal.NewFromFloat(relayInfo.PriceData.CacheCreation1hRatio)
 	dQuotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
-
-	ratio := dModelRatio.Mul(dGroupRatio)
+	ratio := decimal.NewFromFloat(summary.ModelRatio).Mul(dGroupRatio)
 	summary.ToolCallSurchargeQuota = calculateTextToolCallSurcharge(ctx, relayInfo, &summary)
 
-	if !relayInfo.PriceData.UsePrice {
-		baseTokens := dPromptTokens
-
-		var cachedTokensWithRatio decimal.Decimal
-		if !dCacheTokens.IsZero() {
-			if !summary.IsClaudeUsageSemantic && !legacyClaudeDerived {
-				baseTokens = baseTokens.Sub(dCacheTokens)
-			}
-			cachedTokensWithRatio = dCacheTokens.Mul(dCacheRatio)
+	calculation := standardCalculation(base)
+	var quota decimal.Decimal
+	if base.UsePrice {
+		quota = decimal.NewFromFloat(summary.ModelPrice).Mul(dQuotaPerUnit).Mul(dGroupRatio)
+		calculation.Parts = []billingexpr.BillingPart{{FixedUSD: summary.ModelPrice, Multiplier: 1}}
+	} else {
+		input := summary.PromptTokens - summary.ImageTokens
+		write := summary.CacheCreationTokens
+		short, long := summary.CacheCreationTokens5m, summary.CacheCreationTokens1h
+		if !summary.IsClaudeUsageSemantic && !legacyClaudeDerived {
+			input -= summary.CacheTokens + write
+			short, long = 0, 0
+		} else {
+			write = max(0, write-short-long)
 		}
-
-		var cachedCreationTokensWithRatio decimal.Decimal
-		hasSplitCacheCreationTokens := summary.CacheCreationTokens5m > 0 || summary.CacheCreationTokens1h > 0
-		if !dCachedCreationTokens.IsZero() || hasSplitCacheCreationTokens {
-			if !summary.IsClaudeUsageSemantic && !legacyClaudeDerived {
-				baseTokens = baseTokens.Sub(dCachedCreationTokens)
-				cachedCreationTokensWithRatio = dCachedCreationTokens.Mul(dCacheCreationRatio)
-			} else {
-				remaining := summary.CacheCreationTokens - summary.CacheCreationTokens5m - summary.CacheCreationTokens1h
-				if remaining < 0 {
-					remaining = 0
-				}
-				cachedCreationTokensWithRatio = decimal.NewFromInt(int64(remaining)).Mul(dCacheCreationRatio)
-				cachedCreationTokensWithRatio = cachedCreationTokensWithRatio.Add(decimal.NewFromInt(int64(summary.CacheCreationTokens5m)).Mul(dCacheCreationRatio5m))
-				cachedCreationTokensWithRatio = cachedCreationTokensWithRatio.Add(decimal.NewFromInt(int64(summary.CacheCreationTokens1h)).Mul(dCacheCreationRatio1h))
-			}
-		}
-
-		var imageTokensWithRatio decimal.Decimal
-		if !dImageTokens.IsZero() {
-			baseTokens = baseTokens.Sub(dImageTokens)
-			imageTokensWithRatio = dImageTokens.Mul(dImageRatio)
-		}
-
-		if !dAudioTokens.IsZero() && relayInfo.TieredBillingSnapshot == nil {
+		if summary.AudioTokens != 0 && relayInfo.TieredBillingSnapshot == nil {
 			if basePrice := operation_setting.GetGeminiInputAudioPricePerMillionTokens(summary.ModelName); basePrice > 0 {
-				baseTokens = baseTokens.Sub(dAudioTokens)
+				input -= summary.AudioTokens
 				audioPrice := decimal.NewFromFloat(basePrice).Mul(decimal.NewFromFloat(pricing.Tier.Input))
 				summary.AudioInputPrice = audioPrice.InexactFloat64()
-				summary.AudioInputQuota = audioPrice.Shift(-6).Mul(dAudioTokens).Mul(dGroupRatio).Mul(dQuotaPerUnit)
+				summary.AudioInputQuota = audioPrice.Shift(-6).Mul(decimal.NewFromInt(int64(summary.AudioTokens))).Mul(dGroupRatio).Mul(dQuotaPerUnit)
+				calculation.Parts = append(calculation.Parts, billingexpr.BillingPart{Multiplier: 1, Terms: []billingexpr.BillingTerm{
+					{Key: "ai", Tokens: float64(summary.AudioTokens), Price: basePrice, Ratio: pricing.Tier.Input},
+				}})
 			}
 		}
-
-		quotaCalculateDecimal := pricing.TokenQuota(relayInfo.PriceData.ModelRatio, baseTokens.Add(imageTokensWithRatio),
-			dCompletionTokens.Mul(dCompletionRatio), cachedTokensWithRatio, cachedCreationTokensWithRatio).Mul(dGroupRatio)
-		quotaCalculateDecimal = quotaCalculateDecimal.Add(summary.ToolCallSurchargeQuota)
-		quotaCalculateDecimal = quotaCalculateDecimal.Add(summary.AudioInputQuota)
-
-		if len(relayInfo.PriceData.OtherRatios) > 0 {
-			for _, otherRatio := range relayInfo.PriceData.OtherRatios {
-				quotaCalculateDecimal = quotaCalculateDecimal.Mul(decimal.NewFromFloat(otherRatio))
-			}
-		}
-
-		if !ratio.IsZero() && quotaCalculateDecimal.LessThanOrEqual(decimal.Zero) {
-			quotaCalculateDecimal = decimal.NewFromInt(1)
-		}
-		summary.Quota = int(quotaCalculateDecimal.Round(0).IntPart())
-	} else {
-		quotaCalculateDecimal := dModelPrice.Mul(dQuotaPerUnit).Mul(dGroupRatio)
-		quotaCalculateDecimal = quotaCalculateDecimal.Add(summary.ToolCallSurchargeQuota)
-		if len(relayInfo.PriceData.OtherRatios) > 0 {
-			for _, otherRatio := range relayInfo.PriceData.OtherRatios {
-				quotaCalculateDecimal = quotaCalculateDecimal.Mul(decimal.NewFromFloat(otherRatio))
-			}
-		}
-		summary.Quota = int(quotaCalculateDecimal.Round(0).IntPart())
+		charges := newTokenCharges(base, pricing)
+		charges.add("p", input, decimal.NewFromInt(1))
+		charges.add("c", summary.CompletionTokens, decimal.NewFromFloat(base.CompletionRatio))
+		charges.add("cr", summary.CacheTokens, decimal.NewFromFloat(base.CacheRatio))
+		charges.add("cc", write, decimal.NewFromFloat(base.CacheCreationRatio))
+		charges.add("cc5m", short, decimal.NewFromFloat(base.CacheCreation5mRatio))
+		charges.add("cc1h", long, decimal.NewFromFloat(base.CacheCreation1hRatio))
+		charges.add("img", summary.ImageTokens, decimal.NewFromFloat(base.ImageRatio))
+		calculation.Parts = append(calculation.Parts, charges.part)
+		quota = charges.quota().Mul(dGroupRatio).Add(summary.AudioInputQuota)
 	}
+	calculation.FeesQuota = summary.ToolCallSurchargeQuota.InexactFloat64()
+	quota = quota.Add(summary.ToolCallSurchargeQuota)
+	if len(base.OtherRatios) > 0 {
+		factor := decimal.NewFromInt(1)
+		for _, value := range base.OtherRatios {
+			factor = factor.Mul(decimal.NewFromFloat(value))
+		}
+		calculation.OtherRatio = factor.InexactFloat64()
+		quota = quota.Mul(factor)
+	}
+	calculation.UnroundedQuota = quota.InexactFloat64()
+	summary.Calculation = calculation
+	if !base.UsePrice && !ratio.IsZero() && quota.LessThanOrEqual(decimal.Zero) {
+		quota = decimal.NewFromInt(1)
+	}
+	summary.Quota = int(quota.Round(0).IntPart())
 
 	if summary.TotalTokens == 0 {
 		summary.Quota = 0
@@ -521,7 +493,9 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		other["input_tokens_total"] = usage.InputTokens
 	}
 	if tieredBillingApplied {
-		InjectTieredBillingInfo(other, relayInfo, tieredResult)
+		injectTieredBillingInfo(other, relayInfo, tieredResult, summary.ToolCallSurchargeQuota)
+	} else if !isPoeLogEnabled && summary.TotalTokens > 0 {
+		other["billing_calculation"] = summary.Calculation
 	}
 	if isPoeLogEnabled {
 		other["billing_source"] = "poe_log"

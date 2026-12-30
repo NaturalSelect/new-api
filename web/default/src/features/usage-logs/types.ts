@@ -93,7 +93,37 @@ export interface ChannelAffinityInfo {
   using_group?: string
 }
 
+export interface BillingTerm {
+  key: string
+  tokens: number
+  // NOTE: USD per million tokens, before the service tier ratio.
+  price: number
+  ratio: number
+}
+
+export interface BillingPart {
+  service_tier?: string
+  terms?: BillingTerm[]
+  fixed_usd?: number
+  multiplier?: number
+  // NOTE: The evaluated amount already includes the expression multiplier.
+  evaluated_usd?: number
+  status?: 'explicit' | 'unsupported'
+}
+
+export interface BillingCalculation {
+  parts?: BillingPart[]
+  group_ratio: number
+  quota_per_unit: number
+  // NOTE: Tool fees and fallback amounts already include the group ratio.
+  fees_quota?: number
+  fallback_quota?: number
+  other_ratio?: number
+  unrounded_quota: number
+}
+
 export interface LogOtherData {
+  billing_calculation?: BillingCalculation
   admin_info?: {
     is_multi_key?: boolean
     multi_key_index?: number

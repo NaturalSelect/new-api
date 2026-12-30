@@ -101,6 +101,10 @@ func TryTieredTextSettle(info *relaycommon.RelayInfo, usage *dto.Usage) (bool, i
 //   - ok=true, quota, result  when tiered billing applies
 //   - ok=false, 0, nil        when it doesn't (caller should fall through to existing logic)
 func TryTieredSettle(relayInfo *relaycommon.RelayInfo, params billingexpr.TokenParams) (ok bool, quota int, result *billingexpr.TieredResult) {
+	return settlePricedUsage(relayInfo, params, []billingexpr.PricedUsage{relayInfo.PricedUsage(params)})
+}
+
+func settlePricedUsage(relayInfo *relaycommon.RelayInfo, params billingexpr.TokenParams, usage []billingexpr.PricedUsage) (bool, int, *billingexpr.TieredResult) {
 	snap := relayInfo.TieredBillingSnapshot
 	if snap == nil || snap.BillingMode != "tiered_expr" {
 		return false, 0, nil
@@ -114,14 +118,17 @@ func TryTieredSettle(relayInfo *relaycommon.RelayInfo, params billingexpr.TokenP
 	if tier := relayInfo.BillingServiceTier(); tier != nil {
 		requestInput.ServiceTier = tier
 	}
-	tr, err := billingexpr.ComputeTieredQuotaWithRequest(snap, params, requestInput)
+	tr, err := billingexpr.ComputePricedTieredQuota(snap, params, requestInput, usage)
 	if err != nil {
-		quota = relayInfo.FinalPreConsumedQuota
-		if quota <= 0 {
-			quota = snap.EstimatedQuotaAfterGroup
-		}
-		return true, quota, nil
+		return true, tieredFallbackQuota(relayInfo), nil
 	}
 
 	return true, tr.ActualQuotaAfterGroup, &tr
+}
+
+func tieredFallbackQuota(info *relaycommon.RelayInfo) int {
+	if info.FinalPreConsumedQuota > 0 {
+		return info.FinalPreConsumedQuota
+	}
+	return info.TieredBillingSnapshot.EstimatedQuotaAfterGroup
 }

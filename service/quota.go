@@ -60,25 +60,34 @@ func splitAudioInputs(in dto.InputTokenDetails) dto.InputTokenDetails {
 	return in
 }
 
-func calculateAudioQuota(price types.PriceData, pricing relaycommon.TokenPricing, in dto.InputTokenDetails, out dto.OutputTokenDetails) int {
+func calculateAudioQuota(price types.PriceData, pricing relaycommon.TokenPricing, in dto.InputTokenDetails, out dto.OutputTokenDetails) (int, billingCalculation) {
+	calculation := standardCalculation(price)
 	group := decimal.NewFromFloat(price.GroupRatioInfo.GroupRatio)
 	if price.UsePrice {
-		return int(decimal.NewFromFloat(price.ModelPrice).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).Mul(group).IntPart())
+		quota := decimal.NewFromFloat(price.ModelPrice).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).Mul(group)
+		calculation.Parts = []billingexpr.BillingPart{{FixedUSD: price.ModelPrice, Multiplier: 1}}
+		calculation.UnroundedQuota = quota.InexactFloat64()
+		return int(quota.IntPart()), calculation
 	}
-	tokens := func(n int) decimal.Decimal { return decimal.NewFromInt(int64(n)) }
 	in = splitAudioInputs(in)
-	read := tokens(in.CachedTokens).Mul(decimal.NewFromFloat(price.CacheRatio))
-	write := tokens(in.CachedCreationTokens).Mul(decimal.NewFromFloat(price.CacheCreationRatio))
 	audio := decimal.NewFromFloat(price.AudioRatio)
-	input := tokens(in.TextTokens).Add(tokens(in.AudioTokens).Mul(audio)).Add(tokens(in.ImageTokens).Mul(decimal.NewFromFloat(price.ImageRatio)))
-	output := tokens(out.TextTokens + out.ImageTokens).Mul(decimal.NewFromFloat(price.CompletionRatio)).
-		Add(tokens(out.AudioTokens).Mul(audio).Mul(decimal.NewFromFloat(price.AudioCompletionRatio)))
-	quota := pricing.TokenQuota(price.ModelRatio, input, output, read, write).Mul(group)
+	charges := newTokenCharges(price, pricing)
+	charges.add("p", in.TextTokens, decimal.NewFromInt(1))
+	charges.add("c", out.TextTokens, decimal.NewFromFloat(price.CompletionRatio))
+	charges.add("ai", in.AudioTokens, audio)
+	charges.add("ao", out.AudioTokens, audio.Mul(decimal.NewFromFloat(price.AudioCompletionRatio)))
+	charges.add("img", in.ImageTokens, decimal.NewFromFloat(price.ImageRatio))
+	charges.add("img_o", out.ImageTokens, decimal.NewFromFloat(price.CompletionRatio))
+	charges.add("cr", in.CachedTokens, decimal.NewFromFloat(price.CacheRatio))
+	charges.add("cc", in.CachedCreationTokens, decimal.NewFromFloat(price.CacheCreationRatio))
+	quota := charges.quota().Mul(group)
+	calculation.Parts = []billingexpr.BillingPart{charges.part}
+	calculation.UnroundedQuota = quota.InexactFloat64()
 	if price.ModelRatio != 0 && !group.IsZero() && quota.LessThanOrEqual(decimal.Zero) {
 		quota = decimal.NewFromInt(1)
 	}
 
-	return int(quota.Round(0).IntPart())
+	return int(quota.Round(0).IntPart()), calculation
 }
 
 func deepSeekToolLogContent(format types.RelayFormat, resultCount int) string {
@@ -174,8 +183,10 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 	other := GenerateWssOtherInfo(ctx, relayInfo, usage, modelRatio, groupRatio,
 		price.CompletionRatio, price.AudioRatio, price.AudioCompletionRatio, modelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
 	billing.applyLogTier(other)
-	if tieredResult != nil {
+	if relayInfo.TieredBillingSnapshot != nil && totalTokens > 0 {
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
+	} else if totalTokens > 0 {
+		other["billing_calculation"] = billing.calculation(relayInfo.PriceData)
 	}
 	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
 		ChannelId:        relayInfo.ChannelId,
@@ -220,16 +231,6 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 	usage = &normalized
 	normalizeAudioDetails(usage.PromptTokens, usage.CompletionTokens, &usage.PromptTokensDetails, &usage.CompletionTokenDetails)
 
-	var tieredUsedVars map[string]bool
-	if snap := relayInfo.TieredBillingSnapshot; snap != nil {
-		tieredUsedVars = billingexpr.UsedVars(snap.ExprString)
-	}
-	var tieredResult *billingexpr.TieredResult
-	tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, BuildTieredTokenParams(usage, false, tieredUsedVars))
-	if tieredOk {
-		tieredResult = tieredRes
-	}
-
 	tokenName := ctx.GetString("token_name")
 	base := relayInfo.PriceData
 	pricing := relayInfo.TokenPricing()
@@ -239,9 +240,16 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 	modelPrice := relayInfo.PriceData.ModelPrice
 	usePrice := relayInfo.PriceData.UsePrice
 
-	quota := calculateAudioQuota(base, pricing, usage.PromptTokensDetails, usage.CompletionTokenDetails)
-	if tieredOk {
-		quota = tieredQuota
+	var quota int
+	var calculation billingCalculation
+	var tieredResult *billingexpr.TieredResult
+	var tiered bool
+	if snap := relayInfo.TieredBillingSnapshot; snap != nil {
+		params := BuildTieredTokenParams(usage, false, billingexpr.UsedVars(snap.ExprString))
+		tiered, quota, tieredResult = TryTieredSettle(relayInfo, params)
+	}
+	if !tiered {
+		quota, calculation = calculateAudioQuota(base, pricing, usage.PromptTokensDetails, usage.CompletionTokenDetails)
 	}
 
 	totalTokens := usage.TotalTokens
@@ -276,8 +284,10 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 	}
 	other := GenerateAudioOtherInfo(ctx, relayInfo, usage, modelRatio, groupRatio,
 		price.CompletionRatio, price.AudioRatio, price.AudioCompletionRatio, modelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
-	if tieredResult != nil {
+	if tiered && totalTokens > 0 {
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
+	} else if totalTokens > 0 {
+		other["billing_calculation"] = calculation
 	}
 	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
 		ChannelId:        relayInfo.ChannelId,

@@ -682,6 +682,44 @@ func TestFuzz_SettlementConsistency(t *testing.T) {
 // Settlement-level tests for ComputeTieredQuota
 // ---------------------------------------------------------------------------
 
+func TestServiceTierTokenPricing(t *testing.T) {
+	params := billingexpr.TokenParams{P: 100, C: 10, Len: 150, CR: 40, CC: 6, CC1h: 4, Img: 3, ImgO: 4, AI: 5, AO: 6}
+	tier := "priority"
+	request := billingexpr.RequestInput{ServiceTier: &tier, Headers: map[string]string{"x-plan": "special"}}
+	usage := []billingexpr.PricedUsage{{Tokens: params, ServiceTier: tier, Rates: billingexpr.TokenRates{Input: 2, Output: 3, CacheRead: 0.5, CacheWrite: 4}}}
+	for _, tc := range []struct {
+		name, expr, label, status string
+		cost                      float64
+	}{
+		{"flat", `v1:2 * p + c * 4 + 7`, "", "", 527},
+		{"scaled tier", `tier("simple", p + 10) * 2`, "simple", "", 420},
+		{"zero factor", `tier("free", p * 2) * (header("x-plan") == "special" ? 0 : 1)`, "free", "", 0},
+		{"normalized counts", `p <= 100 && len == 150 ? tier("short", p + c + cr + cc + cc1h + img + img_o + ai + ao) : tier("long", p * 5)`, "short", "", 336},
+		{"request rules", `(len > 100 ? tier("long", p + 4) : tier("small", p * 2)) * (header("x-plan") == "special" ? 1.5 : 1) * (param("flag") == nil ? 2 : 1)`, "long", "", 612},
+		{"explicit", `tier("flat", p + c) * (param("service_tier") == "priority" ? 2 : 1)`, "flat", "explicit", 220},
+		{"explicit unmatched", `param("service_tier") == "flex" ? tier("flex", p / 2) : tier("normal", p)`, "normal", "explicit", 100},
+		{"ambiguous", `len > 100 ? tier("same", p + c) : tier("same", 11 * c)`, "same", "unsupported", 110},
+		{"nonlinear", `tier("custom", max(p * 2, 150))`, "custom", "unsupported", 200},
+		{"nonlinear wrapper", `tier("custom", p + c) * c`, "custom", "unsupported", 1100},
+		{"fixed", `tier("base", 25)`, "base", "", 25},
+		{"zero", `tier("free", p * 0) * (header("x-plan") == "special" ? 2 : 1)`, "free", "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := &billingexpr.BillingSnapshot{ExprString: tc.expr, ExprHash: billingexpr.ExprHashString(tc.expr), QuotaPerUnit: 500_000, GroupRatio: 0.5}
+			result, err := billingexpr.ComputePricedTieredQuota(snap, params, request, usage)
+			if err != nil || result.MatchedTier != tc.label || len(result.Parts) != 1 || result.Parts[0].Status != tc.status {
+				t.Fatalf("unexpected settlement: %+v, err = %v", result, err)
+			}
+			if math.Abs(result.ActualQuotaBeforeGroup-tc.cost/2) > 1e-9 || result.ActualQuotaAfterGroup != billingexpr.QuotaRound(tc.cost/4) {
+				t.Fatalf("settlement = %+v, err = %v, want cost %g, label %q, status %q", result, err, tc.cost, tc.label, tc.status)
+			}
+			if tc.status != "" && result.AppliedRates != nil {
+				t.Fatal("unexpected external rate")
+			}
+		})
+	}
+}
+
 func TestComputeTieredQuota_BasicSettlement(t *testing.T) {
 	exprStr := `tier("default", p + c)`
 	snap := &billingexpr.BillingSnapshot{

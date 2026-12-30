@@ -9,9 +9,11 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 )
 
 func appendRequestPath(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, other map[string]interface{}) {
@@ -58,11 +60,7 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	}
 	if relayInfo.UpstreamServiceTier != "" {
 		other["service_tier"] = relayInfo.UpstreamServiceTier
-		if !pricing.Tier.Uniform() {
-			other["service_tier_ratios"] = pricing.Tier
-		} else if pricing.Tier.Input != 1 {
-			other["service_tier_ratio"] = pricing.Tier.Input
-		}
+		appendServiceTierRate(other, pricing.Tier)
 	}
 	if relayInfo.ReasoningEffort != "" {
 		other["reasoning_effort"] = relayInfo.ReasoningEffort
@@ -330,10 +328,22 @@ func GenerateMjOtherInfo(relayInfo *relaycommon.RelayInfo, priceData types.Price
 	return other
 }
 
+func appendServiceTierRate(other map[string]any, rate ratio_setting.ServiceTierRate) {
+	if !rate.Uniform() {
+		other["service_tier_ratios"] = rate
+	} else if rate.Input != 1 {
+		other["service_tier_ratio"] = rate.Input
+	}
+}
+
 // InjectTieredBillingInfo overlays tiered billing fields onto an existing
 // module-specific other map. Call this after GenerateTextOtherInfo /
 // GenerateClaudeOtherInfo / etc. when the request used tiered_expr billing.
 func InjectTieredBillingInfo(other map[string]interface{}, relayInfo *relaycommon.RelayInfo, result *billingexpr.TieredResult) {
+	injectTieredBillingInfo(other, relayInfo, result, decimal.Zero)
+}
+
+func injectTieredBillingInfo(other map[string]any, relayInfo *relaycommon.RelayInfo, result *billingexpr.TieredResult, fees decimal.Decimal) {
 	if relayInfo == nil || other == nil {
 		return
 	}
@@ -343,7 +353,18 @@ func InjectTieredBillingInfo(other map[string]interface{}, relayInfo *relaycommo
 	}
 	other["billing_mode"] = "tiered_expr"
 	other["expr_b64"] = base64.StdEncoding.EncodeToString([]byte(snap.ExprString))
+	calculation := billingCalculation{GroupRatio: snap.GroupRatio, QuotaPerUnit: snap.QuotaPerUnit, FeesQuota: fees.InexactFloat64()}
 	if result != nil {
 		other["matched_tier"] = result.MatchedTier
+		if result.AppliedRates != nil {
+			appendServiceTierRate(other, ratio_setting.ServiceTierRate(*result.AppliedRates))
+		}
+		calculation.Parts = result.Parts
+		calculation.UnroundedQuota = result.ActualQuotaBeforeGroup*snap.GroupRatio + calculation.FeesQuota
+	} else {
+		fallback := tieredFallbackQuota(relayInfo)
+		calculation.FallbackQuota = &fallback
+		calculation.UnroundedQuota = float64(fallback) + calculation.FeesQuota
 	}
+	other["billing_calculation"] = calculation
 }

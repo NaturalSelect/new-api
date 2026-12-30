@@ -114,6 +114,11 @@ func processCompletionsStreamResponse(streamResponse dto.CompletionsStreamRespon
 	}
 }
 
+// NOTE: A final audio delta may contain only the expiration time.
+func hasAudioDelta(delta dto.ChatCompletionsStreamResponseChoiceDelta) bool {
+	return len(delta.Audio) != 0 && string(delta.Audio) != "null"
+}
+
 func handleLastResponse(lastStreamData string, responseId *string, createAt *int64,
 	systemFingerprint *string, model *string, usage **dto.Usage,
 	containStreamUsage *bool, info *relaycommon.RelayInfo,
@@ -134,7 +139,8 @@ func handleLastResponse(lastStreamData string, responseId *string, createAt *int
 		*usage = lastStreamResponse.Usage
 		if !info.ShouldIncludeUsage {
 			*shouldSendLastResp = lo.SomeBy(lastStreamResponse.Choices, func(choice dto.ChatCompletionsStreamResponseChoice) bool {
-				return choice.Delta.GetContentString() != "" || choice.Delta.GetReasoningContent() != "" || len(choice.Delta.Annotations) > 0
+				return choice.Delta.GetContentString() != "" || choice.Delta.GetReasoningContent() != "" ||
+					hasAudioDelta(choice.Delta) || len(choice.Delta.Annotations) > 0
 			})
 		}
 	}

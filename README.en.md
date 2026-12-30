@@ -218,9 +218,9 @@ docker run --name new-api -d --restart always \
 
 **Format Conversion:**
 - 🔄 **OpenAI Compatible ⇄ Claude Messages**
-- 🔄 **OpenAI Compatible → Google Gemini**
-- 🔄 **Google Gemini → OpenAI Compatible** - Text only, function calling not supported yet
-- 🚧 **OpenAI Compatible ⇄ OpenAI Responses** - In development
+- **Chat Completions ⇄ Gemini GenerateContent, and Responses → Gemini GenerateContent:** The gateway translates supported image, audio, and document inputs. Video URL input is a gateway extension when routing Chat Completions to Gemini. Gemini video cannot be forwarded to OpenAI Chat Completions.
+- **OpenAI Chat Completions ⇄ Responses:** Compatible image, WAV or MP3, and PDF inputs retain their respective wire shapes. Incompatible media returns a client error instead of being dropped. Provider file IDs require the same upstream file store.
+- **Native and converted outputs:** Direct routes retain provider-specific media fields in full responses and streamed events. Gemini images converted to Chat Completions or Responses remain Markdown data URLs in text. This is a gateway extension, not the native OpenAI Responses image-generation tool.
 - 🔄 **Thinking-to-content functionality**
 
 **Reasoning Effort Support:**

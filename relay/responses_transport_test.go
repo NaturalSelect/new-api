@@ -2,6 +2,8 @@ package relay
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -77,6 +79,78 @@ func newSocketUpstreamURL(t *testing.T) string {
 	}))
 	t.Cleanup(server.Close)
 	return server.URL
+}
+
+func TestNewAPIErrorFromRequestConversion(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		code   types.ErrorCode
+		status int
+	}{
+		{"unsupported media", types.ErrUnsupportedMedia, types.ErrorCodeInvalidRequest, http.StatusBadRequest},
+		{"wrapped media", fmt.Errorf("input[0]: %w", types.ErrUnsupportedMedia), types.ErrorCodeInvalidRequest, http.StatusBadRequest},
+		{"same text only", errors.New(types.ErrUnsupportedMedia.Error()), types.ErrorCodeConvertRequestFailed, http.StatusInternalServerError},
+		{"existing API error", types.NewErrorWithStatusCode(errors.New("denied"), types.ErrorCodeAccessDenied, http.StatusForbidden), types.ErrorCodeAccessDenied, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			apiErr := newAPIErrorFromRequestConversion(tc.err)
+			require.ErrorIs(t, apiErr, tc.err)
+			require.Equal(t, tc.code, apiErr.GetErrorCode())
+			require.Equal(t, tc.status, apiErr.StatusCode)
+			require.True(t, types.IsSkipRetryError(apiErr))
+			require.False(t, types.IsChannelError(apiErr))
+		})
+	}
+}
+
+type unsupportedMediaAdaptor struct {
+	fakeTransportAdaptor
+}
+
+func (*unsupportedMediaAdaptor) ConvertOpenAIResponsesRequest(*gin.Context, *relaycommon.RelayInfo, dto.OpenAIResponsesRequest) (any, error) {
+	return nil, fmt.Errorf("input[0]: %w", types.ErrUnsupportedMedia)
+}
+
+func TestChatViaResponsesRejectsUnsupportedMediaBeforeSending(t *testing.T) {
+	info := newTransportTestInfo(appconstant.APITypeOpenAI)
+	info.RelayMode = relayconstant.RelayModeChatCompletions
+	info.RequestURLPath = "/v1/chat/completions"
+	adaptor := &unsupportedMediaAdaptor{}
+	req := &dto.GeneralOpenAIRequest{Model: "gpt-4o", Messages: []dto.Message{{Role: "user", Content: "hi"}}}
+
+	usage, apiErr := chatCompletionsViaResponses(newTransportTestContext(nil), info, adaptor, req)
+
+	require.Nil(t, usage)
+	require.ErrorIs(t, apiErr, types.ErrUnsupportedMedia)
+	require.Equal(t, types.ErrorCodeInvalidRequest, apiErr.GetErrorCode())
+	require.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+	require.True(t, types.IsSkipRetryError(apiErr))
+	require.Zero(t, adaptor.httpCalls)
+	require.Equal(t, relayconstant.RelayModeChatCompletions, info.RelayMode)
+	require.Equal(t, "/v1/chat/completions", info.RequestURLPath)
+}
+
+func TestChatViaResponsesRejectsIncompatibleSecondContentPart(t *testing.T) {
+	info := newTransportTestInfo(appconstant.APITypeOpenAI)
+	info.ChannelType = appconstant.ChannelTypeOpenAI
+	info.RelayMode = relayconstant.RelayModeChatCompletions
+	adaptor := &fakeTransportAdaptor{Adaptor: GetAdaptor(info.ApiType)}
+	var request dto.GeneralOpenAIRequest
+	require.NoError(t, common.UnmarshalJsonStr(`{"model":"gpt-4o","messages":[{"role":"user","content":[
+		{"type":"text","text":"look at this"},
+		{"type":"video_url","video_url":{"url":"https://example.com/private-video.mp4"}}
+	]}]}`, &request))
+
+	usage, apiErr := chatCompletionsViaResponses(newTransportTestContext(nil), info, adaptor, &request)
+
+	require.Nil(t, usage)
+	require.ErrorIs(t, apiErr, types.ErrUnsupportedMedia)
+	require.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+	require.True(t, types.IsSkipRetryError(apiErr))
+	require.ErrorContains(t, apiErr, "messages[0].content[1]")
+	require.NotContains(t, apiErr.Error(), "private-video.mp4")
+	require.Zero(t, adaptor.httpCalls)
 }
 
 func TestChatViaResponsesRetainsOnlyAllowedServiceTier(t *testing.T) {

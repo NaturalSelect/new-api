@@ -45,6 +45,12 @@ func ResponsesRequestToChatCompletionsRequest(req *dto.OpenAIResponsesRequest) (
 // recognizes are moved to the extra_content of the assistant message or tool call they belong to,
 // and signed thought summaries to the extra_content of the assistant message they lead.
 func ResponsesRequestToChatCompletionsRequestWithSignatures(req *dto.OpenAIResponsesRequest, decode ReasoningSignatureDecoder) (*dto.GeneralOpenAIRequest, error) {
+	return ResponsesRequestToChatCompletionsRequestWithMedia(req, decode, "OpenAI Chat Completions", responsesMediaToChat)
+}
+
+type ResponsesMediaMapper func(dto.MediaInput) (dto.MediaContent, error)
+
+func ResponsesRequestToChatCompletionsRequestWithMedia(req *dto.OpenAIResponsesRequest, decode ReasoningSignatureDecoder, destination string, mapMedia ResponsesMediaMapper) (*dto.GeneralOpenAIRequest, error) {
 	if req == nil {
 		return nil, errors.New("request is nil")
 	}
@@ -58,9 +64,9 @@ func ResponsesRequestToChatCompletionsRequestWithSignatures(req *dto.OpenAIRespo
 		return nil, errors.New("conversation is not supported by this channel, send the full conversation in input")
 	}
 
-	b := &responsesChatBuilder{callNames: make(map[string]string), decode: decode, lastMessage: -1}
+	b := &responsesChatBuilder{callNames: make(map[string]string), decode: decode, lastMessage: -1, destination: destination, mapMedia: mapMedia}
 	if instructions := common.JsonRawMessageToString(req.Instructions); strings.TrimSpace(instructions) != "" {
-		b.addMessage("system", instructions)
+		b.messages = append(b.messages, dto.Message{Role: "system", Content: strings.TrimSpace(instructions)})
 	}
 	if err := b.addInput(req.Input); err != nil {
 		return nil, err
@@ -69,7 +75,7 @@ func ResponsesRequestToChatCompletionsRequestWithSignatures(req *dto.OpenAIRespo
 		return nil, errors.New("input is required")
 	}
 
-	tools, err := responsesToolsToChatTools(req.Tools)
+	tools, err := responsesToolsToChatTools(req.Tools, destination)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +115,9 @@ type responsesChatBuilder struct {
 	// callNames maps a function call id to its function name, so outputs can be paired with their call.
 	callNames map[string]string
 
-	decode ReasoningSignatureDecoder
+	decode      ReasoningSignatureDecoder
+	destination string
+	mapMedia    ResponsesMediaMapper
 	// pendingCallSignature belongs to the tool call that comes next.
 	pendingCallSignature string
 	// pendingThoughts belong to the assistant message that comes next.
@@ -136,20 +144,23 @@ func (b *responsesChatBuilder) addInput(raw json.RawMessage) error {
 		if err := common.Unmarshal(raw, &text); err != nil {
 			return fmt.Errorf("invalid input: %w", err)
 		}
-		b.addMessage("user", text)
+		_, err := b.addMessage("user", text)
+		return err
 	case "array":
 		var items []map[string]any
 		if err := common.Unmarshal(raw, &items); err != nil {
 			return fmt.Errorf("invalid input: %w", err)
 		}
-		for _, item := range items {
-			b.addItem(item)
+		for i, item := range items {
+			if err := b.addItem(item); err != nil {
+				return fmt.Errorf("input[%d] for %s: %w", i, b.destination, err)
+			}
 		}
 	}
 	return nil
 }
 
-func (b *responsesChatBuilder) addItem(item map[string]any) {
+func (b *responsesChatBuilder) addItem(item map[string]any) error {
 	itemType := asString(item["type"])
 	role := asString(item["role"])
 	if itemType == "" && role != "" {
@@ -161,13 +172,17 @@ func (b *responsesChatBuilder) addItem(item map[string]any) {
 	}
 	if itemType == "reasoning" {
 		b.addReasoning(item)
-		return
+		return nil
 	}
 
 	b.lastMessage = -1
 	switch itemType {
 	case "message":
-		if b.addMessage(role, item["content"]) && b.lastAssistant() != nil {
+		added, err := b.addMessage(role, item["content"])
+		if err != nil {
+			return err
+		}
+		if added && b.lastAssistant() != nil {
 			b.lastMessage = len(b.messages) - 1
 			b.attachThoughts(b.lastMessage)
 		}
@@ -181,10 +196,20 @@ func (b *responsesChatBuilder) addItem(item map[string]any) {
 			b.attachThoughts(len(b.messages) - 1)
 		}
 	case "function_call_output", "custom_tool_call_output":
+		if output, ok := item["output"].([]any); ok {
+			for i, raw := range output {
+				if part, ok := raw.(map[string]any); ok && isResponsesMediaPart(asString(part["type"])) {
+					return fmt.Errorf("output[%d]: %w: media in tool output cannot be converted", i, types.ErrUnsupportedMedia)
+				}
+			}
+		}
 		b.addToolOutput(item)
+	case "image_generation_call", "video_read", "video_read_call":
+		return fmt.Errorf("%w: hosted media tool results cannot be converted", types.ErrUnsupportedMedia)
 	}
 	b.pendingCallSignature = ""
 	b.pendingThoughts = nil
+	return nil
 }
 
 func (b *responsesChatBuilder) addReasoning(item map[string]any) {
@@ -265,7 +290,9 @@ func (b *responsesChatBuilder) addToolOutput(item map[string]any) {
 	name, paired := b.callNames[callID]
 	if !paired {
 		// NOTE: A function response without its call is rejected upstream, so keep the text as a user turn.
-		b.addMessage("user", fmt.Sprintf("[tool_output_missing_call] %s", output))
+		msg := dto.Message{Role: "user"}
+		msg.SetMediaContent([]dto.MediaContent{{Type: dto.ContentTypeText, Text: fmt.Sprintf("[tool_output_missing_call] %s", output)}})
+		b.messages = append(b.messages, msg)
 		return
 	}
 	msg := dto.Message{Role: "tool", ToolCallId: callID, Name: &name}
@@ -274,7 +301,7 @@ func (b *responsesChatBuilder) addToolOutput(item map[string]any) {
 }
 
 // addMessage reports whether the content went into a message.
-func (b *responsesChatBuilder) addMessage(role string, content any) bool {
+func (b *responsesChatBuilder) addMessage(role string, content any) (bool, error) {
 	switch strings.ToLower(role) {
 	case "assistant", "model":
 		role = "assistant"
@@ -284,115 +311,93 @@ func (b *responsesChatBuilder) addMessage(role string, content any) bool {
 		role = "user"
 	}
 
-	if role == "system" {
-		if text := strings.TrimSpace(responsesContentText(content)); text != "" {
-			b.messages = append(b.messages, dto.Message{Role: role, Content: text})
-			return true
-		}
-		return false
+	parts, err := b.convertContent(role, content)
+	if err != nil || len(parts) == 0 {
+		return false, err
 	}
-
-	parts := responsesContentToChatParts(role, content)
-	if len(parts) == 0 {
-		return false
+	if role == "system" {
+		texts := make([]string, 0, len(parts))
+		for _, part := range parts {
+			texts = append(texts, part.Text)
+		}
+		if text := strings.TrimSpace(strings.Join(texts, "\n")); text != "" {
+			b.messages = append(b.messages, dto.Message{Role: role, Content: text})
+			return true, nil
+		}
+		return false, nil
 	}
 	// NOTE: Gemini rejects a function call that does not directly follow a user or function-response turn,
 	// so assistant text and the tool calls that follow it must stay in one model turn.
 	if last := b.lastAssistant(); role == "assistant" && last != nil && len(last.ParseToolCalls()) == 0 {
 		last.SetMediaContent(append(last.ParseContent(), parts...))
-		return true
+		return true, nil
 	}
 	msg := dto.Message{Role: role}
 	msg.SetMediaContent(parts)
 	b.messages = append(b.messages, msg)
-	return true
+	return true, nil
 }
 
-func responsesContentToChatParts(role string, content any) []dto.MediaContent {
+func (b *responsesChatBuilder) convertContent(role string, content any) ([]dto.MediaContent, error) {
 	switch v := content.(type) {
 	case string:
 		if v == "" {
-			return nil
+			return nil, nil
 		}
-		return []dto.MediaContent{{Type: dto.ContentTypeText, Text: v}}
+		return []dto.MediaContent{{Type: dto.ContentTypeText, Text: v}}, nil
 	case []any:
 		parts := make([]dto.MediaContent, 0, len(v))
-		for _, raw := range v {
+		for i, raw := range v {
 			part, ok := raw.(map[string]any)
 			if !ok {
 				continue
 			}
-			if converted, ok := responsesPartToChatPart(role, part); ok {
+			converted, err := b.convertPart(role, part)
+			if err != nil {
+				return nil, fmt.Errorf("content[%d]: %w", i, err)
+			}
+			if converted.Type != "" {
 				parts = append(parts, converted)
 			}
 		}
-		return parts
+		return parts, nil
 	}
-	return nil
+	return nil, nil
 }
 
-func responsesPartToChatPart(role string, part map[string]any) (dto.MediaContent, bool) {
-	switch asString(part["type"]) {
+func (b *responsesChatBuilder) convertPart(role string, part map[string]any) (dto.MediaContent, error) {
+	partType := asString(part["type"])
+	var text string
+	switch partType {
 	case "input_text", "output_text", "text":
-		text := asString(part["text"])
-		return dto.MediaContent{Type: dto.ContentTypeText, Text: text}, text != ""
+		text = asString(part["text"])
 	case "refusal":
-		text := asString(part["refusal"])
-		return dto.MediaContent{Type: dto.ContentTypeText, Text: text}, text != ""
+		text = asString(part["refusal"])
+	default:
+		if isResponsesMediaPart(partType) {
+			if role != "user" {
+				return dto.MediaContent{}, fmt.Errorf("%w: this message role cannot carry media", types.ErrUnsupportedMedia)
+			}
+			return b.convertMedia(part)
+		}
 	}
-	if role != "user" {
-		return dto.MediaContent{}, false
+	if text == "" {
+		return dto.MediaContent{}, nil
 	}
-
-	switch asString(part["type"]) {
-	case "input_image":
-		url := asString(part["image_url"])
-		if nested, ok := part["image_url"].(map[string]any); ok {
-			url = asString(nested["url"])
-		}
-		if url == "" {
-			// NOTE: file_id references point at OpenAI storage and cannot be resolved here.
-			return dto.MediaContent{}, false
-		}
-		return dto.MediaContent{
-			Type:     dto.ContentTypeImageURL,
-			ImageUrl: &dto.MessageImageUrl{Url: url, Detail: asString(part["detail"])},
-		}, true
-	case "input_file":
-		data := asString(part["file_data"])
-		if data == "" {
-			data = asString(part["file_url"])
-		}
-		if data == "" {
-			return dto.MediaContent{}, false
-		}
-		return dto.MediaContent{
-			Type: dto.ContentTypeFile,
-			File: &dto.MessageFile{FileName: asString(part["filename"]), FileData: data},
-		}, true
-	case "input_audio":
-		audio, ok := part["input_audio"].(map[string]any)
-		if !ok || asString(audio["data"]) == "" {
-			return dto.MediaContent{}, false
-		}
-		return dto.MediaContent{
-			Type:       dto.ContentTypeInputAudio,
-			InputAudio: &dto.MessageInputAudio{Data: asString(audio["data"]), Format: asString(audio["format"])},
-		}, true
-	}
-	return dto.MediaContent{}, false
+	return dto.MediaContent{Type: dto.ContentTypeText, Text: text}, nil
 }
 
-// responsesContentText flattens message content to plain text for roles that only carry text.
-func responsesContentText(content any) string {
-	if text, ok := content.(string); ok {
-		return text
+func (b *responsesChatBuilder) convertMedia(part map[string]any) (dto.MediaContent, error) {
+	switch asString(part["type"]) {
+	case "input_image", "input_file", "input_audio", "input_video_reference":
+		media, err := dto.ParseMediaInput(part)
+		if err != nil {
+			return dto.MediaContent{}, err
+		}
+		return b.mapMedia(media)
+	default:
+		return dto.MediaContent{}, fmt.Errorf("%w: this media part has no portable representation", types.ErrUnsupportedMedia)
 	}
-	var texts []string
-	for _, part := range responsesContentToChatParts("assistant", content) {
-		texts = append(texts, part.Text)
-	}
-	return strings.Join(texts, "\n")
 }
 
 // responsesOutputText renders a function_call_output payload as the single string chat tool messages carry.
@@ -422,7 +427,7 @@ func responsesOutputText(output any) string {
 	return string(encoded)
 }
 
-func responsesToolsToChatTools(raw json.RawMessage) ([]dto.ToolCallRequest, error) {
+func responsesToolsToChatTools(raw json.RawMessage, destination string) ([]dto.ToolCallRequest, error) {
 	if isEmptyRawJSON(raw) {
 		return nil, nil
 	}
@@ -432,8 +437,10 @@ func responsesToolsToChatTools(raw json.RawMessage) ([]dto.ToolCallRequest, erro
 	}
 
 	out := make([]dto.ToolCallRequest, 0, len(tools))
-	for _, tool := range tools {
+	for i, tool := range tools {
 		switch asString(tool["type"]) {
+		case "image_generation", "video_read":
+			return nil, fmt.Errorf("tools[%d] for %s: %w: this hosted media tool cannot be converted", i, destination, types.ErrUnsupportedMedia)
 		case "function":
 			spec := tool
 			if nested, ok := tool["function"].(map[string]any); ok {
@@ -548,8 +555,12 @@ func responsesTextToChatResponseFormat(raw json.RawMessage) (*dto.ResponseFormat
 }
 
 func isResponsesContentPartType(itemType string) bool {
-	switch itemType {
-	case "input_text", "output_text", "input_image", "input_file", "input_audio":
+	return itemType == "input_text" || itemType == "output_text" || isResponsesMediaPart(itemType)
+}
+
+func isResponsesMediaPart(partType string) bool {
+	switch partType {
+	case "input_image", "input_file", "input_audio", "input_video_reference", "input_video", "output_audio", "output_image":
 		return true
 	}
 	return false

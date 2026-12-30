@@ -3,6 +3,8 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/url"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -11,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel/openrouter"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/reasonmap"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/samber/lo"
 )
 
@@ -724,6 +727,9 @@ func toJSONString(v interface{}) string {
 }
 
 func GeminiToOpenAIRequest(geminiRequest *dto.GeminiChatRequest, info *relaycommon.RelayInfo) (*dto.GeneralOpenAIRequest, error) {
+	if err := validateGeminiChatMediaConfig(geminiRequest.GenerationConfig); err != nil {
+		return nil, err
+	}
 	openaiRequest := &dto.GeneralOpenAIRequest{
 		Model:  info.UpstreamModelName,
 		Stream: lo.ToPtr(info.IsStream),
@@ -731,7 +737,19 @@ func GeminiToOpenAIRequest(geminiRequest *dto.GeminiChatRequest, info *relaycomm
 
 	// 转换 messages
 	var messages []dto.Message
-	for _, content := range geminiRequest.Contents {
+	if geminiRequest.SystemInstructions != nil {
+		var texts []string
+		for i, part := range geminiRequest.SystemInstructions.Parts {
+			if _, err := geminiPartToChatMedia("system", part); err != nil {
+				return nil, fmt.Errorf("systemInstruction.parts[%d] for OpenAI Chat Completions: %w", i, err)
+			}
+			if part.Text != "" {
+				texts = append(texts, part.Text)
+			}
+		}
+		messages = append(messages, dto.Message{Role: "system", Content: strings.Join(texts, "\n")})
+	}
+	for contentIndex, content := range geminiRequest.Contents {
 		message := dto.Message{
 			Role: convertGeminiRoleToOpenAI(content.Role),
 		}
@@ -739,33 +757,15 @@ func GeminiToOpenAIRequest(geminiRequest *dto.GeminiChatRequest, info *relaycomm
 		// 处理 parts
 		var mediaContents []dto.MediaContent
 		var toolCalls []dto.ToolCallRequest
-		for _, part := range content.Parts {
-			if part.Text != "" {
-				mediaContent := dto.MediaContent{
-					Type: "text",
-					Text: part.Text,
-				}
-				mediaContents = append(mediaContents, mediaContent)
-			} else if part.InlineData != nil {
-				mediaContent := dto.MediaContent{
-					Type: "image_url",
-					ImageUrl: &dto.MessageImageUrl{
-						Url:      fmt.Sprintf("data:%s;base64,%s", part.InlineData.MimeType, part.InlineData.Data),
-						Detail:   "auto",
-						MimeType: part.InlineData.MimeType,
-					},
-				}
-				mediaContents = append(mediaContents, mediaContent)
-			} else if part.FileData != nil {
-				mediaContent := dto.MediaContent{
-					Type: "image_url",
-					ImageUrl: &dto.MessageImageUrl{
-						Url:      part.FileData.FileUri,
-						Detail:   "auto",
-						MimeType: part.FileData.MimeType,
-					},
-				}
-				mediaContents = append(mediaContents, mediaContent)
+		for partIndex, part := range content.Parts {
+			media, err := geminiPartToChatMedia(content.Role, part)
+			if err != nil {
+				return nil, fmt.Errorf("contents[%d].parts[%d] for OpenAI Chat Completions: %w", contentIndex, partIndex, err)
+			}
+			if media.Type != "" {
+				mediaContents = append(mediaContents, media)
+			} else if part.Text != "" {
+				mediaContents = append(mediaContents, dto.MediaContent{Type: dto.ContentTypeText, Text: part.Text})
 			} else if part.FunctionCall != nil {
 				// 处理 Gemini 的工具调用
 				toolCall := dto.ToolCallRequest{
@@ -792,7 +792,8 @@ func GeminiToOpenAIRequest(geminiRequest *dto.GeminiChatRequest, info *relaycomm
 		if len(toolCalls) > 0 {
 			// 如果有工具调用，设置工具调用
 			message.SetToolCalls(toolCalls)
-		} else if len(mediaContents) == 1 && mediaContents[0].Type == "text" {
+		}
+		if len(mediaContents) == 1 && mediaContents[0].Type == dto.ContentTypeText {
 			// 如果只有一个文本内容，直接设置字符串
 			message.Content = mediaContents[0].Text
 		} else if len(mediaContents) > 0 {
@@ -856,16 +857,6 @@ func GeminiToOpenAIRequest(geminiRequest *dto.GeminiChatRequest, info *relaycomm
 		}
 	}
 
-	// gemini system instructions
-	if geminiRequest.SystemInstructions != nil {
-		// 将系统指令作为第一条消息插入
-		systemMessage := dto.Message{
-			Role:    "system",
-			Content: extractTextFromGeminiParts(geminiRequest.SystemInstructions.Parts),
-		}
-		openaiRequest.Messages = append([]dto.Message{systemMessage}, openaiRequest.Messages...)
-	}
-
 	return openaiRequest, nil
 }
 
@@ -882,14 +873,146 @@ func convertGeminiRoleToOpenAI(geminiRole string) string {
 	}
 }
 
-func extractTextFromGeminiParts(parts []dto.GeminiPart) string {
-	var texts []string
-	for _, part := range parts {
-		if part.Text != "" {
-			texts = append(texts, part.Text)
+func hasGeminiMediaField(fields ...json.RawMessage) bool {
+	for _, field := range fields {
+		if len(field) > 0 && common.GetJsonType(field) != "null" {
+			return true
 		}
 	}
-	return strings.Join(texts, "\n")
+	return false
+}
+
+func validateGeminiChatMediaConfig(config dto.GeminiChatGenerationConfig) error {
+	for i, modality := range config.ResponseModalities {
+		if !strings.EqualFold(strings.TrimSpace(modality), "text") {
+			return fmt.Errorf("generationConfig.responseModalities[%d]: %w: only text output can be converted to OpenAI Chat Completions", i, types.ErrUnsupportedMedia)
+		}
+	}
+	if hasGeminiMediaField(config.ImageConfig) {
+		return fmt.Errorf("generationConfig.imageConfig: %w: image output cannot be converted", types.ErrUnsupportedMedia)
+	}
+	if hasGeminiMediaField(config.SpeechConfig) {
+		return fmt.Errorf("generationConfig.speechConfig: %w: speech output cannot be converted", types.ErrUnsupportedMedia)
+	}
+	if hasGeminiMediaField(config.ResponseFormat) {
+		var format struct{ Audio, Image, Video json.RawMessage }
+		if err := common.Unmarshal(config.ResponseFormat, &format); err != nil || hasGeminiMediaField(format.Audio, format.Image, format.Video) {
+			return fmt.Errorf("generationConfig.responseFormat: %w: only text output can be converted", types.ErrUnsupportedMedia)
+		}
+	}
+	mimeType := strings.ToLower(strings.TrimSpace(config.ResponseMimeType))
+	if strings.HasPrefix(mimeType, "image/") || strings.HasPrefix(mimeType, "audio/") ||
+		strings.HasPrefix(mimeType, "video/") || mimeType == "application/pdf" {
+		return fmt.Errorf("generationConfig.responseMimeType: %w: only text output can be converted", types.ErrUnsupportedMedia)
+	}
+	if config.MediaResolution != "" {
+		return fmt.Errorf("generationConfig.mediaResolution: %w: Gemini media resolution has no Chat equivalent", types.ErrUnsupportedMedia)
+	}
+	return nil
+}
+
+// NOTE: A zero MediaContent leaves text and function parts to the normal message converter.
+func geminiPartToChatMedia(role string, part dto.GeminiPart) (dto.MediaContent, error) {
+	if hasGeminiMediaField(part.MediaProcessing, part.MediaResolution, part.VideoMetadata, part.AudioMetadata,
+		part.ImageMetadata, part.DocumentMetadata, part.SpreadsheetMetadata, part.AudioTranscription) {
+		return dto.MediaContent{}, fmt.Errorf("%w: Gemini media processing and metadata have no Chat equivalent", types.ErrUnsupportedMedia)
+	}
+	if result := part.FunctionResponse; result != nil && hasGeminiMediaField(result.Parts) {
+		// NOTE: FunctionResponse.parts carries media separately from the JSON function response.
+		var parts []struct{}
+		if err := common.Unmarshal(result.Parts, &parts); err != nil {
+			return dto.MediaContent{}, fmt.Errorf("functionResponse.parts: %w: invalid tool result parts", types.ErrUnsupportedMedia)
+		}
+		if len(parts) != 0 {
+			return dto.MediaContent{}, fmt.Errorf("functionResponse.parts[0]: %w: Chat tool results cannot carry media", types.ErrUnsupportedMedia)
+		}
+	}
+	if part.InlineData == nil && part.FileData == nil {
+		return dto.MediaContent{}, nil
+	}
+	if role != "" && role != "user" {
+		return dto.MediaContent{}, fmt.Errorf("%w: only user messages can carry media", types.ErrUnsupportedMedia)
+	}
+	if (part.InlineData != nil && part.FileData != nil) || part.Text != "" ||
+		part.FunctionCall != nil || part.FunctionResponse != nil || part.ExecutableCode != nil || part.CodeExecutionResult != nil {
+		return dto.MediaContent{}, fmt.Errorf("%w: expected a single media source per part", types.ErrUnsupportedMedia)
+	}
+	if part.Thought || hasGeminiMediaField(part.ThoughtSignature, part.PartMetadata) {
+		return dto.MediaContent{}, fmt.Errorf("%w: media part annotations cannot be converted", types.ErrUnsupportedMedia)
+	}
+
+	if file := part.FileData; file != nil {
+		if file.DisplayName != "" {
+			return dto.MediaContent{}, fmt.Errorf("fileData.displayName: %w: Chat image URLs cannot carry a filename", types.ErrUnsupportedMedia)
+		}
+		mimeType := geminiChatImageMIME(file.MimeType)
+		if mimeType == "" || !isPublicGeminiImageURL(file.FileUri) {
+			return dto.MediaContent{}, fmt.Errorf("fileData: %w: expected a public HTTP(S) PNG, JPEG or WebP image", types.ErrUnsupportedMedia)
+		}
+		image := &dto.MessageImageUrl{Url: file.FileUri, Detail: "auto", MimeType: mimeType}
+		return dto.MediaContent{Type: dto.ContentTypeImageURL, ImageUrl: image}, nil
+	}
+	return geminiInlineDataToChat(part.InlineData)
+}
+
+func geminiInlineDataToChat(blob *dto.GeminiInlineData) (dto.MediaContent, error) {
+	if strings.TrimSpace(blob.Data) == "" || strings.ContainsAny(blob.Data, ":,") {
+		return dto.MediaContent{}, fmt.Errorf("inlineData.data: %w: expected bare base64 data", types.ErrUnsupportedMedia)
+	}
+	mimeType := strings.ToLower(strings.TrimSpace(blob.MimeType))
+	if mimeType == "application/pdf" {
+		return dto.MediaContent{Type: dto.ContentTypeFile, File: &dto.MessageFile{FileData: blob.Data, FileName: blob.DisplayName}}, nil
+	}
+	if blob.DisplayName != "" {
+		return dto.MediaContent{}, fmt.Errorf("inlineData.displayName: %w: only PDF inputs can carry a filename", types.ErrUnsupportedMedia)
+	}
+	if imageMIME := geminiChatImageMIME(mimeType); imageMIME != "" {
+		image := &dto.MessageImageUrl{Url: "data:" + imageMIME + ";base64," + blob.Data, Detail: "auto", MimeType: imageMIME}
+		return dto.MediaContent{Type: dto.ContentTypeImageURL, ImageUrl: image}, nil
+	}
+	var format string
+	switch mimeType {
+	case "audio/wav", "audio/x-wav":
+		format = "wav"
+	case "audio/mpeg", "audio/mp3":
+		format = "mp3"
+	default:
+		return dto.MediaContent{}, fmt.Errorf("inlineData.mimeType: %w: expected PNG, JPEG, WebP, WAV, MP3 or PDF", types.ErrUnsupportedMedia)
+	}
+	return dto.MediaContent{Type: dto.ContentTypeInputAudio, InputAudio: &dto.MessageInputAudio{Data: blob.Data, Format: format}}, nil
+}
+
+func geminiChatImageMIME(mimeType string) string {
+	mimeType = strings.ToLower(strings.TrimSpace(mimeType))
+	switch mimeType {
+	case "image/png", "image/jpeg", "image/webp":
+		return mimeType
+	case "image/jpg":
+		return "image/jpeg"
+	}
+	return ""
+}
+
+// NOTE: The upstream Chat endpoint fetches the image, not the gateway.
+func isPublicGeminiImageURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if ip := net.ParseIP(host); ip != nil {
+		return (&common.SSRFProtection{}).IsIPAccessAllowed(ip)
+	}
+	if !strings.Contains(host, ".") || strings.Contains(host, ":") || strings.Trim(host, "0123456789.") == "" {
+		return false
+	}
+	for _, domain := range []string{"localhost", "local", "internal", "generativelanguage.googleapis.com",
+		"storage.googleapis.com", "storage.cloud.google.com", "youtube.com", "youtu.be", "youtube-nocookie.com"} {
+		if host == domain || strings.HasSuffix(host, "."+domain) {
+			return false
+		}
+	}
+	return true
 }
 
 // ResponseOpenAI2Gemini 将 OpenAI 响应转换为 Gemini 格式

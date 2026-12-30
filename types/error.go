@@ -296,6 +296,9 @@ func NewOpenAIError(err error, errorCode ErrorCode, statusCode int, ops ...NewAP
 	return WithOpenAIError(openaiError, statusCode, ops...)
 }
 
+// NOTE: Request converters use this error when the destination cannot represent a part.
+var ErrUnsupportedMedia = errors.New("unsupported media")
+
 // NOTE: Converters return this so the handler can answer in the shape OpenAI uses, which clients recover from by resending the full input.
 var ErrPreviousResponseUnsupported = errors.New("previous_response_id is not supported by this channel, send the full conversation in input")
 

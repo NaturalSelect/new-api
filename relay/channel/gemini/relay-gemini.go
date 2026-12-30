@@ -225,7 +225,13 @@ func CovertOpenAI2Gemini(c *gin.Context, textRequest dto.GeneralOpenAIRequest, i
 		info.ChannelType == constant.ChannelTypeVertexAi) &&
 		model_setting.GetGeminiSettings().FunctionCallThoughtSignatureEnabled
 
-	if model_setting.IsGeminiModelSupportImagine(info.UpstreamModelName) {
+	textOnly, err := openaicompat.ValidateChatTextOutput(&textRequest, "Gemini GenerateContent")
+	if err != nil {
+		return nil, err
+	}
+	if textOnly {
+		geminiRequest.GenerationConfig.ResponseModalities = []string{"TEXT"}
+	} else if model_setting.IsGeminiModelSupportImagine(info.UpstreamModelName) {
 		geminiRequest.GenerationConfig.ResponseModalities = []string{
 			"TEXT",
 			"IMAGE",
@@ -447,7 +453,23 @@ func CovertOpenAI2Gemini(c *gin.Context, textRequest dto.GeneralOpenAIRequest, i
 	tool_call_ids := make(map[string]string)
 	var system_content []string
 	//shouldAddDummyModelMessage := false
-	for _, message := range textRequest.Messages {
+	for messageIndex, message := range textRequest.Messages {
+		if err := openaicompat.ValidateChatAudioReference(message, "Gemini GenerateContent"); err != nil {
+			return nil, fmt.Errorf("messages[%d]: %w", messageIndex, err)
+		}
+		openaiContent, err := message.ParseContentForConversion()
+		if err != nil {
+			return nil, fmt.Errorf("messages[%d] for Gemini GenerateContent: %w", messageIndex, err)
+		}
+		switch message.Role {
+		case "system", "developer", "tool", "function":
+			for partIndex, part := range openaiContent {
+				switch part.Type {
+				case dto.ContentTypeImageURL, dto.ContentTypeInputAudio, dto.ContentTypeFile, dto.ContentTypeVideoUrl:
+					return nil, fmt.Errorf("messages[%d].content[%d]: %w: this message role cannot carry media to Gemini GenerateContent", messageIndex, partIndex, types.ErrUnsupportedMedia)
+				}
+			}
+		}
 		if message.Role == "system" || message.Role == "developer" {
 			system_content = append(system_content, message.StringContent())
 			continue
@@ -539,78 +561,20 @@ func CovertOpenAI2Gemini(c *gin.Context, textRequest dto.GeneralOpenAIRequest, i
 			}
 		}
 
-		openaiContent := message.ParseContent()
-		for _, part := range openaiContent {
+		for partIndex, part := range openaiContent {
 			if part.Type == dto.ContentTypeText {
 				if part.Text == "" {
 					continue
 				}
-				// check markdown image ![image](data:image/jpeg;base64,xxxxxxxxxxxx)
-				// 使用字符串查找而非正则，避免大文本性能问题
-				text := part.Text
-				hasMarkdownImage := false
-				for {
-					// 快速检查是否包含 markdown 图片标记
-					startIdx := strings.Index(text, "![")
-					if startIdx == -1 {
-						break
-					}
-					// 找到 ](
-					bracketIdx := strings.Index(text[startIdx:], "](data:")
-					if bracketIdx == -1 {
-						break
-					}
-					bracketIdx += startIdx
-					// 找到闭合的 )
-					closeIdx := strings.Index(text[bracketIdx+2:], ")")
-					if closeIdx == -1 {
-						break
-					}
-					closeIdx += bracketIdx + 2
-
-					hasMarkdownImage = true
-					// 添加图片前的文本
-					if startIdx > 0 {
-						textBefore := text[:startIdx]
-						if textBefore != "" {
-							parts = append(parts, dto.GeminiPart{
-								Text: textBefore,
-							})
-						}
-					}
-					// 提取 data URL (从 "](" 后面开始，到 ")" 之前)
-					dataUrl := text[bracketIdx+2 : closeIdx]
-					format, base64String, err := service.DecodeBase64FileData(dataUrl)
-					if err != nil {
-						return nil, fmt.Errorf("decode markdown base64 image data failed: %s", err.Error())
-					}
-					imgPart := dto.GeminiPart{
-						InlineData: &dto.GeminiInlineData{
-							MimeType: format,
-							Data:     base64String,
-						},
-					}
-					if shouldAttachThoughtSignature {
-						imgPart.ThoughtSignature = json.RawMessage(strconv.Quote(thoughtSignatureBypassValue))
-					}
-					parts = append(parts, imgPart)
-					// 继续处理剩余文本
-					text = text[closeIdx+1:]
-				}
-				// 添加剩余文本或原始文本（如果没有找到 markdown 图片）
-				if !hasMarkdownImage {
-					parts = append(parts, dto.GeminiPart{
-						Text: part.Text,
-					})
-				}
-			} else {
-				source := part.ToFileSource()
-				if source == nil {
-					continue
-				}
-				inlinePart, err := geminiInlinePartFromSource(c, source)
+				textParts, err := geminiPartsFromMarkdownImages(c, part.Text, shouldAttachThoughtSignature, info.ChannelType)
 				if err != nil {
-					return nil, err
+					return nil, fmt.Errorf("messages[%d].content[%d] for Gemini GenerateContent: %w", messageIndex, partIndex, err)
+				}
+				parts = append(parts, textParts...)
+			} else {
+				inlinePart, err := geminiPartFromChatMedia(c, part, info.ChannelType)
+				if err != nil {
+					return nil, fmt.Errorf("messages[%d].content[%d] for Gemini GenerateContent: %w", messageIndex, partIndex, err)
 				}
 				parts = append(parts, inlinePart)
 			}
@@ -1173,6 +1137,97 @@ func extractGeminiAnnotations(candidate dto.GeminiChatCandidate) []dto.ChatAnnot
 	return annotations
 }
 
+func isGeminiOutputImage(data *dto.GeminiInlineData) bool {
+	if data == nil || strings.TrimSpace(data.Data) == "" {
+		return false
+	}
+	typeName, subtype, _ := strings.Cut(data.MimeType, "/")
+	return strings.EqualFold(typeName, "image") && subtype != ""
+}
+
+// NOTE: Validate the whole chunk before emitting any converted event.
+func validateGeminiOutput(response *dto.GeminiChatResponse) *types.NewAPIError {
+	for _, candidate := range response.Candidates {
+		for i := range candidate.Content.Parts {
+			part := &candidate.Content.Parts[i]
+			if part.FileData != nil {
+				return types.NewOpenAIError(errors.New("unsupported Gemini fileData output"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+			}
+			if part.InlineData != nil && !isGeminiOutputImage(part.InlineData) {
+				return types.NewOpenAIError(errors.New("unsupported Gemini inlineData output: expected a non-empty image"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+			}
+		}
+	}
+	return nil
+}
+
+func writeGeminiPartText(out *strings.Builder, part *dto.GeminiPart) {
+	switch {
+	case part.InlineData != nil:
+		out.WriteString("![image](data:")
+		out.WriteString(strings.ToLower(part.InlineData.MimeType))
+		out.WriteString(";base64,")
+		out.WriteString(part.InlineData.Data)
+		out.WriteByte(')')
+	case part.ExecutableCode != nil:
+		out.WriteString("```")
+		out.WriteString(part.ExecutableCode.Language)
+		out.WriteByte('\n')
+		out.WriteString(part.ExecutableCode.Code)
+		out.WriteString("\n```")
+	case part.CodeExecutionResult != nil:
+		out.WriteString("```output\n")
+		out.WriteString(part.CodeExecutionResult.Output)
+		out.WriteString("\n```")
+	default:
+		out.WriteString(part.Text)
+	}
+}
+
+// NOTE: Gemini can send thoughts, visible text and images in the same chunk.
+func geminiChatOutput(parts []dto.GeminiPart, stream bool) (string, string, []dto.ToolCallResponse) {
+	// NOTE: Write large images into the final buffer without an intermediate copy.
+	var visible, thoughts strings.Builder
+	var inlineGrow int
+	for i := range parts {
+		if image := parts[i].InlineData; image != nil && !parts[i].Thought {
+			inlineGrow += len(image.MimeType) + len(image.Data) + 32
+		}
+	}
+	visible.Grow(inlineGrow)
+
+	var tools []dto.ToolCallResponse
+	for i := range parts {
+		part := &parts[i]
+		if part.FunctionCall != nil {
+			if call := getResponseToolCall(part); call != nil {
+				if stream {
+					call.SetIndex(len(tools))
+				}
+				tools = append(tools, *call)
+			}
+			continue
+		}
+
+		isCode := part.ExecutableCode != nil || part.CodeExecutionResult != nil
+		if part.InlineData == nil && !isCode && (part.Text == "" || part.Text == "\n") {
+			continue
+		}
+		out := &visible
+		if part.Thought {
+			out = &thoughts
+		}
+		if out.Len() > 0 {
+			out.WriteByte('\n')
+		}
+		writeGeminiPartText(out, part)
+		if stream && isCode {
+			out.WriteByte('\n')
+		}
+	}
+	return visible.String(), thoughts.String(), tools
+}
+
 func responseGeminiChat2OpenAI(c *gin.Context, response *dto.GeminiChatResponse) *dto.OpenAITextResponse {
 	fullTextResponse := dto.OpenAITextResponse{
 		Id:      helper.GetResponseID(c),
@@ -1180,7 +1235,6 @@ func responseGeminiChat2OpenAI(c *gin.Context, response *dto.GeminiChatResponse)
 		Created: common.GetTimestamp(),
 		Choices: make([]dto.OpenAITextResponseChoice, 0, len(response.Candidates)),
 	}
-	isToolCall := false
 	for _, candidate := range response.Candidates {
 		choice := dto.OpenAITextResponseChoice{
 			Index: int(candidate.Index),
@@ -1190,84 +1244,10 @@ func responseGeminiChat2OpenAI(c *gin.Context, response *dto.GeminiChatResponse)
 			},
 			FinishReason: constant.FinishReasonStop,
 		}
-		if len(candidate.Content.Parts) > 0 {
-			// 使用 strings.Builder 直接累积最终 content，避免:
-			//   1) 每张 inline image 生成一次中间 "![image](...)" 字符串
-			//   2) 末尾 strings.Join 再分配一份等大缓冲
-			// Gemini 图片返回时 InlineData.Data 可能是数 MB 的 base64，
-			// 上述两份临时分配在高并发下会显著放大堆驻留。
-			var content strings.Builder
-			var inlineGrow int
-			for _, part := range candidate.Content.Parts {
-				if part.InlineData != nil {
-					inlineGrow += len(part.InlineData.MimeType) + len(part.InlineData.Data) + 32
-				}
-			}
-			if inlineGrow > 0 {
-				content.Grow(inlineGrow)
-			}
-			appended := 0
-			writeSep := func() {
-				if appended > 0 {
-					content.WriteByte('\n')
-				}
-				appended++
-			}
-			var toolCalls []dto.ToolCallResponse
-			for _, part := range candidate.Content.Parts {
-				if part.InlineData != nil {
-					// 媒体内容
-					if strings.HasPrefix(part.InlineData.MimeType, "image") {
-						writeSep()
-						content.WriteString("![image](data:")
-						content.WriteString(part.InlineData.MimeType)
-						content.WriteString(";base64,")
-						content.WriteString(part.InlineData.Data)
-						content.WriteByte(')')
-					} else {
-						// 其他媒体类型，直接显示链接
-						writeSep()
-						content.WriteString("[media](data:")
-						content.WriteString(part.InlineData.MimeType)
-						content.WriteString(";base64,")
-						content.WriteString(part.InlineData.Data)
-						content.WriteByte(')')
-					}
-				} else if part.FunctionCall != nil {
-					choice.FinishReason = constant.FinishReasonToolCalls
-					if call := getResponseToolCall(&part); call != nil {
-						toolCalls = append(toolCalls, *call)
-					}
-				} else if part.Thought {
-					choice.Message.ReasoningContent = &part.Text
-				} else {
-					if part.ExecutableCode != nil {
-						writeSep()
-						content.WriteString("```")
-						content.WriteString(part.ExecutableCode.Language)
-						content.WriteByte('\n')
-						content.WriteString(part.ExecutableCode.Code)
-						content.WriteString("\n```")
-					} else if part.CodeExecutionResult != nil {
-						writeSep()
-						content.WriteString("```output\n")
-						content.WriteString(part.CodeExecutionResult.Output)
-						content.WriteString("\n```")
-					} else {
-						// 过滤掉空行
-						if part.Text != "\n" {
-							writeSep()
-							content.WriteString(part.Text)
-						}
-					}
-				}
-			}
-			if len(toolCalls) > 0 {
-				choice.Message.SetToolCalls(toolCalls)
-				isToolCall = true
-			}
-			choice.Message.SetStringContent(content.String())
-
+		content, thoughts, toolCalls := geminiChatOutput(candidate.Content.Parts, false)
+		choice.Message.SetStringContent(content)
+		if thoughts != "" {
+			choice.Message.ReasoningContent = &thoughts
 		}
 		if candidate.FinishReason != nil {
 			switch *candidate.FinishReason {
@@ -1297,7 +1277,8 @@ func responseGeminiChat2OpenAI(c *gin.Context, response *dto.GeminiChatResponse)
 				choice.FinishReason = constant.FinishReasonContentFilter
 			}
 		}
-		if isToolCall {
+		if len(toolCalls) > 0 {
+			choice.Message.SetToolCalls(toolCalls)
 			choice.FinishReason = constant.FinishReasonToolCalls
 		}
 		if annotations := extractGeminiAnnotations(candidate); len(annotations) > 0 {
@@ -1323,27 +1304,6 @@ func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 				//Role: "assistant",
 			},
 		}
-		// 使用 strings.Builder 直接累积 delta content，避免每张 image / 每个
-		// 文本片段都先 `+` 拼出一份临时 string，再 strings.Join 再拷贝一遍。
-		var content strings.Builder
-		var inlineGrow int
-		for _, part := range candidate.Content.Parts {
-			if part.InlineData != nil {
-				inlineGrow += len(part.InlineData.MimeType) + len(part.InlineData.Data) + 32
-			}
-		}
-		if inlineGrow > 0 {
-			content.Grow(inlineGrow)
-		}
-		appended := 0
-		writeSep := func() {
-			if appended > 0 {
-				content.WriteByte('\n')
-			}
-			appended++
-		}
-		isTools := false
-		isThought := false
 		if candidate.FinishReason != nil {
 			// Map Gemini FinishReason to OpenAI finish_reason
 			switch *candidate.FinishReason {
@@ -1376,54 +1336,15 @@ func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 				choice.FinishReason = &constant.FinishReasonContentFilter
 			}
 		}
-		for _, part := range candidate.Content.Parts {
-			if part.InlineData != nil {
-				if strings.HasPrefix(part.InlineData.MimeType, "image") {
-					writeSep()
-					content.WriteString("![image](data:")
-					content.WriteString(part.InlineData.MimeType)
-					content.WriteString(";base64,")
-					content.WriteString(part.InlineData.Data)
-					content.WriteByte(')')
-				}
-			} else if part.FunctionCall != nil {
-				isTools = true
-				if call := getResponseToolCall(&part); call != nil {
-					call.SetIndex(len(choice.Delta.ToolCalls))
-					choice.Delta.ToolCalls = append(choice.Delta.ToolCalls, *call)
-				}
-
-			} else if part.Thought {
-				isThought = true
-				writeSep()
-				content.WriteString(part.Text)
-			} else {
-				if part.ExecutableCode != nil {
-					writeSep()
-					content.WriteString("```")
-					content.WriteString(part.ExecutableCode.Language)
-					content.WriteByte('\n')
-					content.WriteString(part.ExecutableCode.Code)
-					content.WriteString("\n```\n")
-				} else if part.CodeExecutionResult != nil {
-					writeSep()
-					content.WriteString("```output\n")
-					content.WriteString(part.CodeExecutionResult.Output)
-					content.WriteString("\n```\n")
-				} else {
-					if part.Text != "\n" {
-						writeSep()
-						content.WriteString(part.Text)
-					}
-				}
-			}
+		content, thoughts, toolCalls := geminiChatOutput(candidate.Content.Parts, true)
+		if thoughts != "" {
+			choice.Delta.SetReasoningContent(thoughts)
 		}
-		if isThought {
-			choice.Delta.SetReasoningContent(content.String())
-		} else {
-			choice.Delta.SetContentString(content.String())
+		if content != "" || thoughts == "" {
+			choice.Delta.SetContentString(content)
 		}
-		if isTools {
+		if len(toolCalls) > 0 {
+			choice.Delta.ToolCalls = toolCalls
 			choice.FinishReason = &constant.FinishReasonToolCalls
 		}
 		if annotations := extractGeminiAnnotations(candidate); len(annotations) > 0 {
@@ -1478,7 +1399,7 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		// 统计图片数量
 		for _, candidate := range geminiResponse.Candidates {
 			for _, part := range candidate.Content.Parts {
-				if part.InlineData != nil && part.InlineData.MimeType != "" {
+				if isGeminiOutputImage(part.InlineData) {
 					imageCount++
 				}
 				if part.Text != "" {
@@ -1515,6 +1436,22 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	return usage, nil
 }
 
+func convertedGeminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, consume func(*dto.GeminiChatResponse)) (*dto.Usage, *types.NewAPIError) {
+	var outputErr *types.NewAPIError
+	usage, err := geminiStreamHandler(c, info, resp, func(_ string, chunk *dto.GeminiChatResponse) bool {
+		outputErr = validateGeminiOutput(chunk)
+		if outputErr != nil {
+			return false
+		}
+		consume(chunk)
+		return true
+	})
+	if outputErr != nil {
+		return usage, outputErr
+	}
+	return usage, err
+}
+
 func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	id := helper.GetResponseID(c)
 	createAt := common.GetTimestamp()
@@ -1522,7 +1459,7 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	toolCallIndexByChoice := make(map[int]map[string]int)
 	nextToolCallIndexByChoice := make(map[int]int)
 
-	usage, err := geminiStreamHandler(c, info, resp, func(data string, geminiResponse *dto.GeminiChatResponse) bool {
+	usage, err := convertedGeminiStreamHandler(c, info, resp, func(geminiResponse *dto.GeminiChatResponse) {
 		response, isStop := streamResponseGeminiChat2OpenAI(geminiResponse)
 
 		response.Id = id
@@ -1600,14 +1537,17 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 				_ = handleStream(c, info, helper.GenerateStopResponse(id, createAt, info.UpstreamModelName, finishReason))
 			}
 		}
-		return true
 	})
 
 	if info.StreamStatus.IsScannerError() {
 		return usage, nil
 	}
 	if err != nil {
-		return usage, err
+		if !c.Writer.Written() {
+			return nil, err
+		}
+		helper.WriteStreamError(c, info.RelayFormat, err)
+		return usage, nil
 	}
 
 	response := helper.GenerateFinalUsageResponse(id, createAt, info.UpstreamModelName, *usage)
@@ -1669,10 +1609,16 @@ func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 		}
 		return &usage, nil
 	}
+	usage := buildUsageFromGeminiMetadata(geminiResponse.UsageMetadata, info.GetEstimatePromptTokens())
+	if info.RelayFormat == types.RelayFormatGemini {
+		service.IOCopyBytesGracefully(c, resp, responseBody)
+		return &usage, nil
+	}
+	if outputErr := validateGeminiOutput(&geminiResponse); outputErr != nil {
+		return nil, outputErr
+	}
 	fullTextResponse := responseGeminiChat2OpenAI(c, &geminiResponse)
 	fullTextResponse.Model = info.UpstreamModelName
-	usage := buildUsageFromGeminiMetadata(geminiResponse.UsageMetadata, info.GetEstimatePromptTokens())
-
 	fullTextResponse.Usage = usage
 
 	switch info.RelayFormat {
@@ -1688,8 +1634,6 @@ func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 			return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 		}
 		responseBody = claudeRespStr
-	case types.RelayFormatGemini:
-		break
 	}
 
 	service.IOCopyBytesGracefully(c, resp, responseBody)

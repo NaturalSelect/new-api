@@ -8,32 +8,9 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/samber/lo"
 )
-
-func normalizeChatImageURLToString(v any) any {
-	switch vv := v.(type) {
-	case string:
-		return vv
-	case map[string]any:
-		if url := common.Interface2String(vv["url"]); url != "" {
-			return url
-		}
-		return v
-	case dto.MessageImageUrl:
-		if vv.Url != "" {
-			return vv.Url
-		}
-		return v
-	case *dto.MessageImageUrl:
-		if vv != nil && vv.Url != "" {
-			return vv.Url
-		}
-		return v
-	default:
-		return v
-	}
-}
 
 func convertChatResponseFormatToResponsesText(reqFormat *dto.ResponseFormat) json.RawMessage {
 	if reqFormat == nil || strings.TrimSpace(reqFormat.Type) == "" {
@@ -103,6 +80,10 @@ func promptCacheRetentionFromChatRequest(req *dto.GeneralOpenAIRequest) json.Raw
 }
 
 func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*dto.OpenAIResponsesRequest, error) {
+	return ChatCompletionsRequestToResponsesRequestWithFileStore(req, true)
+}
+
+func ChatCompletionsRequestToResponsesRequestWithFileStore(req *dto.GeneralOpenAIRequest, allowFileIDs bool) (*dto.OpenAIResponsesRequest, error) {
 	if req == nil {
 		return nil, errors.New("request is nil")
 	}
@@ -113,13 +94,32 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 		return nil, fmt.Errorf("n>1 is not supported in responses compatibility mode")
 	}
 
+	if _, err := ValidateChatTextOutput(req, "OpenAI Responses"); err != nil {
+		return nil, err
+	}
+
 	var instructionsParts []string
 	inputItems := make([]map[string]any, 0, len(req.Messages))
 
-	for _, msg := range req.Messages {
+	for messageIndex, msg := range req.Messages {
+		if err := ValidateChatAudioReference(msg, "OpenAI Responses"); err != nil {
+			return nil, fmt.Errorf("messages[%d]: %w", messageIndex, err)
+		}
+		parts, err := msg.ParseContentForConversion()
+		if err != nil {
+			return nil, fmt.Errorf("messages[%d] for OpenAI Responses: %w", messageIndex, err)
+		}
 		role := strings.TrimSpace(msg.Role)
 		if role == "" {
 			continue
+		}
+
+		if role != "user" {
+			for partIndex, part := range parts {
+				if isChatMediaPart(part.Type) {
+					return nil, fmt.Errorf("messages[%d].content[%d]: %w: this message role cannot carry media to OpenAI Responses", messageIndex, partIndex, types.ErrUnsupportedMedia)
+				}
+			}
 		}
 
 		if role == "tool" || role == "function" {
@@ -165,7 +165,6 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 				}
 				continue
 			}
-			parts := msg.ParseContent()
 			var sb strings.Builder
 			for _, part := range parts {
 				if part.Type == dto.ContentTypeText && strings.TrimSpace(part.Text) != "" {
@@ -239,9 +238,8 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 			continue
 		}
 
-		parts := msg.ParseContent()
 		contentParts := make([]map[string]any, 0, len(parts))
-		for _, part := range parts {
+		for partIndex, part := range parts {
 			switch part.Type {
 			case dto.ContentTypeText:
 				textType := "input_text"
@@ -252,26 +250,12 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 					"type": textType,
 					"text": part.Text,
 				})
-			case dto.ContentTypeImageURL:
-				contentParts = append(contentParts, map[string]any{
-					"type":      "input_image",
-					"image_url": normalizeChatImageURLToString(part.ImageUrl),
-				})
-			case dto.ContentTypeInputAudio:
-				contentParts = append(contentParts, map[string]any{
-					"type":        "input_audio",
-					"input_audio": part.InputAudio,
-				})
-			case dto.ContentTypeFile:
-				contentParts = append(contentParts, map[string]any{
-					"type": "input_file",
-					"file": part.File,
-				})
-			case dto.ContentTypeVideoUrl:
-				contentParts = append(contentParts, map[string]any{
-					"type":      "input_video",
-					"video_url": part.VideoUrl,
-				})
+			case dto.ContentTypeImageURL, dto.ContentTypeInputAudio, dto.ContentTypeFile, dto.ContentTypeVideoUrl:
+				media, err := chatMediaToResponses(part, allowFileIDs)
+				if err != nil {
+					return nil, fmt.Errorf("messages[%d].content[%d] for OpenAI Responses: %w", messageIndex, partIndex, err)
+				}
+				contentParts = append(contentParts, media)
 			default:
 				contentParts = append(contentParts, map[string]any{
 					"type": part.Type,
@@ -318,8 +302,10 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 	if req.Tools != nil || req.WebSearchOptions != nil {
 		tools := make([]map[string]any, 0, len(req.Tools)+1)
 		hasWebSearchTool := false
-		for _, tool := range req.Tools {
+		for i, tool := range req.Tools {
 			switch tool.Type {
+			case "image_generation", "video_read":
+				return nil, fmt.Errorf("tools[%d]: %w: this hosted media tool cannot be used through Chat Completions", i, types.ErrUnsupportedMedia)
 			case "function":
 				tools = append(tools, map[string]any{
 					"type":        "function",

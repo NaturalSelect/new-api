@@ -286,6 +286,7 @@ func (r *GeneralOpenAIRequest) ParseInput() []string {
 type Message struct {
 	Role             string           `json:"role"`
 	Content          any              `json:"content"`
+	Audio            json.RawMessage  `json:"audio,omitempty"`
 	Name             *string          `json:"name,omitempty"`
 	Prefix           *bool            `json:"prefix,omitempty"`
 	ReasoningContent *string          `json:"reasoning_content,omitempty"`
@@ -307,76 +308,95 @@ type MediaContent struct {
 	InputAudio any    `json:"input_audio,omitempty"`
 	File       any    `json:"file,omitempty"`
 	VideoUrl   any    `json:"video_url,omitempty"`
+	// NOTE: This source can represent data that does not fit the Chat wire format.
+	FileSource types.FileSource `json:"-"`
 	// OpenRouter Params
 	CacheControl json.RawMessage `json:"cache_control,omitempty"`
 }
 
+// NOTE: Stringifying media fields can turn invalid values into apparent file data.
+func mediaString(value any) string {
+	s, _ := value.(string)
+	return s
+}
+
+func mediaURL(value any) string {
+	if obj, ok := value.(map[string]any); ok {
+		return mediaString(obj["url"])
+	}
+	return mediaString(value)
+}
+
+func mediaFilename(file map[string]any) string {
+	if name := mediaString(file["filename"]); name != "" {
+		return name
+	}
+	return mediaString(file["file_name"])
+}
+
 func (m *MediaContent) GetImageMedia() *MessageImageUrl {
-	if m.ImageUrl != nil {
-		if _, ok := m.ImageUrl.(*MessageImageUrl); ok {
-			return m.ImageUrl.(*MessageImageUrl)
-		}
-		if itemMap, ok := m.ImageUrl.(map[string]any); ok {
-			out := &MessageImageUrl{
-				Url:      common.Interface2String(itemMap["url"]),
-				Detail:   common.Interface2String(itemMap["detail"]),
-				MimeType: common.Interface2String(itemMap["mime_type"]),
-			}
-			return out
+	switch image := m.ImageUrl.(type) {
+	case *MessageImageUrl:
+		return image
+	case MessageImageUrl:
+		return &image
+	case string:
+		return &MessageImageUrl{Url: image}
+	case map[string]any:
+		return &MessageImageUrl{
+			Url:      mediaString(image["url"]),
+			Detail:   mediaString(image["detail"]),
+			MimeType: mediaString(image["mime_type"]),
 		}
 	}
 	return nil
 }
 
 func (m *MediaContent) GetInputAudio() *MessageInputAudio {
-	if m.InputAudio != nil {
-		if _, ok := m.InputAudio.(*MessageInputAudio); ok {
-			return m.InputAudio.(*MessageInputAudio)
-		}
-		if itemMap, ok := m.InputAudio.(map[string]any); ok {
-			out := &MessageInputAudio{
-				Data:   common.Interface2String(itemMap["data"]),
-				Format: common.Interface2String(itemMap["format"]),
-			}
-			return out
-		}
+	switch audio := m.InputAudio.(type) {
+	case *MessageInputAudio:
+		return audio
+	case MessageInputAudio:
+		return &audio
+	case map[string]any:
+		return &MessageInputAudio{Data: mediaString(audio["data"]), Format: mediaString(audio["format"])}
 	}
 	return nil
 }
 
 func (m *MediaContent) GetFile() *MessageFile {
-	if m.File != nil {
-		if _, ok := m.File.(*MessageFile); ok {
-			return m.File.(*MessageFile)
-		}
-		if itemMap, ok := m.File.(map[string]any); ok {
-			out := &MessageFile{
-				FileName: common.Interface2String(itemMap["file_name"]),
-				FileData: common.Interface2String(itemMap["file_data"]),
-				FileId:   common.Interface2String(itemMap["file_id"]),
-			}
-			return out
+	switch file := m.File.(type) {
+	case *MessageFile:
+		return file
+	case MessageFile:
+		return &file
+	case map[string]any:
+		return &MessageFile{
+			FileName: mediaFilename(file),
+			FileData: mediaString(file["file_data"]),
+			FileUrl:  mediaURL(file["file_url"]),
+			FileId:   mediaString(file["file_id"]),
 		}
 	}
 	return nil
 }
 
 func (m *MediaContent) GetVideoUrl() *MessageVideoUrl {
-	if m.VideoUrl != nil {
-		if _, ok := m.VideoUrl.(*MessageVideoUrl); ok {
-			return m.VideoUrl.(*MessageVideoUrl)
-		}
-		if itemMap, ok := m.VideoUrl.(map[string]any); ok {
-			out := &MessageVideoUrl{
-				Url: common.Interface2String(itemMap["url"]),
-			}
-			return out
-		}
+	switch video := m.VideoUrl.(type) {
+	case *MessageVideoUrl:
+		return video
+	case MessageVideoUrl:
+		return &video
+	case string, map[string]any:
+		return &MessageVideoUrl{Url: mediaURL(video)}
 	}
 	return nil
 }
 
 func (m *MediaContent) ToFileSource() types.FileSource {
+	if m.FileSource != nil {
+		return m.FileSource
+	}
 	switch m.Type {
 	case ContentTypeImageURL:
 		img := m.GetImageMedia()
@@ -386,20 +406,25 @@ func (m *MediaContent) ToFileSource() types.FileSource {
 		return types.NewFileSourceFromData(img.Url, img.MimeType)
 	case ContentTypeInputAudio:
 		audio := m.GetInputAudio()
-		if audio == nil || audio.Data == "" {
+		if audio == nil || !isInlineAudio(audio.Data) {
 			return nil
 		}
 		mimeType := ""
 		if audio.Format != "" {
 			mimeType = "audio/" + audio.Format
 		}
-		return types.NewFileSourceFromData(audio.Data, mimeType)
+		return types.NewBase64FileSource(audio.Data, mimeType)
 	case ContentTypeFile:
 		file := m.GetFile()
-		if file == nil || file.FileData == "" {
+		if file == nil || file.FileId != "" {
 			return nil
 		}
-		return types.NewFileSourceFromData(file.FileData, "")
+		if file.FileData != "" {
+			return types.NewFileSourceFromData(file.FileData, "")
+		}
+		if file.FileUrl != "" {
+			return types.NewFileSourceFromData(file.FileUrl, "")
+		}
 	case ContentTypeVideoUrl:
 		video := m.GetVideoUrl()
 		if video == nil || video.Url == "" {
@@ -435,11 +460,17 @@ func (m *MediaContent) ToFileMeta() *types.FileMeta {
 type MessageImageUrl struct {
 	Url      string `json:"url"`
 	Detail   string `json:"detail,omitempty"`
-	MimeType string
+	MimeType string `json:"-"`
 }
 
 func (m *MessageImageUrl) IsRemoteImage() bool {
 	return strings.HasPrefix(m.Url, "http")
+}
+
+// NOTE: Input audio never gives the gateway a remote URL to fetch.
+func isInlineAudio(data string) bool {
+	data = strings.TrimSpace(data)
+	return data != "" && (!strings.Contains(data, ":") || strings.HasPrefix(data, "data:"))
 }
 
 type MessageInputAudio struct {
@@ -450,6 +481,7 @@ type MessageInputAudio struct {
 type MessageFile struct {
 	FileName string `json:"filename,omitempty"`
 	FileData string `json:"file_data,omitempty"`
+	FileUrl  string `json:"file_url,omitempty"`
 	FileId   string `json:"file_id,omitempty"`
 }
 
@@ -553,145 +585,144 @@ func (m *Message) ParseContent() []MediaContent {
 	if m.Content == nil {
 		return nil
 	}
-	if len(m.parsedContent) > 0 {
-		return m.parsedContent
+	if len(m.parsedContent) == 0 {
+		m.parsedContent, _ = m.parseContent(false)
 	}
+	return m.parsedContent
+}
 
-	var contentList []MediaContent
-	// 先尝试解析为字符串
-	content, ok := m.Content.(string)
-	if ok {
-		contentList = []MediaContent{{
-			Type: ContentTypeText,
-			Text: content,
-		}}
-		m.parsedContent = contentList
-		return contentList
-	}
+// NOTE: The permissive cache may omit malformed parts and their original indices.
+func (m *Message) ParseContentForConversion() ([]MediaContent, error) {
+	return m.parseContent(true)
+}
 
-	if mediaContent, ok := m.Content.([]MediaContent); ok {
-		m.parsedContent = mediaContent
-		return mediaContent
-	}
-
-	// 尝试解析为数组
-	//var arrayContent []map[string]interface{}
-
-	arrayContent, ok := m.Content.([]any)
-	if !ok {
-		return contentList
-	}
-
-	for _, contentItemAny := range arrayContent {
-		mediaItem, ok := contentItemAny.(MediaContent)
-		if ok {
-			contentList = append(contentList, mediaItem)
-			continue
-		}
-
-		if text, ok := contentItemAny.(string); ok && m.Role == "tool" {
-			contentList = append(contentList, MediaContent{Type: ContentTypeText, Text: text})
-			continue
-		}
-		contentItem, ok := contentItemAny.(map[string]any)
-		if !ok {
-			continue
-		}
-		contentType, ok := contentItem["type"].(string)
-		if !ok {
-			continue
-		}
-
-		before := len(contentList)
-		switch contentType {
-		case ContentTypeText:
-			if text, ok := contentItem["text"].(string); ok {
-				contentList = append(contentList, MediaContent{
-					Type: ContentTypeText,
-					Text: text,
-				})
+func (m *Message) parseContent(strict bool) ([]MediaContent, error) {
+	switch content := m.Content.(type) {
+	case string:
+		return []MediaContent{{Type: ContentTypeText, Text: content}}, nil
+	case []MediaContent:
+		if strict {
+			for i := range content {
+				if err := content[i].validateMedia(true); err != nil {
+					return nil, fmt.Errorf("content[%d]: %w", i, err)
+				}
 			}
-
-		case ContentTypeImageURL:
-			imageUrl := contentItem["image_url"]
-			temp := &MessageImageUrl{
-				Detail: "high",
-			}
-			switch v := imageUrl.(type) {
+		}
+		return content, nil
+	case []any:
+		var parts []MediaContent
+		for i, raw := range content {
+			var part MediaContent
+			switch item := raw.(type) {
+			case MediaContent:
+				part = item
 			case string:
-				temp.Url = v
-			case map[string]interface{}:
-				url, ok1 := v["url"].(string)
-				detail, ok2 := v["detail"].(string)
-				if ok2 {
-					temp.Detail = detail
+				if m.Role != "tool" {
+					continue
 				}
-				if ok1 {
-					temp.Url = url
+				part = MediaContent{Type: ContentTypeText, Text: item}
+			case map[string]any:
+				part = parseChatPart(item)
+				if part.Type == "" {
+					continue
 				}
+			default:
+				continue
 			}
-			contentList = append(contentList, MediaContent{
-				Type:     ContentTypeImageURL,
-				ImageUrl: temp,
-			})
-
-		case ContentTypeInputAudio:
-			if audioData, ok := contentItem["input_audio"].(map[string]interface{}); ok {
-				data, ok1 := audioData["data"].(string)
-				format, ok2 := audioData["format"].(string)
-				if ok1 && ok2 {
-					temp := &MessageInputAudio{
-						Data:   data,
-						Format: format,
-					}
-					contentList = append(contentList, MediaContent{
-						Type:       ContentTypeInputAudio,
-						InputAudio: temp,
-					})
+			if err := part.validateMedia(strict); err != nil {
+				if strict {
+					return nil, fmt.Errorf("content[%d]: %w", i, err)
 				}
+				continue
 			}
-		case ContentTypeFile:
-			if fileData, ok := contentItem["file"].(map[string]interface{}); ok {
-				fileId, ok3 := fileData["file_id"].(string)
-				if ok3 {
-					contentList = append(contentList, MediaContent{
-						Type: ContentTypeFile,
-						File: &MessageFile{
-							FileId: fileId,
-						},
-					})
-				} else {
-					fileName, _ := fileData["filename"].(string)
-					if fileDataStr, ok := fileData["file_data"].(string); ok {
-						contentList = append(contentList, MediaContent{
-							Type: ContentTypeFile,
-							File: &MessageFile{
-								FileName: fileName,
-								FileData: fileDataStr,
-							},
-						})
-					}
-				}
-			}
-		case ContentTypeVideoUrl:
-			if videoUrl, ok := contentItem["video_url"].(string); ok {
-				contentList = append(contentList, MediaContent{
-					Type: ContentTypeVideoUrl,
-					VideoUrl: &MessageVideoUrl{
-						Url: videoUrl,
-					},
-				})
-			}
+			parts = append(parts, part)
 		}
-		if cache, ok := contentItem["cache_control"].(map[string]any); ok && len(contentList) > before {
-			contentList[before].CacheControl, _ = common.Marshal(cache)
+		return parts, nil
+	}
+	return nil, nil
+}
+
+func parseChatPart(item map[string]any) MediaContent {
+	raw := MediaContent{
+		ImageUrl:   item["image_url"],
+		InputAudio: item["input_audio"],
+		File:       item["file"],
+		VideoUrl:   item["video_url"],
+	}
+	part := MediaContent{Type: mediaString(item["type"])}
+	switch part.Type {
+	case ContentTypeText:
+		text, ok := item["text"].(string)
+		if !ok {
+			return MediaContent{}
+		}
+		part.Text = text
+	case ContentTypeImageURL:
+		image := raw.GetImageMedia()
+		if detail := mediaString(item["detail"]); image != nil && image.Detail == "" && detail != "" {
+			image = &MessageImageUrl{Url: image.Url, MimeType: image.MimeType, Detail: detail}
+		}
+		part.ImageUrl = image
+	case ContentTypeInputAudio:
+		part.InputAudio = raw.GetInputAudio()
+	case ContentTypeFile:
+		part.File = raw.GetFile()
+	case ContentTypeVideoUrl:
+		part.VideoUrl = raw.GetVideoUrl()
+	default:
+		return MediaContent{}
+	}
+	if cache, ok := item["cache_control"].(map[string]any); ok {
+		part.CacheControl, _ = common.Marshal(cache)
+	}
+	return part
+}
+
+func hasOneMediaSource(sources ...string) bool {
+	count := 0
+	for _, source := range sources {
+		if source == "" {
+			continue
+		}
+		if strings.TrimSpace(source) == "" {
+			return false
+		}
+		count++
+	}
+	return count == 1
+}
+
+func (m *MediaContent) validateMedia(strict bool) error {
+	if m.FileSource != nil {
+		return nil
+	}
+	switch m.Type {
+	case ContentTypeImageURL:
+		if image := m.GetImageMedia(); image == nil || strings.TrimSpace(image.Url) == "" {
+			return fmt.Errorf("%w: image_url requires a URL", types.ErrUnsupportedMedia)
+		}
+	case ContentTypeInputAudio:
+		audio := m.GetInputAudio()
+		if audio == nil || strings.TrimSpace(audio.Data) == "" || strings.TrimSpace(audio.Format) == "" {
+			return fmt.Errorf("%w: input_audio requires data and format", types.ErrUnsupportedMedia)
+		}
+		if strict && !isInlineAudio(audio.Data) {
+			return fmt.Errorf("%w: input_audio requires inline data", types.ErrUnsupportedMedia)
+		}
+	case ContentTypeFile:
+		file := m.GetFile()
+		if file == nil || (file.FileData == "" && file.FileUrl == "" && file.FileId == "") {
+			return fmt.Errorf("%w: file requires a source", types.ErrUnsupportedMedia)
+		}
+		if strict && !hasOneMediaSource(file.FileData, file.FileUrl, file.FileId) {
+			return fmt.Errorf("%w: file requires exactly one of file_data, file_url or file_id", types.ErrUnsupportedMedia)
+		}
+	case ContentTypeVideoUrl:
+		if video := m.GetVideoUrl(); video == nil || strings.TrimSpace(video.Url) == "" {
+			return fmt.Errorf("%w: video_url requires a URL", types.ErrUnsupportedMedia)
 		}
 	}
-
-	if len(contentList) > 0 {
-		m.parsedContent = contentList
-	}
-	return contentList
+	return nil
 }
 
 // old code
@@ -922,25 +953,11 @@ func (r *OpenAIResponsesRequest) GetTokenCountMeta() *types.TokenCountMeta {
 	var texts = make([]string, 0)
 
 	if r.Input != nil {
-		inputs := r.ParseInput()
-		for _, input := range inputs {
-			if input.Type == "input_image" {
-				if input.ImageUrl != "" {
-					fileMeta = append(fileMeta, &types.FileMeta{
-						FileType: types.FileTypeImage,
-						Source:   types.NewFileSourceFromData(input.ImageUrl, ""),
-						Detail:   input.Detail,
-					})
-				}
-			} else if input.Type == "input_file" {
-				if input.FileUrl != "" {
-					fileMeta = append(fileMeta, &types.FileMeta{
-						FileType: types.FileTypeFile,
-						Source:   types.NewFileSourceFromData(input.FileUrl, ""),
-					})
-				}
-			} else {
+		for _, input := range r.ParseInput() {
+			if input.Type == "input_text" {
 				texts = append(texts, input.Text)
+			} else if meta := input.ToFileMeta(); meta != nil {
+				fileMeta = append(fileMeta, meta)
 			}
 		}
 	}
@@ -1009,98 +1026,142 @@ type MediaInput struct {
 	Type     string `json:"type"`
 	Text     string `json:"text,omitempty"`
 	FileUrl  string `json:"file_url,omitempty"`
+	FileData string `json:"file_data,omitempty"`
+	FileId   string `json:"file_id,omitempty"`
+	FileName string `json:"filename,omitempty"`
 	ImageUrl string `json:"image_url,omitempty"`
-	Detail   string `json:"detail,omitempty"` // 仅 input_image 有效
+	Detail   string `json:"detail,omitempty"`
+	VideoId  string `json:"video_id,omitempty"`
+	AudioUrl string `json:"audio_url,omitempty"`
+	// NOTE: PCM settings and the legacy nested audio source are distinct fields.
+	AudioFormat json.RawMessage    `json:"format,omitempty"`
+	InputAudio  *MessageInputAudio `json:"input_audio,omitempty"`
 }
 
-// ParseInput parses the Responses API `input` field into a normalized slice of MediaInput.
-// Reference implementation mirrors Message.ParseContent:
-//   - input can be a string, treated as an input_text item
-//   - input can be an array of objects with a `type` field
-//     supported types: input_text, input_image, input_file
-func (r *OpenAIResponsesRequest) ParseInput() []MediaInput {
-	if r.Input == nil {
-		return nil
-	}
-
-	var mediaInputs []MediaInput
-
-	// Try string first
-	// if str, ok := common.GetJsonType(r.Input); ok {
-	// 	inputs = append(inputs, MediaInput{Type: "input_text", Text: str})
-	// 	return inputs
-	// }
-	if common.GetJsonType(r.Input) == "string" {
-		var str string
-		_ = common.Unmarshal(r.Input, &str)
-		mediaInputs = append(mediaInputs, MediaInput{Type: "input_text", Text: str})
-		return mediaInputs
-	}
-
-	// Try array of parts
-	if common.GetJsonType(r.Input) == "array" {
-		var inputs []Input
-		_ = common.Unmarshal(r.Input, &inputs)
-		for _, input := range inputs {
-			if common.GetJsonType(input.Content) == "string" {
-				var str string
-				_ = common.Unmarshal(input.Content, &str)
-				mediaInputs = append(mediaInputs, MediaInput{Type: "input_text", Text: str})
-			}
-
-			if common.GetJsonType(input.Content) == "array" {
-				var array []any
-				_ = common.Unmarshal(input.Content, &array)
-				for _, itemAny := range array {
-					// Already parsed MediaContent
-					if media, ok := itemAny.(MediaInput); ok {
-						mediaInputs = append(mediaInputs, media)
-						continue
-					}
-
-					// Generic map
-					item, ok := itemAny.(map[string]any)
-					if !ok {
-						continue
-					}
-
-					typeVal, ok := item["type"].(string)
-					if !ok {
-						continue
-					}
-					switch typeVal {
-					case "input_text":
-						text, _ := item["text"].(string)
-						mediaInputs = append(mediaInputs, MediaInput{Type: "input_text", Text: text})
-					case "input_image":
-						// image_url may be string or object with url field
-						var imageUrl string
-						switch v := item["image_url"].(type) {
-						case string:
-							imageUrl = v
-						case map[string]any:
-							if url, ok := v["url"].(string); ok {
-								imageUrl = url
-							}
-						}
-						mediaInputs = append(mediaInputs, MediaInput{Type: "input_image", ImageUrl: imageUrl})
-					case "input_file":
-						// file_url may be string or object with url field
-						var fileUrl string
-						switch v := item["file_url"].(type) {
-						case string:
-							fileUrl = v
-						case map[string]any:
-							if url, ok := v["url"].(string); ok {
-								fileUrl = url
-							}
-						}
-						mediaInputs = append(mediaInputs, MediaInput{Type: "input_file", FileUrl: fileUrl})
-					}
-				}
+// NOTE: Destination-specific format checks belong to converters, not this media view.
+func ParseMediaInput(part map[string]any) (MediaInput, error) {
+	input := MediaInput{Type: mediaString(part["type"]), FileId: mediaString(part["file_id"])}
+	switch input.Type {
+	case "input_text":
+		input.Text = mediaString(part["text"])
+	case "input_image":
+		input.ImageUrl = mediaURL(part["image_url"])
+		input.Detail = mediaString(part["detail"])
+		if image, ok := part["image_url"].(map[string]any); ok && input.Detail == "" {
+			input.Detail = mediaString(image["detail"])
+		}
+		if !hasOneMediaSource(input.ImageUrl, input.FileId) {
+			return MediaInput{}, fmt.Errorf("%w: input_image requires exactly one of image_url or file_id", types.ErrUnsupportedMedia)
+		}
+	case "input_file":
+		input.FileName = mediaFilename(part)
+		input.FileData = mediaString(part["file_data"])
+		input.FileUrl = mediaURL(part["file_url"])
+		input.Detail = mediaString(part["detail"])
+		if !hasOneMediaSource(input.FileData, input.FileUrl, input.FileId) {
+			return MediaInput{}, fmt.Errorf("%w: input_file requires exactly one of file_data, file_url or file_id", types.ErrUnsupportedMedia)
+		}
+	case "input_audio":
+		input.AudioUrl = mediaURL(part["audio_url"])
+		if format := part["format"]; format != nil {
+			var err error
+			input.AudioFormat, err = common.Marshal(format)
+			if err != nil {
+				return MediaInput{}, fmt.Errorf("%w: invalid input_audio format", types.ErrUnsupportedMedia)
 			}
 		}
+		if nested := part["input_audio"]; nested != nil {
+			chat := MediaContent{Type: ContentTypeInputAudio, InputAudio: nested}
+			if err := chat.validateMedia(true); err != nil {
+				return MediaInput{}, err
+			}
+			input.InputAudio = chat.GetInputAudio()
+			if input.AudioUrl != "" || input.FileId != "" {
+				return MediaInput{}, fmt.Errorf("%w: conflicting input_audio sources", types.ErrUnsupportedMedia)
+			}
+		} else if !hasOneMediaSource(input.AudioUrl, input.FileId) {
+			return MediaInput{}, fmt.Errorf("%w: input_audio requires exactly one of audio_url or file_id", types.ErrUnsupportedMedia)
+		}
+	case "input_video_reference":
+		input.VideoId = mediaString(part["video_id"])
+		if !hasOneMediaSource(input.VideoId, input.FileId) {
+			return MediaInput{}, fmt.Errorf("%w: input_video_reference requires a single storage reference", types.ErrUnsupportedMedia)
+		}
+	default:
+		return MediaInput{}, fmt.Errorf("%w: unsupported Responses content part", types.ErrUnsupportedMedia)
+	}
+	return input, nil
+}
+
+// NOTE: Provider IDs and remote audio do not become file sources.
+func (input MediaInput) ToFileMeta() *types.FileMeta {
+	if input.FileId != "" || input.VideoId != "" {
+		return nil
+	}
+	var source types.FileSource
+	var fileType types.FileType
+	switch input.Type {
+	case "input_image":
+		fileType = types.FileTypeImage
+		if input.ImageUrl != "" {
+			source = types.NewFileSourceFromData(input.ImageUrl, "")
+		}
+	case "input_file":
+		fileType = types.FileTypeFile
+		if input.FileData != "" {
+			source = types.NewBase64FileSource(input.FileData, "")
+		} else if input.FileUrl != "" {
+			source = types.NewFileSourceFromData(input.FileUrl, "")
+		}
+	case "input_audio":
+		fileType = types.FileTypeAudio
+		if input.InputAudio != nil {
+			chat := MediaContent{Type: ContentTypeInputAudio, InputAudio: input.InputAudio}
+			source = chat.ToFileSource()
+		} else if strings.HasPrefix(input.AudioUrl, "data:") {
+			source = types.NewBase64FileSource(input.AudioUrl, "")
+		}
+	}
+	if source == nil {
+		return nil
+	}
+	return &types.FileMeta{FileType: fileType, Source: source, Detail: input.Detail}
+}
+
+// NOTE: Estimation is best-effort. Converters validate parts with their original indices.
+func (r *OpenAIResponsesRequest) ParseInput() []MediaInput {
+	var raw any
+	if len(r.Input) == 0 || common.Unmarshal(r.Input, &raw) != nil {
+		return nil
+	}
+	if text, ok := raw.(string); ok {
+		return []MediaInput{{Type: "input_text", Text: text}}
 	}
 
-	return mediaInputs
+	var inputs []MediaInput
+	appendPart := func(part map[string]any) {
+		if input, err := ParseMediaInput(part); err == nil {
+			inputs = append(inputs, input)
+		}
+	}
+	items, _ := raw.([]any)
+	for _, item := range items {
+		message, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		switch content := message["content"].(type) {
+		case string:
+			inputs = append(inputs, MediaInput{Type: "input_text", Text: content})
+		case []any:
+			for _, value := range content {
+				if part, ok := value.(map[string]any); ok {
+					appendPart(part)
+				}
+			}
+		default:
+			appendPart(message)
+		}
+	}
+	return inputs
 }

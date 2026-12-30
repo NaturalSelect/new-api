@@ -167,9 +167,9 @@ func (t *geminiResponsesTranscoder) addPart(part *dto.GeminiPart) {
 	case part.FunctionCall != nil:
 		t.addToolCall(part.FunctionCall, signature)
 	case part.Thought:
-		t.addThoughtPart(part.Text, signature)
+		t.addThoughtPart(geminiPartText(part), signature)
 	default:
-		if text := geminiPartVisibleText(part); text != "" {
+		if text := geminiPartText(part); text != "" {
 			if part.Text == "" && t.current != nil && t.current.kind == responsesItemMessage {
 				if existing := t.current.text.String(); existing != "" && !strings.HasSuffix(existing, "\n") {
 					text = "\n" + text
@@ -181,21 +181,13 @@ func (t *geminiResponsesTranscoder) addPart(part *dto.GeminiPart) {
 	}
 }
 
-func geminiPartVisibleText(part *dto.GeminiPart) string {
-	switch {
-	case part.InlineData != nil:
-		prefix := "[media]"
-		if strings.HasPrefix(part.InlineData.MimeType, "image") {
-			prefix = "![image]"
-		}
-		return prefix + "(data:" + part.InlineData.MimeType + ";base64," + part.InlineData.Data + ")"
-	case part.ExecutableCode != nil:
-		return "```" + part.ExecutableCode.Language + "\n" + part.ExecutableCode.Code + "\n```"
-	case part.CodeExecutionResult != nil:
-		return "```output\n" + part.CodeExecutionResult.Output + "\n```"
-	default:
+func geminiPartText(part *dto.GeminiPart) string {
+	if part.InlineData == nil && part.ExecutableCode == nil && part.CodeExecutionResult == nil {
 		return part.Text
 	}
+	var text strings.Builder
+	writeGeminiPartText(&text, part)
+	return text.String()
 }
 
 func (t *geminiResponsesTranscoder) appendText(kind, delta string) {
@@ -406,19 +398,34 @@ func geminiResponsesTerminalState(finishReason string) (status, incompleteReason
 	}
 }
 
+// NOTE: Retain text already streamed without marking the open message completed.
+func (t *geminiResponsesTranscoder) output() []any {
+	output := make([]any, 0, len(t.items))
+	for _, item := range t.items {
+		obj := item.toMap(true)
+		if item == t.current && item.kind == responsesItemMessage {
+			obj["status"] = "incomplete"
+		}
+		output = append(output, obj)
+	}
+	return output
+}
+
+func (t *geminiResponsesTranscoder) fail(err *types.NewAPIError, usage *dto.Usage) {
+	failed := t.responseObject("failed", "", usage, t.output())
+	failed["error"] = map[string]any{"code": err.GetErrorCode(), "message": err.Error()}
+	t.emit("response.failed", map[string]any{"response": failed})
+}
+
 // NOTE: complete closes any open item and returns the terminal event type with the final response object.
 func (t *geminiResponsesTranscoder) complete(usage *dto.Usage) (string, map[string]any) {
 	t.closeCurrent()
 	status, reason := t.terminalState()
-	output := make([]any, 0, len(t.items))
-	for _, it := range t.items {
-		output = append(output, it.toMap(true))
-	}
 	eventType := "response.completed"
 	if status == "incomplete" {
 		eventType = "response.incomplete"
 	}
-	return eventType, t.responseObject(status, reason, usage, output)
+	return eventType, t.responseObject(status, reason, usage, t.output())
 }
 
 func (t *geminiResponsesTranscoder) responseObject(status, incompleteReason string, usage *dto.Usage, output []any) map[string]any {
@@ -545,6 +552,9 @@ func GeminiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 		return &usage, nil
 	}
 
+	if outputErr := validateGeminiOutput(&geminiResponse); outputErr != nil {
+		return nil, outputErr
+	}
 	t := newGeminiResponsesTranscoder(c, info, false)
 	t.consume(&geminiResponse)
 	_, responseObj := t.complete(&usage)
@@ -559,16 +569,17 @@ func GeminiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	t := newGeminiResponsesTranscoder(c, info, true)
 
-	usage, err := geminiStreamHandler(c, info, resp, func(_ string, geminiResponse *dto.GeminiChatResponse) bool {
-		t.consume(geminiResponse)
-		return true
-	})
+	usage, err := convertedGeminiStreamHandler(c, info, resp, t.consume)
 
 	if info.StreamStatus.IsScannerError() {
 		return usage, nil
 	}
 	if err != nil {
-		return usage, err
+		if !c.Writer.Written() {
+			return nil, err
+		}
+		t.fail(err, usage)
+		return usage, nil
 	}
 	if !t.started {
 		return usage, types.NewOpenAIError(errors.New("empty response from Gemini API"), types.ErrorCodeEmptyResponse, http.StatusInternalServerError)

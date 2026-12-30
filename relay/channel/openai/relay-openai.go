@@ -43,63 +43,50 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 		return helper.ObjectData(c, lastStreamResponse)
 	}
 
-	hasThinkingContent := false
-	hasContent := false
-	var thinkingContent strings.Builder
+	var hasThinking, hasVisible bool
 	for _, choice := range lastStreamResponse.Choices {
-		if len(choice.Delta.GetReasoningContent()) > 0 {
-			hasThinkingContent = true
-			thinkingContent.WriteString(choice.Delta.GetReasoningContent())
-		}
-		if len(choice.Delta.GetContentString()) > 0 {
-			hasContent = true
-		}
+		hasThinking = hasThinking || choice.Delta.GetReasoningContent() != ""
+		hasVisible = hasVisible || choice.Delta.GetContentString() != "" || hasAudioDelta(choice.Delta)
 	}
 
-	// Handle think to content conversion
-	if info.ThinkingContentInfo.IsFirstThinkingContent {
-		if hasThinkingContent {
-			response := lastStreamResponse.Copy()
-			for i := range response.Choices {
-				// send `think` tag with thinking content
-				response.Choices[i].Delta.SetContentString("<think>\n" + thinkingContent.String())
-				response.Choices[i].Delta.ReasoningContent = nil
-				response.Choices[i].Delta.Reasoning = nil
-			}
-			info.ThinkingContentInfo.IsFirstThinkingContent = false
-			info.ThinkingContentInfo.HasSentThinkingContent = true
-			return helper.ObjectData(c, response)
+	state := &info.ThinkingContentInfo
+	openThinking := hasThinking && state.IsFirstThinkingContent
+	if openThinking {
+		state.IsFirstThinkingContent = false
+		state.HasSentThinkingContent = true
+	}
+	closeThinking := hasVisible && state.HasSentThinkingContent && !state.SendLastThinkingContent
+
+	// NOTE: Separate thought text so audio, tools and usage are emitted only once.
+	var thoughtFrame *dto.ChatCompletionsStreamResponse
+	if hasVisible && (hasThinking || closeThinking) {
+		thoughtFrame = lastStreamResponse.Copy()
+		thoughtFrame.Usage = nil
+	}
+	for i := range lastStreamResponse.Choices {
+		choice := &lastStreamResponse.Choices[i]
+		text := choice.Delta.GetReasoningContent()
+		choice.Delta.ReasoningContent = nil
+		choice.Delta.Reasoning = nil
+		if openThinking && text != "" {
+			text = "<think>\n" + text
+		}
+		if closeThinking {
+			text += "\n</think>\n"
+		}
+		if thoughtFrame != nil {
+			thoughtFrame.Choices[i] = dto.ChatCompletionsStreamResponseChoice{Index: choice.Index}
+			thoughtFrame.Choices[i].Delta.SetContentString(text)
+		} else if text != "" {
+			choice.Delta.SetContentString(text)
 		}
 	}
-
-	if lastStreamResponse.Choices == nil || len(lastStreamResponse.Choices) == 0 {
-		return helper.ObjectData(c, lastStreamResponse)
-	}
-
-	// Process each choice
-	for i, choice := range lastStreamResponse.Choices {
-		// Handle transition from thinking to content
-		// only send `</think>` tag when previous thinking content has been sent
-		if hasContent && !info.ThinkingContentInfo.SendLastThinkingContent && info.ThinkingContentInfo.HasSentThinkingContent {
-			response := lastStreamResponse.Copy()
-			for j := range response.Choices {
-				response.Choices[j].Delta.SetContentString("\n</think>\n")
-				response.Choices[j].Delta.ReasoningContent = nil
-				response.Choices[j].Delta.Reasoning = nil
-			}
-			info.ThinkingContentInfo.SendLastThinkingContent = true
-			helper.ObjectData(c, response)
+	if thoughtFrame != nil {
+		if err := helper.ObjectData(c, thoughtFrame); err != nil {
+			return err
 		}
-
-		// Convert reasoning content to regular content if any
-		if len(choice.Delta.GetReasoningContent()) > 0 {
-			lastStreamResponse.Choices[i].Delta.SetContentString(choice.Delta.GetReasoningContent())
-			lastStreamResponse.Choices[i].Delta.ReasoningContent = nil
-			lastStreamResponse.Choices[i].Delta.Reasoning = nil
-		} else if !hasThinkingContent && !hasContent {
-			// flush thinking content
-			lastStreamResponse.Choices[i].Delta.ReasoningContent = nil
-			lastStreamResponse.Choices[i].Delta.Reasoning = nil
+		if closeThinking {
+			state.SendLastThinkingContent = true
 		}
 	}
 
